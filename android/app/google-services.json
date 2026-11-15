@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "347484390283",
+    "project_id": "bingwasokoniautomationtoolkit",
+    "storage_bucket": "bingwasokoniautomationtoolkit.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:347484390283:android:6bb48dae799aca62dc658e",
+        "android_client_info": {
+          "package_name": "com.bsat.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "347484390283-v48rheig9geuvh6irdgvjmbfhoi4h8tk.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBRjACGD-yQ7eej4LSKfid3Uqb1guZhq90"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "347484390283-v48rheig9geuvh6irdgvjmbfhoi4h8tk.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
