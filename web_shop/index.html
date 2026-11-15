@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="theme-color" content="#0f0d1a" />
+<title>Bingwa Deals</title>
+<style>
+  :root {
+    --bg: #0f0d1a;
+    --surface: #1a1729;
+    --surface-2: #231f36;
+    --line: rgba(255, 255, 255, 0.08);
+    --text: #f4f2fb;
+    --muted: #a19cb8;
+    --green: #16a34a;
+    --green-hi: #22c55e;
+    --green-soft: rgba(34, 197, 94, 0.12);
+    --violet: #7c6cf2;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --radius: 18px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  [hidden] { display: none !important; }
+  html, body { background: var(--bg); color: var(--text); }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 560px; margin: 0 auto; padding: 0 16px 48px; }
+
+  /* Header */
+  .hero {
+    position: relative;
+    padding: 28px 20px 24px;
+    margin: 16px 0 20px;
+    border-radius: 24px;
+    background:
+      radial-gradient(120% 140% at 100% 0%, rgba(124, 108, 242, 0.35), transparent 55%),
+      radial-gradient(120% 140% at 0% 100%, rgba(34, 197, 94, 0.28), transparent 55%),
+      var(--surface);
+    border: 1px solid var(--line);
+    overflow: hidden;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 48px; height: 48px; border-radius: 14px;
+    display: grid; place-items: center;
+    background: var(--green); color: #fff; font-weight: 900; font-size: 22px;
+    box-shadow: 0 8px 24px rgba(22, 163, 74, 0.35);
+  }
+  .shop-name { font-size: 22px; font-weight: 800; letter-spacing: -0.01em; }
+  .shop-handle { color: var(--muted); font-size: 13px; margin-top: 2px; }
+  .tagline { margin-top: 18px; font-size: 15px; color: var(--text); opacity: 0.9; line-height: 1.45; }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 600; color: var(--muted);
+    background: rgba(255, 255, 255, 0.05); border: 1px solid var(--line);
+    padding: 6px 10px; border-radius: 999px;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green-hi); box-shadow: 0 0 0 3px var(--green-soft); }
+
+  /* Tabs */
+  .tabs {
+    position: sticky; top: 0; z-index: 5;
+    display: flex; gap: 8px; padding: 10px 0; margin-bottom: 8px;
+    background: linear-gradient(var(--bg) 70%, transparent);
+    overflow-x: auto; scrollbar-width: none;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab {
+    flex: 0 0 auto; cursor: pointer;
+    border: 1px solid var(--line); background: var(--surface);
+    color: var(--muted); font: inherit; font-size: 14px; font-weight: 600;
+    padding: 9px 16px; border-radius: 999px; transition: all .15s ease;
+  }
+  .tab[aria-selected="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .tab .count { opacity: .6; margin-left: 4px; font-weight: 500; }
+
+  /* Offer cards */
+  .section-title {
+    font-size: 11px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase;
+    color: var(--muted); margin: 18px 4px 10px;
+  }
+  .grid { display: grid; gap: 10px; }
+  .card {
+    display: flex; align-items: center; gap: 14px;
+    padding: 14px 14px 14px 16px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    transition: transform .12s ease, border-color .12s ease;
+  }
+  .card:hover { border-color: rgba(34, 197, 94, 0.35); transform: translateY(-1px); }
+  .icon {
+    flex: 0 0 auto; width: 46px; height: 46px; border-radius: 14px;
+    display: grid; place-items: center;
+  }
+  .icon svg { width: 22px; height: 22px; }
+  .icon.data { background: var(--green-soft); color: var(--green-hi); }
+  .icon.sms { background: rgba(124, 108, 242, 0.15); color: var(--violet); }
+  .icon.voice { background: rgba(245, 158, 11, 0.14); color: var(--amber); }
+  .info { flex: 1; min-width: 0; }
+  .qty { font-size: 18px; font-weight: 800; letter-spacing: -0.01em; }
+  .validity { font-size: 13px; color: var(--muted); margin-top: 2px; }
+  .buy {
+    flex: 0 0 auto; cursor: pointer; border: 0;
+    background: var(--green); color: #fff; font: inherit;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    min-width: 84px; padding: 9px 14px; border-radius: 14px;
+    box-shadow: 0 6px 18px rgba(22, 163, 74, 0.28);
+    transition: background .15s ease, transform .1s ease;
+  }
+  .buy:hover { background: var(--green-hi); }
+  .buy:active { transform: scale(.97); }
+  .buy .price { font-size: 16px; font-weight: 800; line-height: 1.1; }
+  .buy .lbl { font-size: 11px; font-weight: 600; opacity: .85; text-transform: uppercase; letter-spacing: .06em; }
+
+  /* States */
+  .state {
+    text-align: center; padding: 48px 20px; color: var(--muted);
+    background: var(--surface); border: 1px dashed var(--line); border-radius: var(--radius);
+  }
+  .state h2 { color: var(--text); font-size: 18px; margin-bottom: 6px; }
+  .skeleton { height: 76px; border-radius: var(--radius); background: linear-gradient(90deg, var(--surface) 0%, var(--surface-2) 50%, var(--surface) 100%); background-size: 200% 100%; animation: shimmer 1.2s infinite; }
+  @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+  .how { margin-top: 28px; display: grid; gap: 10px; }
+  .step { display: flex; gap: 12px; align-items: flex-start; font-size: 14px; color: var(--muted); line-height: 1.45; }
+  .step b { color: var(--text); }
+  .num { flex: 0 0 auto; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 800; background: var(--surface-2); color: var(--text); }
+  footer { margin-top: 32px; text-align: center; font-size: 12px; color: var(--muted); opacity: .7; }
+
+  /* Bottom sheet */
+  .backdrop {
+    position: fixed; inset: 0; z-index: 20; background: rgba(5, 4, 12, 0.6);
+    backdrop-filter: blur(4px); opacity: 0; pointer-events: none; transition: opacity .2s ease;
+  }
+  .backdrop.open { opacity: 1; pointer-events: auto; }
+  .sheet {
+    position: fixed; left: 50%; bottom: 0; z-index: 21;
+    width: 100%; max-width: 560px; transform: translate(-50%, 105%);
+    background: var(--surface); border: 1px solid var(--line); border-bottom: 0;
+    border-radius: 24px 24px 0 0; padding: 10px 20px calc(24px + env(safe-area-inset-bottom));
+    transition: transform .25s cubic-bezier(.2, .8, .2, 1);
+    max-height: 92vh; overflow-y: auto;
+  }
+  .sheet.open { transform: translate(-50%, 0); }
+  .grabber { width: 40px; height: 4px; border-radius: 4px; background: var(--line); margin: 4px auto 16px; }
+  .summary {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 14px 16px; border-radius: 16px; background: var(--surface-2); margin-bottom: 18px;
+  }
+  .summary .qty { font-size: 17px; }
+  .summary .amt { font-size: 22px; font-weight: 900; color: var(--green-hi); }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 4px; background: var(--bg); border-radius: 14px; margin-bottom: 16px; }
+  .seg button {
+    cursor: pointer; border: 0; font: inherit; font-size: 14px; font-weight: 700;
+    padding: 10px; border-radius: 10px; background: transparent; color: var(--muted);
+  }
+  .seg button[aria-pressed="true"] { background: var(--surface-2); color: var(--text); }
+  label.field { display: block; margin-bottom: 14px; }
+  label.field span { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+  input[type="tel"] {
+    width: 100%; font: inherit; font-size: 17px; font-weight: 600; letter-spacing: .02em;
+    color: var(--text); background: var(--bg); border: 1.5px solid var(--line);
+    padding: 14px 16px; border-radius: 14px; outline: none; transition: border-color .15s ease;
+  }
+  input[type="tel"]:focus { border-color: var(--green); }
+  input[type="tel"].bad { border-color: var(--red); }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .hint.err { color: var(--red); }
+  .pay {
+    width: 100%; cursor: pointer; border: 0; font: inherit; font-size: 16px; font-weight: 800;
+    color: #fff; background: var(--green); padding: 16px; border-radius: 16px; margin-top: 6px;
+    box-shadow: 0 10px 24px rgba(22, 163, 74, 0.3);
+  }
+  .pay:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
+  .cancel { width: 100%; cursor: pointer; border: 0; background: transparent; color: var(--muted); font: inherit; font-weight: 600; padding: 14px; }
+  .notice { display: none; padding: 12px 14px; border-radius: 12px; font-size: 14px; line-height: 1.4; margin-bottom: 14px; }
+  .notice.show { display: block; }
+  .notice.ok { background: var(--green-soft); color: var(--green-hi); }
+  .notice.err { background: rgba(239, 68, 68, 0.12); color: #fca5a5; }
+  .spinner { display: inline-block; width: 16px; height: 16px; border: 2.5px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; vertical-align: -3px; margin-right: 8px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <div class="brand">
+      <div class="logo" id="logo">B</div>
+      <div>
+        <div class="shop-name" id="shopName">Bingwa Deals</div>
+        <div class="shop-handle" id="shopHandle"></div>
+      </div>
+    </div>
+    <p class="tagline">Cheap Safaricom data, SMS and minutes. Pay with M-Pesa and receive your bundle instantly, even if you have Okoa Jahazi debt.</p>
+    <div class="badges">
+      <span class="badge"><span class="dot"></span>Open now</span>
+      <span class="badge">⚡ Instant delivery</span>
+      <span class="badge">🔁 Buy for another number</span>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs" role="tablist"></nav>
+  <main id="offers">
+    <div class="grid">
+      <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
+    </div>
+  </main>
+
+  <section class="how">
+    <div class="section-title">How it works</div>
+    <div class="step"><span class="num">1</span><div><b>Pick a deal</b> and enter the Safaricom number to receive it.</div></div>
+    <div class="step"><span class="num">2</span><div><b>Enter your M-Pesa PIN</b> in the prompt that appears on your phone.</div></div>
+    <div class="step"><span class="num">3</span><div><b>Get your bundle</b> in seconds, with a confirmation SMS from Safaricom.</div></div>
+  </section>
+
+  <footer>Powered by BSAT · Bingwa Sokoni Automation Toolkit</footer>
+</div>
+
+<div class="backdrop" id="backdrop"></div>
+<form class="sheet" id="sheet" novalidate>
+  <div class="grabber"></div>
+  <div class="summary">
+    <div>
+      <div class="qty" id="sumQty"></div>
+      <div class="validity" id="sumValidity"></div>
+    </div>
+    <div class="amt" id="sumAmt"></div>
+  </div>
+
+  <div class="notice" id="notice"></div>
+
+  <div class="seg" role="group" aria-label="Who is this for">
+    <button type="button" data-mode="self" aria-pressed="true">For me</button>
+    <button type="button" data-mode="other" aria-pressed="false">For another number</button>
+  </div>
+
+  <label class="field">
+    <span id="phoneLabel">Safaricom number (pays and receives)</span>
+    <input type="tel" id="phone" inputmode="tel" autocomplete="tel" placeholder="07XX XXX XXX" />
+    <div class="hint" id="phoneHint">We'll send the M-Pesa prompt to this number.</div>
+  </label>
+
+  <label class="field" id="payerField" hidden>
+    <span>M-Pesa number that pays</span>
+    <input type="tel" id="payer" inputmode="tel" placeholder="07XX XXX XXX" />
+    <div class="hint" id="payerHint">The M-Pesa prompt goes to this number.</div>
+  </label>
+
+  <button class="pay" id="payBtn" type="submit" disabled>Pay with M-Pesa</button>
+  <button class="cancel" id="cancelBtn" type="button">Cancel</button>
+</form>
+
+<script>
+(() => {
+  const API = 'https://api.bsat.co.ke';
+
+  // The shop username comes from the path (bingwa.bsat.co.ke/kemboi) or ?u=kemboi.
+  const params = new URLSearchParams(location.search);
+  const pathPart = decodeURIComponent(location.pathname.split('/').filter(Boolean).pop() || '');
+  const username = (params.get('u') || (pathPart.endsWith('.html') ? '' : pathPart)).trim();
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const ICONS = {
+    data: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>',
+    sms: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+    voice: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92z"/></svg>',
+  };
+  const TYPE_LABEL = { all: 'All deals', data: 'Data', sms: 'SMS', voice: 'Minutes' };
+
+  // --- Offer shaping -------------------------------------------------------
+  function parseOfferData(raw) {
+    if (raw && typeof raw === 'object') return raw;
+    try { return JSON.parse(raw) || {}; } catch { return {}; }
+  }
+  function typeOf(unit) {
+    const u = String(unit || '').toLowerCase();
+    if (u === 'sms') return 'sms';
+    if (u === 'minutes' || u === 'dabo dabo') return 'voice';
+    return 'data';
+  }
+  function fmtNum(n) {
+    const x = Number(n);
+    return Number.isFinite(x) ? (Number.isInteger(x) ? String(x) : String(+x.toFixed(2))) : String(n ?? '');
+  }
+  function qtyText(d) {
+    const unit = String(d.bundleQuantityUnit || '');
+    const u = unit.toLowerCase();
+    const q = fmtNum(d.bundleQuantity);
+    if (u === 'sms') return `${q} SMS`;
+    if (u === 'minutes') return `${q} Minutes`;
+    if (u === 'dabo dabo') return `${q} Dabo Dabo`;
+    return `${q} ${unit.toUpperCase()}`;
+  }
+  function validityText(d) {
+    const unit = String(d.durationUnit || '').toLowerCase();
+    if (unit === 'till midnight') return 'Valid until midnight';
+    const n = Number(d.duration);
+    if (!n) return '';
+    const singular = { minutes: 'minute', hours: 'hour', days: 'day', weeks: 'week', months: 'month' }[unit] || unit;
+    return `Valid for ${fmtNum(n)} ${n === 1 ? singular : (singular.endsWith('s') ? singular : singular + 's')}`;
+  }
+  function toKsh(n) {
+    const x = Number(n);
+    return 'KSh ' + (Number.isFinite(x) ? x.toLocaleString('en-KE', { maximumFractionDigits: 2 }) : n);
+  }
+
+  let offers = [];
+  let activeTab = 'all';
+
+  // --- Rendering -----------------------------------------------------------
+  function renderHeader() {
+    const title = username ? username.charAt(0).toUpperCase() + username.slice(1) : 'Bingwa';
+    $('shopName').textContent = `${title} Bingwa Deals`;
+    $('shopHandle').textContent = username ? `bingwa.bsat.co.ke/${username}` : '';
+    $('logo').textContent = title.charAt(0).toUpperCase();
+    document.title = `${title} · Bingwa Deals`;
+  }
+
+  function renderTabs() {
+    const counts = { all: offers.length, data: 0, sms: 0, voice: 0 };
+    offers.forEach((o) => counts[o.type]++);
+    const keys = ['all', 'data', 'sms', 'voice'].filter((k) => k === 'all' || counts[k] > 0);
+    if (keys.length <= 2) { $('tabs').innerHTML = ''; return; }
+    $('tabs').innerHTML = keys.map((k) =>
+      `<button class="tab" role="tab" data-tab="${k}" aria-selected="${k === activeTab}">${TYPE_LABEL[k]}<span class="count">${counts[k]}</span></button>`
+    ).join('');
+  }
+
+  function cardHtml(o) {
+    return `<article class="card">
+      <div class="icon ${o.type}">${ICONS[o.type]}</div>
+      <div class="info">
+        <div class="qty">${esc(o.qty)}</div>
+        <div class="validity">${esc(o.validity)}</div>
+      </div>
+      <button class="buy" type="button" data-id="${esc(o.id)}">
+        <span class="price">${esc(toKsh(o.amount))}</span>
+        <span class="lbl">Buy</span>
+      </button>
+    </article>`;
+  }
+
+  function renderOffers() {
+    const list = offers.filter((o) => activeTab === 'all' || o.type === activeTab);
+    if (activeTab !== 'all') {
+      $('offers').innerHTML = `<div class="grid">${list.map(cardHtml).join('')}</div>`;
+      return;
+    }
+    // "All" view: group by type so it reads like a menu.
+    const groups = ['data', 'sms', 'voice']
+      .map((t) => ({ t, items: list.filter((o) => o.type === t) }))
+      .filter((g) => g.items.length);
+    $('offers').innerHTML = groups.map((g) =>
+      `<div class="section-title">${TYPE_LABEL[g.t]} deals</div><div class="grid">${g.items.map(cardHtml).join('')}</div>`
+    ).join('');
+  }
+
+  function showState(title, body) {
+    $('tabs').innerHTML = '';
+    $('offers').innerHTML = `<div class="state"><h2>${esc(title)}</h2><p>${esc(body)}</p></div>`;
+  }
+
+  async function load() {
+    renderHeader();
+    if (!username) {
+      showState('Shop not found', 'Open your agent’s link, for example bingwa.bsat.co.ke/yourname.');
+      return;
+    }
+    try {
+      const res = await fetch(`${API}/api/offers/${encodeURIComponent(username)}`);
+      if (res.status === 404) {
+        showState('No deals right now', 'This shop has not listed any offers yet. Please check back soon.');
+        return;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      offers = (json.offers || []).map((o) => {
+        const d = parseOfferData(o.offer_data);
+        return {
+          id: o.id,
+          amount: Number(d.amount) || 0,
+          type: typeOf(d.bundleQuantityUnit),
+          qty: qtyText(d),
+          validity: validityText(d),
+          sortKey: Number(d.amount) || 0,
+        };
+      }).sort((a, b) => a.sortKey - b.sortKey);
+      if (!offers.length) {
+        showState('No deals right now', 'This shop has not listed any offers yet. Please check back soon.');
+        return;
+      }
+      renderTabs();
+      renderOffers();
+    } catch (e) {
+      showState('Can’t load deals', 'Check your internet connection and refresh the page.');
+    }
+  }
+
+  // --- Buy sheet -----------------------------------------------------------
+  // Safaricom numbers: 07XXXXXXXX, 01XXXXXXXX, 2547/2541..., +2547/+2541...
+  function normalizePhone(v) {
+    const s = String(v).replace(/[\s-]/g, '');
+    let m;
+    if ((m = s.match(/^0([17]\d{8})$/))) return '254' + m[1];
+    if ((m = s.match(/^\+?254([17]\d{8})$/))) return '254' + m[1];
+    if ((m = s.match(/^([17]\d{8})$/))) return '254' + m[1];
+    return null;
+  }
+
+  let selected = null;
+  let mode = 'self';
+
+  function setNotice(kind, text) {
+    const n = $('notice');
+    n.className = 'notice' + (text ? ` show ${kind}` : '');
+    n.textContent = text || '';
+  }
+
+  function validate() {
+    const phoneOk = !!normalizePhone($('phone').value);
+    const payerOk = mode === 'self' || !!normalizePhone($('payer').value);
+    $('payBtn').disabled = !(phoneOk && payerOk);
+    for (const [inputId, hintId, ok, def] of [
+      ['phone', 'phoneHint', phoneOk, mode === 'self' ? 'We’ll send the M-Pesa prompt to this number.' : 'The bundle will be sent to this number.'],
+      ['payer', 'payerHint', payerOk, 'The M-Pesa prompt goes to this number.'],
+    ]) {
+      const el = $(inputId);
+      const bad = el.value.trim().length >= 10 && !ok;
+      el.classList.toggle('bad', bad);
+      $(hintId).classList.toggle('err', bad);
+      $(hintId).textContent = bad ? 'Enter a valid Safaricom number, e.g. 0712 345 678.' : def;
+    }
+  }
+
+  function setMode(m) {
+    mode = m;
+    document.querySelectorAll('.seg button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === m)));
+    $('payerField').hidden = m === 'self';
+    $('phoneLabel').textContent = m === 'self' ? 'Safaricom number (pays and receives)' : 'Number to receive the bundle';
+    validate();
+  }
+
+  function openSheet(offer) {
+    selected = offer;
+    $('sumQty').textContent = offer.qty;
+    $('sumValidity').textContent = offer.validity;
+    $('sumAmt').textContent = toKsh(offer.amount);
+    $('payBtn').textContent = `Pay ${toKsh(offer.amount)} with M-Pesa`;
+    setNotice('', '');
+    setMode('self');
+    $('backdrop').classList.add('open');
+    $('sheet').classList.add('open');
+    setTimeout(() => $('phone').focus(), 250);
+  }
+  function closeSheet() {
+    $('backdrop').classList.remove('open');
+    $('sheet').classList.remove('open');
+  }
+
+  // Poll the order until M-Pesa answers (paid / cancelled / failed) or ~2 minutes pass.
+  async function waitForPayment(orderId) {
+    const deadline = Date.now() + 120000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 4000));
+      try {
+        const r = await fetch(`${API}/api/sitelink/purchase/${encodeURIComponent(orderId)}`);
+        if (r.ok) {
+          const { status } = await r.json();
+          if (status && status !== 'pending') return status;
+        }
+      } catch {}
+    }
+    return 'timeout';
+  }
+
+  async function submit(e) {
+    e.preventDefault();
+    if ($('payBtn').disabled || !selected) return;
+    const phone = normalizePhone($('phone').value);
+    const payer = mode === 'self' ? phone : normalizePhone($('payer').value);
+    const btn = $('payBtn');
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span>Sending M-Pesa prompt…';
+    setNotice('', '');
+    try {
+      // POST /api/sitelink/purchase starts a Daraja STK push to `mpesaNumber`
+      // (server/mpesa); once paid, the agent's phone delivers to `phone`.
+      const res = await fetch(`${API}/api/sitelink/purchase`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ linkExtension: username, offerId: selected.id, phone, mpesaNumber: payer }),
+      });
+      if (res.ok) {
+        const { orderId } = await res.json();
+        setNotice('ok', `Check your phone (${payer.replace(/^254/, '0')}) and enter your M-Pesa PIN to complete the purchase.`);
+        btn.innerHTML = '<span class="spinner"></span>Waiting for M-Pesa…';
+        const final = await waitForPayment(orderId);
+        if (final === 'paid') {
+          setNotice('ok', `Payment received ✓ Your ${selected.qty} is being sent to ${phone.replace(/^254/, '0')}. You'll get a Safaricom SMS shortly.`);
+          btn.textContent = 'Paid ✓';
+          return;
+        }
+        setNotice('err', final === 'cancelled'
+          ? 'Payment was cancelled. You can try again.'
+          : final === 'failed'
+            ? 'Payment did not go through (insufficient funds, wrong PIN or timeout). Please try again.'
+            : 'Still waiting for M-Pesa. If you paid, your bundle will arrive shortly; otherwise try again.');
+        btn.textContent = label;
+        validate();
+        return;
+      }
+      if (res.status === 404) {
+        setNotice('err', 'Online M-Pesa payments are not switched on for this shop yet. Please contact the agent.');
+      } else {
+        let msg = 'Something went wrong. Please try again.';
+        try { msg = (await res.json()).message || msg; } catch {}
+        setNotice('err', msg);
+      }
+    } catch {
+      setNotice('err', 'Network error. Check your connection and try again.');
+    }
+    btn.textContent = label;
+    validate();
+  }
+
+  // --- Events --------------------------------------------------------------
+  $('tabs').addEventListener('click', (e) => {
+    const t = e.target.closest('[data-tab]');
+    if (!t) return;
+    activeTab = t.dataset.tab;
+    renderTabs();
+    renderOffers();
+  });
+  $('offers').addEventListener('click', (e) => {
+    const b = e.target.closest('.buy');
+    if (!b) return;
+    const offer = offers.find((o) => String(o.id) === b.dataset.id);
+    if (offer) openSheet(offer);
+  });
+  document.querySelectorAll('.seg button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+  $('phone').addEventListener('input', validate);
+  $('payer').addEventListener('input', validate);
+  $('sheet').addEventListener('submit', submit);
+  $('cancelBtn').addEventListener('click', closeSheet);
+  $('backdrop').addEventListener('click', closeSheet);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+
+  load();
+})();
+</script>
+</body>
+</html>

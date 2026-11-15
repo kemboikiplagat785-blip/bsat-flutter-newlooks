@@ -51,30 +51,17 @@ class PaymentOps {
       // Remember what was bought so auto-renewal can buy it again.
       await _sharedPreferencesService.setAutoRenewPlan(planId, subId);
 
-      int usableUntil = (await Payment.getPaymentByTier(tier)).till;
-      if (usableUntil > DateTime.now().millisecondsSinceEpoch) {
-        usableUntil += (days * 24 * 60 * 60 * 1000);
-      } else {
-        usableUntil = DateTime.now().millisecondsSinceEpoch +
-            (days * 24 * 60 * 60 * 1000);
-      }
-
-      int response = await _sqliteHelper.insertStuff(
-        {
-          'sim': subId,
-          'till': usableUntil,
-          'plan_id': planId,
-          'amount': amount,
-          'type': tier,
-          'payment_date': DateTime.now().millisecondsSinceEpoch,
-        },
-        'payments',
+      final bool recorded = await recordSubscription(
+        amount: amount,
+        days: days,
+        planId: planId,
+        tier: tier,
+        sim: subId,
       );
 
       String status =
-          response > 0 ? TransactionStatuses.done : TransactionStatuses.error;
+          recorded ? TransactionStatuses.done : TransactionStatuses.error;
 
-      setLastUsableTime();
       return [
         '''
           Payment of KSH $amount successful.
@@ -86,6 +73,40 @@ class PaymentOps {
     } catch (e) {
       return ["Unknown error", TransactionStatuses.error];
     }
+  }
+
+  /// Saves a paid plan locally, extending the current one of the same tier.
+  /// Used for both airtime ([payCore]) and M-Pesa (`MpesaService`) payments.
+  /// [sim] is -1 when the plan was not paid from a SIM (M-Pesa).
+  Future<bool> recordSubscription({
+    required int amount,
+    required int days,
+    required int planId,
+    required String tier,
+    int sim = -1,
+  }) async {
+    int usableUntil = (await Payment.getPaymentByTier(tier)).till;
+    if (usableUntil > DateTime.now().millisecondsSinceEpoch) {
+      usableUntil += (days * 24 * 60 * 60 * 1000);
+    } else {
+      usableUntil =
+          DateTime.now().millisecondsSinceEpoch + (days * 24 * 60 * 60 * 1000);
+    }
+
+    int response = await _sqliteHelper.insertStuff(
+      {
+        'sim': sim,
+        'till': usableUntil,
+        'plan_id': planId,
+        'amount': amount,
+        'type': tier,
+        'payment_date': DateTime.now().millisecondsSinceEpoch,
+      },
+      'payments',
+    );
+
+    await setLastUsableTime();
+    return response > 0;
   }
 
   Future<bool> hasActiveSubscription() async {

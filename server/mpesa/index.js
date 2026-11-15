@@ -1,0 +1,427 @@
+// BSAT M-Pesa module: drop into the API server and mount with
+//   const mpesa = require('./mpesa')(db, JWT_SECRET);
+//   app.use('/api', mpesa);
+// See README.md for setup.
+'use strict';
+
+const crypto = require('crypto');
+const express = require('express');
+const jwt = require('jsonwebtoken');
+const daraja = require('./daraja');
+const secrets = require('./secrets');
+const { SUBSCRIPTION_PLANS } = require('./plans');
+
+const PENDING_QUERY_AFTER_MS = 20 * 1000; // ask Daraja if no callback after 20s
+const QUERY_EVERY_MS = 15 * 1000;
+const GIVE_UP_AFTER_MS = 10 * 60 * 1000; // pending this long without an answer -> failed
+
+module.exports = (db, JWT_SECRET, options = {}) => {
+  const router = express.Router();
+  // Optional hook so the server can push an FCM message to the agent's phone when a
+  // shop order is paid: onShopOrderPaid({ userId, order }) => Promise
+  const onShopOrderPaid = options.onShopOrderPaid || (async () => {});
+
+  // ---------------------------------------------------------------- helpers
+  function auth(req, res, next) {
+    const token = req.headers.authorization?.split(' ')[1];
+    if (!token) return res.status(401).json({ success: false, message: 'No token' });
+    try {
+      req.user = jwt.verify(token, JWT_SECRET);
+      next();
+    } catch (_) {
+      res.status(401).json({ success: false, message: 'Invalid token' });
+    }
+  }
+
+  // Safaricom numbers only: 07XXXXXXXX / 01XXXXXXXX / 2547... / +2547... -> 2547XXXXXXXX
+  function normalizePhone(v) {
+    const s = String(v || '').replace(/[\s-]/g, '');
+    let m;
+    if ((m = s.match(/^0([17]\d{8})$/))) return '254' + m[1];
+    if ((m = s.match(/^\+?254([17]\d{8})$/))) return '254' + m[1];
+    if ((m = s.match(/^([17]\d{8})$/))) return '254' + m[1];
+    return null;
+  }
+
+  // offer_data may be an object, a JSON string, or (MariaDB JSON = LONGTEXT) a
+  // JSON string that itself contains JSON. Unwrap until we reach an object.
+  function parseJson(raw) {
+    let v = raw;
+    for (let i = 0; i < 3 && typeof v === 'string'; i++) {
+      try { v = JSON.parse(v); } catch (_) { return {}; }
+    }
+    return v && typeof v === 'object' ? v : {};
+  }
+
+  function callbackUrl() {
+    const base = (process.env.MPESA_CALLBACK_BASE || '').replace(/\/+$/, '');
+    const token = process.env.MPESA_CALLBACK_TOKEN || '';
+    if (!base || !token) throw new Error('MPESA_CALLBACK_BASE / MPESA_CALLBACK_TOKEN not set');
+    return `${base}/api/mpesa/callback/${token}`;
+  }
+
+  function bsatCreds() {
+    const c = {
+      consumerKey: process.env.MPESA_CONSUMER_KEY,
+      consumerSecret: process.env.MPESA_CONSUMER_SECRET,
+      passkey: process.env.MPESA_PASSKEY,
+      shortCode: process.env.MPESA_SHORTCODE, // store number for a Till
+      partyB: process.env.MPESA_TILL_NUMBER || process.env.MPESA_SHORTCODE,
+      type: (process.env.MPESA_TYPE || 'till').toLowerCase(),
+    };
+    if (!c.consumerKey || !c.consumerSecret || !c.passkey || !c.shortCode || !c.partyB) {
+      throw new Error('BSAT M-Pesa credentials are not configured in .env');
+    }
+    return c;
+  }
+
+  async function agentCreds(userId) {
+    const [rows] = await db.query('SELECT * FROM agent_mpesa_config WHERE user_id = ? AND enabled = 1', [userId]);
+    if (!rows.length) return null;
+    const r = rows[0];
+    return {
+      consumerKey: secrets.decrypt(r.consumer_key_enc),
+      consumerSecret: secrets.decrypt(r.consumer_secret_enc),
+      passkey: secrets.decrypt(r.passkey_enc),
+      shortCode: r.store_number,
+      partyB: r.till_number,
+      type: 'till',
+    };
+  }
+
+  async function credsFor(row) {
+    return row.purpose === 'shop' ? agentCreds(row.user_id) : bsatCreds();
+  }
+
+  function publicView(row) {
+    return {
+      id: row.public_id,
+      purpose: row.purpose,
+      status: row.status,
+      amount: row.amount,
+      planId: row.plan_id,
+      tier: row.tier,
+      days: row.days,
+      receipt: row.mpesa_receipt,
+      message: row.result_desc,
+      claimed: !!row.claimed_at_millis,
+      createdAt: Number(row.created_at_millis),
+    };
+  }
+
+  // In-memory throttle: stops one number or IP from spamming PIN prompts.
+  const recent = new Map();
+  function throttled(key, limit, windowMs) {
+    const now = Date.now();
+    const hits = (recent.get(key) || []).filter((t) => now - t < windowMs);
+    hits.push(now);
+    recent.set(key, hits);
+    if (recent.size > 5000) for (const [k, v] of recent) if (!v.some((t) => now - t < windowMs)) recent.delete(k);
+    return hits.length > limit;
+  }
+
+  async function startPayment({ creds, row, description }) {
+    const now = Date.now();
+    const publicId = crypto.randomUUID();
+    const [ins] = await db.query(
+      `INSERT INTO mpesa_payments
+        (public_id, purpose, user_id, plan_id, tier, days, offer_id, offer_snapshot, amount,
+         payer_phone, recipient_phone, status, created_at_millis, updated_at_millis)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      [publicId, row.purpose, row.user_id, row.plan_id ?? null, row.tier ?? null, row.days ?? null,
+        row.offer_id ?? null, row.offer_snapshot ? JSON.stringify(row.offer_snapshot) : null,
+        row.amount, row.payer_phone, row.recipient_phone ?? null, now, now]
+    );
+    try {
+      const stk = await daraja.stkPush(creds, {
+        phone: row.payer_phone,
+        amount: row.amount,
+        accountReference: row.purpose === 'shop' ? 'Bingwa' : 'BSAT',
+        description,
+        callbackUrl: callbackUrl(),
+      });
+      await db.query(
+        'UPDATE mpesa_payments SET merchant_request_id = ?, checkout_request_id = ?, updated_at_millis = ? WHERE id = ?',
+        [stk.merchantRequestId, stk.checkoutRequestId, Date.now(), ins.insertId]
+      );
+      return { publicId, customerMessage: stk.customerMessage };
+    } catch (err) {
+      await db.query(
+        "UPDATE mpesa_payments SET status = 'failed', result_desc = ?, updated_at_millis = ? WHERE id = ?",
+        [String(err.message).slice(0, 255), Date.now(), ins.insertId]
+      );
+      console.error('[mpesa] STK push failed', err.code, err.message, err.details || '');
+      throw err;
+    }
+  }
+
+  async function applyResult(row, { state, resultCode, resultDesc, receipt }) {
+    if (row.status !== 'pending' || state === 'pending') return row;
+    await db.query(
+      `UPDATE mpesa_payments SET status = ?, result_code = ?, result_desc = ?,
+         mpesa_receipt = COALESCE(?, mpesa_receipt), updated_at_millis = ?
+       WHERE id = ? AND status = 'pending'`,
+      [state, resultCode, resultDesc ? String(resultDesc).slice(0, 255) : null, receipt || null, Date.now(), row.id]
+    );
+    const [rows] = await db.query('SELECT * FROM mpesa_payments WHERE id = ?', [row.id]);
+    const updated = rows[0];
+    if (updated.purpose === 'shop' && updated.status === 'paid' && row.status === 'pending') {
+      onShopOrderPaid({ userId: updated.user_id, order: shopOrderView(updated) })
+        .catch((e) => console.error('[mpesa] onShopOrderPaid failed', e.message));
+    }
+    return updated;
+  }
+
+  // If Safaricom's callback never arrived, ask Daraja directly (rate-limited per payment).
+  async function reconcile(row) {
+    if (row.status !== 'pending' || !row.checkout_request_id) return row;
+    const now = Date.now();
+    const age = now - Number(row.created_at_millis);
+    if (age < PENDING_QUERY_AFTER_MS) return row;
+    if (row.last_query_at_millis && now - Number(row.last_query_at_millis) < QUERY_EVERY_MS) return row;
+    await db.query('UPDATE mpesa_payments SET last_query_at_millis = ? WHERE id = ?', [now, row.id]);
+    try {
+      const creds = await credsFor(row);
+      if (!creds) return row;
+      const q = await daraja.stkQuery(creds, row.checkout_request_id);
+      if (q.state === 'pending' && age > GIVE_UP_AFTER_MS) {
+        return applyResult(row, { state: 'failed', resultCode: null, resultDesc: 'No response from M-Pesa' });
+      }
+      return applyResult(row, q);
+    } catch (e) {
+      console.error('[mpesa] STK query failed', e.message);
+      return row;
+    }
+  }
+
+  function shopOrderView(row) {
+    const offer = parseJson(row.offer_snapshot);
+    return {
+      id: row.public_id,
+      status: row.status,
+      amount: row.amount,
+      offerId: row.offer_id,
+      offer,
+      recipientPhone: row.recipient_phone,
+      payerPhone: row.payer_phone,
+      receipt: row.mpesa_receipt,
+      paidAt: Number(row.updated_at_millis),
+      delivered: !!row.claimed_at_millis,
+    };
+  }
+
+  // ------------------------------------------------- Safaricom callback (public)
+  router.post('/mpesa/callback/:token', async (req, res) => {
+    // Always ACK so Safaricom doesn't retry; ignore anything that isn't ours.
+    res.json({ ResultCode: 0, ResultDesc: 'Accepted' });
+    try {
+      if (req.params.token !== process.env.MPESA_CALLBACK_TOKEN) return;
+      const cb = req.body?.Body?.stkCallback;
+      if (!cb?.CheckoutRequestID) return;
+      const [rows] = await db.query('SELECT * FROM mpesa_payments WHERE checkout_request_id = ?', [cb.CheckoutRequestID]);
+      if (!rows.length) return;
+      const row = rows[0];
+      const items = Object.fromEntries((cb.CallbackMetadata?.Item || []).map((i) => [i.Name, i.Value]));
+      let { state } = daraja.classifyResult(Number(cb.ResultCode));
+      let desc = cb.ResultDesc;
+      if (state === 'paid' && items.Amount !== undefined && Number(items.Amount) < row.amount) {
+        state = 'failed';
+        desc = `Amount mismatch: paid ${items.Amount}, expected ${row.amount}`;
+      }
+      await applyResult(row, {
+        state,
+        resultCode: Number(cb.ResultCode),
+        resultDesc: desc,
+        receipt: items.MpesaReceiptNumber,
+      });
+    } catch (e) {
+      console.error('[mpesa] callback handling failed', e);
+    }
+  });
+
+  // ------------------------------------------------------------ Subscriptions
+  // Start paying for a BSAT subscription plan into BSAT's Till.
+  router.post('/mpesa/subscription/stk', auth, async (req, res) => {
+    const plan = SUBSCRIPTION_PLANS[Number(req.body?.planId)];
+    if (!plan) return res.status(400).json({ success: false, message: 'Unknown plan' });
+    const phone = normalizePhone(req.body?.phone);
+    if (!phone) return res.status(400).json({ success: false, message: 'Enter a valid Safaricom number' });
+    if (throttled(`sub:${req.user.id}`, 5, 5 * 60 * 1000)) {
+      return res.status(429).json({ success: false, message: 'Too many attempts. Wait a few minutes and try again.' });
+    }
+    try {
+      const { publicId, customerMessage } = await startPayment({
+        creds: bsatCreds(),
+        description: 'BSAT plan',
+        row: {
+          purpose: 'subscription', user_id: req.user.id, plan_id: Number(req.body.planId),
+          tier: plan.tier, days: plan.days, amount: plan.amount, payer_phone: phone,
+        },
+      });
+      res.json({ success: true, paymentId: publicId, message: customerMessage || 'Check your phone and enter your M-Pesa PIN.' });
+    } catch (e) {
+      res.status(502).json({ success: false, message: e.message || 'Could not start M-Pesa payment' });
+    }
+  });
+
+  // Status of one of the caller's payments (app polls this after the PIN prompt).
+  router.get('/mpesa/payments/:id', auth, async (req, res) => {
+    const [rows] = await db.query('SELECT * FROM mpesa_payments WHERE public_id = ? AND user_id = ?', [req.params.id, req.user.id]);
+    if (!rows.length) return res.status(404).json({ success: false, message: 'Payment not found' });
+    const row = await reconcile(rows[0]);
+    res.json({ success: true, payment: publicView(row) });
+  });
+
+  // App calls this after it has applied a paid subscription locally, so it is applied once.
+  router.post('/mpesa/payments/:id/claim', auth, async (req, res) => {
+    const [r] = await db.query(
+      `UPDATE mpesa_payments SET claimed_at_millis = ?, updated_at_millis = ?
+       WHERE public_id = ? AND user_id = ? AND purpose = 'subscription' AND status = 'paid' AND claimed_at_millis IS NULL`,
+      [Date.now(), Date.now(), req.params.id, req.user.id]
+    );
+    res.json({ success: true, claimed: r.affectedRows === 1 });
+  });
+
+  // Paid subscriptions not yet applied on a device (recovers a payment if the app closed mid-way).
+  router.get('/mpesa/subscription/unclaimed', auth, async (req, res) => {
+    const [rows] = await db.query(
+      `SELECT * FROM mpesa_payments WHERE user_id = ? AND purpose = 'subscription'
+         AND status = 'paid' AND claimed_at_millis IS NULL ORDER BY id`,
+      [req.user.id]
+    );
+    res.json({ success: true, payments: rows.map(publicView) });
+  });
+
+  // -------------------------------------------------------- Shop (public page)
+  router.post('/sitelink/purchase', async (req, res) => {
+    const { linkExtension, offerId } = req.body || {};
+    const recipient = normalizePhone(req.body?.phone);
+    const payer = normalizePhone(req.body?.mpesaNumber || req.body?.phone);
+    if (!linkExtension || !offerId) return res.status(400).json({ success: false, message: 'Missing offer' });
+    if (!recipient || !payer) return res.status(400).json({ success: false, message: 'Enter a valid Safaricom number, e.g. 0712 345 678.' });
+    // Behind nginx/Passenger req.ip is the proxy; use the real client address.
+    const clientIp = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip;
+    if (throttled(`shop:ip:${clientIp}`, 30, 10 * 60 * 1000)) {
+      return res.status(429).json({ success: false, message: 'Too many attempts. Please wait a few minutes and try again.' });
+    }
+    try {
+      const [offers] = await db.query(
+        'SELECT * FROM online_offers WHERE id = ? AND LOWER(link_extension) = LOWER(?)',
+        [offerId, String(linkExtension)]
+      );
+      if (!offers.length) return res.status(404).json({ success: false, message: 'This offer is no longer available.' });
+      const offer = offers[0];
+      const data = parseJson(offer.offer_data);
+      const amount = Number(data.amount);
+      if (!Number.isInteger(amount) || amount < 1) {
+        return res.status(400).json({ success: false, message: 'This offer has an invalid price. Please contact the agent.' });
+      }
+      const creds = await agentCreds(offer.user_id);
+      if (!creds) {
+        return res.status(404).json({ success: false, message: 'Online M-Pesa payments are not switched on for this shop yet. Please contact the agent.' });
+      }
+      // Only real PIN prompts count toward the per-number limit.
+      if (throttled(`shop:payer:${payer}`, 3, 3 * 60 * 1000)) {
+        return res.status(429).json({ success: false, message: 'Too many attempts. Please wait a few minutes and try again.' });
+      }
+      const { publicId, customerMessage } = await startPayment({
+        creds,
+        description: 'Bundle',
+        row: {
+          purpose: 'shop', user_id: offer.user_id, offer_id: offer.id, offer_snapshot: data,
+          amount, payer_phone: payer, recipient_phone: recipient,
+        },
+      });
+      res.json({ success: true, orderId: publicId, message: customerMessage || 'Check your phone and enter your M-Pesa PIN.' });
+    } catch (e) {
+      res.status(502).json({ success: false, message: 'Could not send the M-Pesa prompt. Please try again.' });
+    }
+  });
+
+  // Public order status for the shop page (the id is an unguessable UUID).
+  router.get('/sitelink/purchase/:id', async (req, res) => {
+    const [rows] = await db.query("SELECT * FROM mpesa_payments WHERE public_id = ? AND purpose = 'shop'", [req.params.id]);
+    if (!rows.length) return res.status(404).json({ success: false, message: 'Order not found' });
+    const row = await reconcile(rows[0]);
+    res.json({ success: true, status: row.status, delivered: !!row.claimed_at_millis, message: row.result_desc });
+  });
+
+  // ------------------------------------------- Agent: shop orders to deliver
+  router.get('/mpesa/shop/orders', auth, async (req, res) => {
+    const [rows] = await db.query(
+      `SELECT * FROM mpesa_payments WHERE user_id = ? AND purpose = 'shop'
+         AND status = 'paid' AND claimed_at_millis IS NULL ORDER BY id LIMIT 50`,
+      [req.user.id]
+    );
+    res.json({ success: true, orders: rows.map(shopOrderView) });
+  });
+
+  router.post('/mpesa/shop/orders/:id/delivered', auth, async (req, res) => {
+    const note = req.body?.note ? String(req.body.note).slice(0, 255) : null;
+    const [r] = await db.query(
+      `UPDATE mpesa_payments SET claimed_at_millis = ?, claim_note = ?, updated_at_millis = ?
+       WHERE public_id = ? AND user_id = ? AND purpose = 'shop' AND status = 'paid' AND claimed_at_millis IS NULL`,
+      [Date.now(), note, Date.now(), req.params.id, req.user.id]
+    );
+    res.json({ success: true, marked: r.affectedRows === 1 });
+  });
+
+  // ------------------------------------- Agent: their own Till + Daraja keys
+  router.get('/mpesa/agent-config', auth, async (req, res) => {
+    const [rows] = await db.query(
+      'SELECT till_number, store_number, enabled, updated_at_millis FROM agent_mpesa_config WHERE user_id = ?',
+      [req.user.id]
+    );
+    if (!rows.length) return res.json({ success: true, configured: false });
+    const r = rows[0];
+    // Secrets are write-only: never sent back.
+    res.json({ success: true, configured: true, enabled: !!r.enabled, tillNumber: r.till_number, storeNumber: r.store_number });
+  });
+
+  router.put('/mpesa/agent-config', auth, async (req, res) => {
+    const b = req.body || {};
+    const till = String(b.tillNumber || '').trim();
+    const store = String(b.storeNumber || '').trim();
+    if (!/^\d{5,10}$/.test(till) || !/^\d{5,10}$/.test(store)) {
+      return res.status(400).json({ success: false, message: 'Enter valid Till and Store numbers (digits only).' });
+    }
+    try {
+      const [existing] = await db.query('SELECT * FROM agent_mpesa_config WHERE user_id = ?', [req.user.id]);
+      const prev = existing[0];
+      const consumerKey = b.consumerKey?.trim() || (prev && secrets.decrypt(prev.consumer_key_enc));
+      const consumerSecret = b.consumerSecret?.trim() || (prev && secrets.decrypt(prev.consumer_secret_enc));
+      const passkey = b.passkey?.trim() || (prev && secrets.decrypt(prev.passkey_enc));
+      if (!consumerKey || !consumerSecret || !passkey) {
+        return res.status(400).json({ success: false, message: 'Consumer Key, Consumer Secret and Passkey are required.' });
+      }
+      // Check the keys with Safaricom before saving.
+      try {
+        await daraja.getAccessToken(consumerKey, consumerSecret);
+      } catch (_) {
+        return res.status(400).json({ success: false, message: 'Safaricom rejected the Consumer Key / Secret. Check them in your Daraja app.' });
+      }
+      const enabled = b.enabled === undefined ? 1 : (b.enabled ? 1 : 0);
+      await db.query(
+        `INSERT INTO agent_mpesa_config
+           (user_id, till_number, store_number, consumer_key_enc, consumer_secret_enc, passkey_enc, enabled, updated_at_millis)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE till_number = VALUES(till_number), store_number = VALUES(store_number),
+           consumer_key_enc = VALUES(consumer_key_enc), consumer_secret_enc = VALUES(consumer_secret_enc),
+           passkey_enc = VALUES(passkey_enc), enabled = VALUES(enabled), updated_at_millis = VALUES(updated_at_millis)`,
+        [req.user.id, till, store, secrets.encrypt(consumerKey), secrets.encrypt(consumerSecret),
+          secrets.encrypt(passkey), enabled, Date.now()]
+      );
+      res.json({ success: true, configured: true, enabled: !!enabled, tillNumber: till, storeNumber: store });
+    } catch (e) {
+      console.error('[mpesa] save agent config failed', e.message);
+      res.status(500).json({ success: false, message: 'Could not save M-Pesa settings.' });
+    }
+  });
+
+  router.delete('/mpesa/agent-config', auth, async (req, res) => {
+    await db.query('DELETE FROM agent_mpesa_config WHERE user_id = ?', [req.user.id]);
+    res.json({ success: true, configured: false });
+  });
+
+  return router;
+};

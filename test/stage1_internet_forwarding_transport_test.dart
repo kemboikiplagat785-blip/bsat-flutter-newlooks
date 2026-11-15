@@ -13,7 +13,7 @@ import 'package:http/http.dart' as http;
 import 'support/stage0_harness.dart';
 
 const _jwt = 'stage1-test-jwt';
-const _endpoint = 'https://api.bsat2.xyz/api/fcm/send-secure';
+const _endpoint = 'https://api.bsat.co.ke/api/fcm/send-secure';
 
 /// A forwarded-SMS-shaped request with mixed JSON value types.
 Map<String, dynamic> _request() => {
@@ -186,7 +186,7 @@ void main() {
         await sendBothWays(endpoint: '/api/fcm/custom-callback');
     expectSameRequest(requests[0], requests[1]);
     expect(requests[1].url.toString(),
-        'https://api.bsat2.xyz/api/fcm/custom-callback');
+        'https://api.bsat.co.ke/api/fcm/custom-callback');
   });
 
   group('delegation (no HTTP)', () {

@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:another_telephony/telephony.dart';
 
 import '../../components/dialogs/choose_sim.dart';
+import '../../components/dialogs/mpesa_pay_dialog.dart';
+import '../../services/mpesa_service.dart';
 import '../../components/header.dart';
 import '../../services/payments.dart';
 import '../../utils/constants.dart';
@@ -56,6 +58,11 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
     });
 
     _recheckPlanExpiry();
+
+    // Apply M-Pesa plans paid while the app was closed mid-payment.
+    MpesaService().applyPaidSubscriptions().then((applied) {
+      if (applied > 0 && mounted) _recheckPlanExpiry();
+    });
 
     Telephony.instance.getSubscriptionList().then((value) {
       setState(() {
@@ -320,6 +327,21 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
                                 //   selectedPlan['plan_id'],
                                 //   tier['tier'],
                                 // );
+
+                                final int days = plan['durationDays'];
+                                final choice = await showMpesaPayDialog(
+                                  context,
+                                  planId: plan['plan_id'],
+                                  amount: plan['amount'],
+                                  planLabel:
+                                      '${tier['tier']} · $days ${days == 1 ? 'day' : 'days'}',
+                                );
+                                if (!context.mounted) return;
+                                if (choice == PayChoice.paidWithMpesa) {
+                                  await _recheckPlanExpiry();
+                                  return;
+                                }
+                                if (choice != PayChoice.useAirtime) return;
 
                                 SubscriptionInfo? chosen =
                                     await chooseSim(context, sims);

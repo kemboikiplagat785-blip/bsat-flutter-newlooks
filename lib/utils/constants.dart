@@ -3,7 +3,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 // misc
 // const baseUrl = "$kBaseUrl";
-const kBaseAppUrl = "bsat2.xyz";
+const kBaseAppUrl = "bsat.co.ke";
 
 // measurements
 const kPagePadding = 20.0;

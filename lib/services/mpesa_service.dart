@@ -1,0 +1,195 @@
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'backend_service.dart';
+import 'payments.dart';
+
+/// Final state of an M-Pesa STK push, as reported by the BSAT server
+/// (server/mpesa). `timeout` means M-Pesa had not answered yet.
+enum MpesaPaymentState { pending, paid, cancelled, failed, timeout }
+
+class MpesaPaymentResult {
+  final MpesaPaymentState state;
+  final String? message;
+  final String? receipt;
+
+  const MpesaPaymentResult(this.state, {this.message, this.receipt});
+}
+
+/// Pays for BSAT subscriptions with M-Pesa (STK push to BSAT's Till) and
+/// manages the agent's own Till for their online shop.
+class MpesaService {
+  final BackendService _backend;
+
+  MpesaService({BackendService? backend})
+      : _backend = backend ?? BackendService();
+
+  static const _appliedKey = 'mpesa_applied_payment_ids';
+  static const _lastPhoneKey = 'mpesa_last_phone';
+
+  /// Safaricom numbers: 07XXXXXXXX, 01XXXXXXXX, 2547..., +2547... -> 2547XXXXXXXX.
+  static String? normalizePhone(String input) {
+    final s = input.replaceAll(RegExp(r'[\s-]'), '');
+    RegExpMatch? m;
+    if ((m = RegExp(r'^0([17]\d{8})$').firstMatch(s)) != null) {
+      return '254${m!.group(1)}';
+    }
+    if ((m = RegExp(r'^\+?254([17]\d{8})$').firstMatch(s)) != null) {
+      return '254${m!.group(1)}';
+    }
+    if ((m = RegExp(r'^([17]\d{8})$').firstMatch(s)) != null) {
+      return '254${m!.group(1)}';
+    }
+    return null;
+  }
+
+  Future<String?> lastUsedPhone() async =>
+      (await SharedPreferences.getInstance()).getString(_lastPhoneKey);
+
+  // ------------------------------------------------------------ subscriptions
+
+  /// Sends the M-Pesa PIN prompt for [planId] to [phone].
+  /// Returns `{success, paymentId}` or `{success: false, message}`.
+  Future<Map<String, dynamic>> startSubscription({
+    required int planId,
+    required String phone,
+  }) async {
+    final normalized = normalizePhone(phone);
+    if (normalized == null) {
+      return {
+        'success': false,
+        'message': 'Enter a valid Safaricom number, e.g. 0712 345 678.'
+      };
+    }
+    final res = await _backend.post('/api/mpesa/subscription/stk',
+        body: {'planId': planId, 'phone': normalized});
+    if (res['success'] == true) {
+      (await SharedPreferences.getInstance())
+          .setString(_lastPhoneKey, '0${normalized.substring(3)}');
+      return {'success': true, 'paymentId': res['data']['paymentId']};
+    }
+    return {'success': false, 'message': _friendlyError(res)};
+  }
+
+  /// Polls the server until M-Pesa answers or [timeout] passes.
+  Future<MpesaPaymentResult> waitForPayment(
+    String paymentId, {
+    Duration timeout = const Duration(minutes: 2),
+    Duration interval = const Duration(seconds: 4),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      await Future.delayed(interval);
+      final res = await _backend.get('/api/mpesa/payments/$paymentId');
+      if (res['success'] != true) continue;
+      final p = res['data']['payment'] as Map<String, dynamic>;
+      final state = _stateOf(p['status']);
+      if (state != MpesaPaymentState.pending) {
+        if (state == MpesaPaymentState.paid) await _apply(p);
+        return MpesaPaymentResult(state,
+            message: p['message'], receipt: p['receipt']);
+      }
+    }
+    return const MpesaPaymentResult(MpesaPaymentState.timeout);
+  }
+
+  /// Applies plans that were paid but never applied on this phone (e.g. the
+  /// app was closed while waiting). Returns how many were applied.
+  Future<int> applyPaidSubscriptions() async {
+    final res = await _backend.get('/api/mpesa/subscription/unclaimed');
+    if (res['success'] != true) return 0;
+    int applied = 0;
+    for (final p in (res['data']['payments'] as List)) {
+      if (await _apply(Map<String, dynamic>.from(p))) applied++;
+    }
+    return applied;
+  }
+
+  /// Records a paid plan locally exactly once, then tells the server.
+  /// The local id list guards against applying twice if the claim call fails.
+  Future<bool> _apply(Map<String, dynamic> p) async {
+    final id = p['id']?.toString();
+    if (id == null || p['purpose'] != 'subscription') return false;
+    final prefs = await SharedPreferences.getInstance();
+    final applied = prefs.getStringList(_appliedKey) ?? <String>[];
+    bool didApply = false;
+    if (!applied.contains(id)) {
+      final ok = await PaymentOps().recordSubscription(
+        amount: (p['amount'] as num).toInt(),
+        days: (p['days'] as num).toInt(),
+        planId: (p['planId'] as num).toInt(),
+        tier: p['tier'] as String,
+      );
+      if (!ok) return false;
+      applied.add(id);
+      // Keep the list short; the server stops listing claimed payments.
+      await prefs.setStringList(
+          _appliedKey, applied.length > 200 ? applied.sublist(applied.length - 200) : applied);
+      didApply = true;
+    }
+    await _backend.post('/api/mpesa/payments/$id/claim');
+    return didApply;
+  }
+
+  static MpesaPaymentState _stateOf(dynamic status) {
+    switch (status) {
+      case 'paid':
+        return MpesaPaymentState.paid;
+      case 'cancelled':
+        return MpesaPaymentState.cancelled;
+      case 'failed':
+        return MpesaPaymentState.failed;
+      default:
+        return MpesaPaymentState.pending;
+    }
+  }
+
+  String _friendlyError(Map<String, dynamic> res) {
+    final code = res['statusCode'];
+    if (code == 401) {
+      return 'Sign in under Online Management first to pay with M-Pesa.';
+    }
+    if (code == 404) {
+      return 'M-Pesa payments are not available yet. Please update the app or pay with airtime.';
+    }
+    final msg = res['message']?.toString() ?? '';
+    if (msg.startsWith('Network error') || msg.startsWith('Failed to parse')) {
+      return 'Could not reach BSAT. Check your internet connection and try again.';
+    }
+    return msg.isEmpty ? 'Payment could not be started.' : msg;
+  }
+
+  // ---------------------------------------------- agent's shop Till settings
+
+  /// `{configured, enabled, tillNumber, storeNumber}`; keys are never returned.
+  Future<Map<String, dynamic>> getAgentConfig() async {
+    final res = await _backend.get('/api/mpesa/agent-config');
+    if (res['success'] != true) {
+      return {'success': false, 'message': _friendlyError(res)};
+    }
+    return {'success': true, ...Map<String, dynamic>.from(res['data'])};
+  }
+
+  /// Empty key fields keep the keys already saved on the server.
+  Future<Map<String, dynamic>> saveAgentConfig({
+    required String tillNumber,
+    required String storeNumber,
+    String? consumerKey,
+    String? consumerSecret,
+    String? passkey,
+    bool enabled = true,
+  }) async {
+    String? orNull(String? v) => (v == null || v.trim().isEmpty) ? null : v.trim();
+    final res = await _backend.put('/api/mpesa/agent-config', body: {
+      'tillNumber': tillNumber.trim(),
+      'storeNumber': storeNumber.trim(),
+      if (orNull(consumerKey) != null) 'consumerKey': orNull(consumerKey),
+      if (orNull(consumerSecret) != null) 'consumerSecret': orNull(consumerSecret),
+      if (orNull(passkey) != null) 'passkey': orNull(passkey),
+      'enabled': enabled,
+    });
+    if (res['success'] != true) {
+      return {'success': false, 'message': _friendlyError(res)};
+    }
+    return {'success': true, ...Map<String, dynamic>.from(res['data'])};
+  }
+}

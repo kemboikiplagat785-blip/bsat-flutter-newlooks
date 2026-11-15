@@ -4,6 +4,7 @@ import 'package:bsat/components/dialogs/loading_dialog.dart';
 import 'package:bsat/components/dialogs/show_error_dialog.dart';
 import 'package:bsat/components/dialogs/success_dialog.dart';
 import 'package:bsat/services/auth_service.dart';
+import 'package:bsat/services/mpesa_service.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -26,10 +27,36 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
   String oldlinkExtension = '';
   List<Map<String, dynamic>> offerData = [];
 
+  final _mpesa = MpesaService();
+  final _tillController = TextEditingController();
+  final _storeController = TextEditingController();
+  final _consumerKeyController = TextEditingController();
+  final _consumerSecretController = TextEditingController();
+  final _passkeyController = TextEditingController();
+  bool _mpesaConfigured = false;
+  bool _mpesaEnabled = true;
+  bool _mpesaSaving = false;
+
   @override
   void initState() {
     super.initState();
     getData();
+    _loadMpesaConfig();
+  }
+
+  @override
+  void dispose() {
+    for (final c in [
+      _linkController,
+      _tillController,
+      _storeController,
+      _consumerKeyController,
+      _consumerSecretController,
+      _passkeyController,
+    ]) {
+      c.dispose();
+    }
+    super.dispose();
   }
 
   // ... [Logic: getData, _loadLinkExtension remain identical to your source] ...
@@ -196,7 +223,39 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
     );
   }
 
+  Widget _mpesaField(
+    ThemeData theme,
+    TextEditingController controller,
+    String label, {
+    String? hint,
+    bool secret = false,
+    bool digits = false,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: TextField(
+        controller: controller,
+        obscureText: secret,
+        enableSuggestions: !secret,
+        autocorrect: false,
+        keyboardType: digits ? TextInputType.number : TextInputType.text,
+        decoration: InputDecoration(
+          isDense: true,
+          filled: true,
+          fillColor: theme.scaffoldBackgroundColor,
+          labelText: label,
+          hintText: hint,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(kBorderRadius),
+            borderSide: BorderSide.none,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildPaymentMethodCard(ThemeData theme) {
+    final keysHint = _mpesaConfigured ? 'Saved • leave blank to keep' : null;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -206,20 +265,75 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Mobile number to receive payments'),
-          const SizedBox(height: 16),
-          TextField(
-            decoration: InputDecoration(
-              filled: true,
-              fillColor: theme.scaffoldBackgroundColor,
-              hintText: 'M-Pesa Number',
-              prefixIcon: const Icon(CupertinoIcons.phone_fill, size: 18),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(kBorderRadius),
-                borderSide: BorderSide.none,
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('M-Pesa Till (Buy Goods)',
+                        style: TextStyle(fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 2),
+                    Text(
+                      _mpesaConfigured
+                          ? (_mpesaEnabled
+                              ? 'Customers pay into your Till from your link.'
+                              : 'Online payments are switched off.')
+                          : 'Add your Till and Daraja keys to accept M-Pesa on your link.',
+                      style: const TextStyle(fontSize: 12, color: kGrayColor),
+                    ),
+                  ],
+                ),
               ),
-              suffixIcon:
-                  TextButton(onPressed: () {}, child: const Text('Save')),
+              if (_mpesaConfigured)
+                CupertinoSwitch(
+                  value: _mpesaEnabled,
+                  activeTrackColor: kPrimaryColor,
+                  onChanged: _mpesaSaving
+                      ? null
+                      : (v) {
+                          setState(() => _mpesaEnabled = v);
+                          _saveMpesaConfig();
+                        },
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                  child: _mpesaField(theme, _tillController, 'Till number',
+                      digits: true)),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: _mpesaField(theme, _storeController, 'Store number',
+                      digits: true)),
+            ],
+          ),
+          _mpesaField(theme, _consumerKeyController, 'Consumer Key',
+              hint: keysHint, secret: true),
+          _mpesaField(theme, _consumerSecretController, 'Consumer Secret',
+              hint: keysHint, secret: true),
+          _mpesaField(theme, _passkeyController, 'Passkey',
+              hint: keysHint, secret: true),
+          const Text(
+            'Get these from your app on developer.safaricom.co.ke (Go-Live). '
+            'They are encrypted on the server and never shown again.',
+            style: TextStyle(fontSize: 11, color: kGrayColor),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _mpesaSaving ? null : _saveMpesaConfig,
+              icon: _mpesaSaving
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white))
+                  : const Icon(CupertinoIcons.checkmark_shield, size: 18),
+              label: Text(_mpesaSaving ? 'Checking with Safaricom…' : 'Save'),
             ),
           ),
         ],
@@ -227,9 +341,64 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
     );
   }
 
+  Future<void> _loadMpesaConfig() async {
+    final cfg = await _mpesa.getAgentConfig();
+    if (!mounted || cfg['success'] != true) return;
+    setState(() {
+      _mpesaConfigured = cfg['configured'] == true;
+      _mpesaEnabled = cfg['enabled'] != false;
+      _tillController.text = cfg['tillNumber']?.toString() ?? '';
+      _storeController.text = cfg['storeNumber']?.toString() ?? '';
+    });
+  }
+
+  Future<void> _saveMpesaConfig() async {
+    FocusScope.of(context).unfocus();
+    setState(() => _mpesaSaving = true);
+    final res = await _mpesa.saveAgentConfig(
+      tillNumber: _tillController.text,
+      storeNumber: _storeController.text,
+      consumerKey: _consumerKeyController.text,
+      consumerSecret: _consumerSecretController.text,
+      passkey: _passkeyController.text,
+      enabled: _mpesaEnabled,
+    );
+    if (!mounted) return;
+    setState(() => _mpesaSaving = false);
+    if (res['success'] == true) {
+      _consumerKeyController.clear();
+      _consumerSecretController.clear();
+      _passkeyController.clear();
+      setState(() {
+        _mpesaConfigured = true;
+        _mpesaEnabled = res['enabled'] != false;
+      });
+      showSuccessDialog(context,
+          text: _mpesaEnabled
+              ? 'M-Pesa payments are on for your link.'
+              : 'Online payments switched off.');
+    } else {
+      showErrorDialog(context, 'M-Pesa settings', res['message'] ?? 'Could not save.');
+      _loadMpesaConfig();
+    }
+  }
+
+  /// The API returns `offer_data` from a MySQL JSON column, which arrives
+  /// already decoded as an object. Older responses sent it as a string.
+  static Map<String, dynamic> _parseOfferData(dynamic raw) {
+    if (raw is Map) return Map<String, dynamic>.from(raw);
+    if (raw is String && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+    }
+    return <String, dynamic>{};
+  }
+
   Widget _buildModernOfferCard(
       BuildContext context, Map<String, dynamic> offer) {
-    final offerData = jsonDecode(offer['offer_data']);
+    final offerData = _parseOfferData(offer['offer_data']);
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(16),
@@ -335,7 +504,8 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
     await Navigator.of(context).push(CupertinoPageRoute(
       builder: (_) => EditOnlineOffer(
         index: offer?['id'],
-        existingData: offer != null ? jsonDecode(offer['offer_data']) : null,
+        existingData:
+            offer != null ? _parseOfferData(offer['offer_data']) : null,
       ),
     ));
     getData();

@@ -17,7 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'support/stage0_harness.dart';
 
-const _endpoint = 'https://api.bsat2.xyz/api/fcm/send-secure';
+const _endpoint = 'https://api.bsat.co.ke/api/fcm/send-secure';
 const _jwt = 'stage0-test-jwt';
 const _receipt = 'SJK1ABCD23';
 const _amount = 100;
