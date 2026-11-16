@@ -11,6 +11,7 @@ import 'lan_forwarding_service.dart';
 import 'lan_local_identity.dart';
 import 'lan_network_locks.dart';
 import 'lan_messages.dart';
+import 'lan_data_transfer.dart';
 import 'lan_offers_transfer.dart';
 import 'lan_peer_store.dart';
 
@@ -22,13 +23,15 @@ Future<void> handleLanForwardingRequest(
   LanPeer peer,
   LanReplySink reply,
 ) =>
-    message.kind == LanMessageKind.offersRequest
-        ? serveLanOffersRequest(message, reply)
-        : handleRemoteMessage(
-            RemoteMessage(data: message.data),
-            replySink: reply,
-            authenticatedSenderDeviceName: peer.deviceName,
-          );
+    switch (message.kind) {
+      LanMessageKind.offersRequest => serveLanOffersRequest(message, reply),
+      LanMessageKind.dataRequest => serveLanDataRequest(message, reply),
+      _ => handleRemoteMessage(
+          RemoteMessage(data: message.data),
+          replySink: reply,
+          authenticatedSenderDeviceName: peer.deviceName,
+        ),
+    };
 
 /// Runs a validated LAN reply (a receipt ACK, a confirmation receipt, or an
 /// alternative request or result receipt) through the existing

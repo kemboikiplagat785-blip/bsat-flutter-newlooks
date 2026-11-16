@@ -19,6 +19,15 @@ object UssdSession {
     // True when the signature stopped this session before the last step.
     var offerChanged = false
 
+    /**
+     * Set by the app's accessibility service while it runs: closes an open
+     * USSD dialog by pressing its Cancel button (or Back). Returns whether a
+     * USSD dialog was found. Used when a session stalls mid-way, so the
+     * dialog never stays open and blocks the next session.
+     */
+    @Volatile
+    var cancelOpenDialog: (() -> Boolean)? = null
+
     var procedure: List<SignatureMatcher.RecordedStep> = listOf()
     var autoSwitch: Boolean = false
     var pagesTakenOnStep = 0

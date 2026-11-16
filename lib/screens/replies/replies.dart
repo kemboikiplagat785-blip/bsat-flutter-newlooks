@@ -6,6 +6,8 @@ import 'dart:convert';
 import 'package:bsat/components/dialogs/confirm_delete_dialog.dart';
 import 'package:bsat/components/dialogs/loading_dialog.dart';
 import 'package:bsat/screens/replies/edit_reply.dart';
+import 'package:bsat/screens/online_management/lan/lan_data_share_page.dart';
+import 'package:bsat/services/lan/lan_messages.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -65,7 +67,20 @@ class _RepliesPageState extends State<RepliesPage> {
           mainAxisAlignment: MainAxisAlignment.start,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            header(context, 'My Replies'),
+            header(
+              context,
+              'My Replies',
+              trailing: IconButton(
+                tooltip: 'Share / Download over LAN',
+                icon: const Icon(CupertinoIcons.arrow_up_arrow_down_circle),
+                onPressed: () => Navigator.of(context).push(
+                  CupertinoPageRoute(
+                    builder: (context) => const LanDataSharePage(
+                        initialDataset: LanDataSets.replies),
+                  ),
+                ),
+              ),
+            ),
             Container(
               padding: kPagePaddingInsets,
               decoration: BoxDecoration(
@@ -133,7 +148,11 @@ class _RepliesPageState extends State<RepliesPage> {
                           trailing: Column(
                             children: [
                               InkWell(
-                                child: Icon(Icons.edit, color: kPrimaryColor, size: 18,),
+                                child: Icon(
+                                  Icons.edit,
+                                  color: kPrimaryColor,
+                                  size: 18,
+                                ),
                                 onTap: () {
                                   Navigator.push(
                                     context,
@@ -148,10 +167,17 @@ class _RepliesPageState extends State<RepliesPage> {
                               const SizedBox(height: kPagePadding),
                               InkWell(
                                 onTap: () async {
-                                  bool del = await showConfirmDeleteDialog(context, title: 'Warning', message: 'Are you sure you want to delete this reply?',) ?? false;
+                                  bool del = await showConfirmDeleteDialog(
+                                        context,
+                                        title: 'Warning',
+                                        message:
+                                            'Are you sure you want to delete this reply?',
+                                      ) ??
+                                      false;
                                   if (del) {
                                     showLoadingDialog(context);
-                                    await _sqliteService.deleteStuff(items[index]['id'], 'replies');
+                                    await _sqliteService.deleteStuff(
+                                        items[index]['id'], 'replies');
                                     getData();
                                     if (mounted) Navigator.pop(context);
                                   }

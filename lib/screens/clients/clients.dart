@@ -1,3 +1,5 @@
+import 'package:bsat/screens/online_management/lan/lan_data_share_page.dart';
+import 'package:bsat/services/lan/lan_messages.dart';
 import 'package:bsat/components/header.dart';
 import 'package:bsat/models/client.dart';
 import 'package:bsat/screens/clients/single_client.dart';
@@ -286,7 +288,21 @@ class _ClientsPageState extends State<ClientsPage> {
                     controller: _scrollController,
                     slivers: [
                       SliverToBoxAdapter(
-                        child: header(context, "Clients"),
+                        child: header(
+                          context,
+                          "Clients",
+                          trailing: IconButton(
+                            tooltip: 'Share / Download over LAN',
+                            icon: const Icon(
+                                CupertinoIcons.arrow_up_arrow_down_circle),
+                            onPressed: () => Navigator.of(context).push(
+                              CupertinoPageRoute(
+                                builder: (context) => const LanDataSharePage(
+                                    initialDataset: LanDataSets.clients),
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
                       SliverToBoxAdapter(
                         child: Padding(

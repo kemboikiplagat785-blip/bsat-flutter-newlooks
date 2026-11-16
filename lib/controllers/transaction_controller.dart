@@ -1997,6 +1997,9 @@ class TransactionController {
     final matchedOfferId = int.tryParse(matchedOffer?['id']?.toString() ?? '');
     if (matchedOfferId != null &&
         !await _isOfferWindowOpen(offerId: matchedOfferId)) {
+      if (forwardingJobId == null) {
+        await _sendPausedReply(number, name, amount, mpesaCode);
+      }
       return dontProcess(
         smsMessage.body ?? '',
         mpesaCode,
@@ -2067,6 +2070,9 @@ class TransactionController {
 
     if (matchedOfferId != null &&
         !await _isOfferWindowOpen(offerId: matchedOfferId)) {
+      if (forwardingJobId == null) {
+        await _sendPausedReply(number, name, amount, mpesaCode);
+      }
       return dontProcess(
         smsMessage.body ?? '',
         mpesaCode,
@@ -3098,6 +3104,12 @@ class TransactionController {
     final status = destinationPaused
         ? TransactionStatuses.paused
         : TransactionStatuses.error;
+    if (destinationPaused) {
+      // Forwarding to the paired phone (LAN or Online) is paused: the
+      // customer gets the Paused reply, like any other paused transaction.
+      // processReply sends it once per transaction code.
+      await _sendPausedReply(number, source, amount, transactionCode);
+    }
     final reply = destinationPaused
         ? _pausedForwardingReply
         : 'Paired-device forwarding is configured but currently unavailable. '
@@ -3126,6 +3138,27 @@ class TransactionController {
       source: source,
       parentTransactionId: parentTransactionId,
     );
+  }
+
+  Future<void> _sendPausedReply(
+    int number,
+    String name,
+    int amount,
+    String transactionCode,
+  ) async {
+    final parts = name.trim().split(RegExp(r'\s+'));
+    try {
+      await processReply(
+        number,
+        TransactionStatuses.paused,
+        parts.isNotEmpty ? parts[0] : '',
+        parts.length > 1 ? parts[1] : '',
+        amount,
+        transactionKey: transactionCode,
+      );
+    } catch (e) {
+      debugPrint('Paused reply failed for $transactionCode: $e');
+    }
   }
 
   Future<void> resumePausedForwardingTransactions(String deviceName) async {

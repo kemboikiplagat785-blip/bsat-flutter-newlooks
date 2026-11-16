@@ -354,6 +354,8 @@ class _DashBoardPageState extends State<DashBoardPage>
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Wrap(
+        alignment: WrapAlignment.center,
+        runAlignment: WrapAlignment.center,
         runSpacing: 8,
         spacing: 8,
         children: [

@@ -53,7 +53,7 @@ class USSDResponderService : AccessibilityService() {
         )
 
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-            && className in allowedClasses
+            && isUssdDialogClass(className)
             && packageName in allowedPackages
         ) {
             if (UssdSession.ussdSteps.isEmpty()) {
@@ -237,7 +237,56 @@ class USSDResponderService : AccessibilityService() {
         }
     }
 
+    /**
+     * The USSD popup's class differs per phone. AppCompat dialogs are minified
+     * to one-letter names that change between builds (".e", ".k", ".m", ".n"
+     * ...), so any AppCompat class or any "*Dialog*" class counts, on top of
+     * the known list. Only events from [allowedPackages] get here.
+     */
+    private fun isUssdDialogClass(className: String?): Boolean {
+        if (className == null) return false
+        if (className in allowedClasses) return true
+        if (className.startsWith("androidx.appcompat.app.")) return true
+        return className.contains("Dialog", ignoreCase = true)
+    }
+
     override fun onInterrupt() {}
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        UssdSession.cancelOpenDialog = { cancelOpenUssdDialog() }
+    }
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        UssdSession.cancelOpenDialog = null
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        UssdSession.cancelOpenDialog = null
+        super.onDestroy()
+    }
+
+    /**
+     * Closes a USSD dialog left open by a session that stalled mid-way. Only
+     * touches a window of the phone/dialer packages, so nothing else on
+     * screen is dismissed. Returns whether such a dialog was found.
+     */
+    private fun cancelOpenUssdDialog(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() !in allowedPackages) return false
+        val cancelBtn = findButtonByText(root, "Cancel")
+            ?: findButtonByText(root, "Close")
+            ?: findButtonByText(root, "Dismiss")
+            ?: (if (findNodeByClass(root, EditText::class.java.name) == null) {
+                findButtonByText(root, "OK")
+            } else null)
+        if (cancelBtn == null || !cancelBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+        }
+        NativeLogger.sendLog("debug", "USSDResponderService", "Stalled USSD dialog cancelled.")
+        return true
+    }
 
     private fun cancelSession(root: AccessibilityNodeInfo?, message: String) {
         val cancelBtn = findButtonByText(root, "Cancel") ?: findButtonByText(root, "Close")

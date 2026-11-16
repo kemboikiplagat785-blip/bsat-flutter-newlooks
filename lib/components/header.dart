@@ -6,7 +6,7 @@ import '../utils/constants.dart';
 /// The title row at the top of a page. Tab roots pass [hideBack] and get a
 /// large title; pushed pages get a round back button beside a smaller one.
 Widget header(BuildContext context, String title,
-    {bool hideBack = false, VoidCallback? onMoreOptions}) {
+    {bool hideBack = false, VoidCallback? onMoreOptions, Widget? trailing}) {
   // A Builder, so the status-bar inset is read where the header actually
   // sits (inside any SafeArea), not where the caller's build method runs.
   return Builder(builder: (context) {
@@ -46,6 +46,7 @@ Widget header(BuildContext context, String title,
                   : theme.textTheme.titleLarge?.copyWith(fontSize: 21),
             ),
           ),
+          if (trailing != null) trailing,
           if (onMoreOptions != null)
             IconButton(
               icon: const Icon(Icons.more_vert),

@@ -217,8 +217,17 @@ object UssdRunner {
             return
         }
         if (check >= MAX_WAIT_CHECKS) {
-            // Timeout: return whatever we have (possibly empty)
-            finish { result.success(response().apply { put("timeout", true) }) }
+            // Timeout: the session hung mid-way (a screen that never got an
+            // answer, or a reply the service could not read). Press Cancel on
+            // the USSD dialog so it does not stay open and block the next
+            // session, then return whatever we have (possibly empty).
+            val cancelled = cancelStalledDialog()
+            finish {
+                result.success(response().apply {
+                    put("timeout", true)
+                    put("cancelled", cancelled)
+                })
+            }
             return
         }
 
@@ -228,6 +237,22 @@ object UssdRunner {
         mainHandler.postDelayed({
             waitForResponse(result, if (progressed) 1 else check + 1, UssdSession.currentStepIndex)
         }, WAIT_CHECK_MILLIS)
+    }
+
+    private fun cancelStalledDialog(): Boolean {
+        val cancel = UssdSession.cancelOpenDialog
+        if (cancel == null) {
+            NativeLogger.sendLog("warn", TAG, "USSD session timed out; accessibility service not running, cannot cancel the dialog")
+            return false
+        }
+        return try {
+            cancel().also {
+                NativeLogger.sendLog("warn", TAG, "USSD session timed out at step ${UssdSession.currentStepIndex}; dialog cancelled: $it")
+            }
+        } catch (error: Exception) {
+            NativeLogger.sendLog("warn", TAG, "Could not cancel the stalled USSD dialog: $error")
+            false
+        }
     }
 
     private fun response(): MutableMap<String, Any?> = mutableMapOf(

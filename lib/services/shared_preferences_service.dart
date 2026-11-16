@@ -871,6 +871,19 @@ class SharedPreferencesService {
     );
   }
 
+  /// Whether paired LAN phones may download My Replies and Clients from this
+  /// phone. Off until the owner turns it on: clients are customer data.
+  Future<bool> getShareRepliesClientsOverLan() async {
+    SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    return prefs.getBool("share_replies_clients_lan") ?? false;
+  }
+
+  Future<void> setShareRepliesClientsOverLan(bool value) async {
+    SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setBool("share_replies_clients_lan", value);
+  }
+
   Future<bool?> getDownloadOffers() async {
     SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.reload();

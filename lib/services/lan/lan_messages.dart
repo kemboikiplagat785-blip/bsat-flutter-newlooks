@@ -79,10 +79,26 @@ enum LanMessageKind {
   /// Reply only: one piece of those offers. Offers are only ever sent on the
   /// session of a phone that asked for them.
   offersChunk,
+
+  /// A phone asks a paired phone for one of its data sets ([LanDataSets]):
+  /// My Replies or Clients.
+  dataRequest,
+
+  /// Reply only: one piece of that data set.
+  dataChunk,
+}
+
+/// The data sets a paired phone can download over LAN besides offers.
+class LanDataSets {
+  static const replies = 'replies';
+  static const clients = 'clients';
+  static const all = {replies, clients};
 }
 
 const String lanOffersRequestType = 'lan_offers_request';
 const String lanOffersChunkType = 'lan_offers_chunk';
+const String lanDataRequestType = 'lan_data_request';
+const String lanDataChunkType = 'lan_data_chunk';
 
 final RegExp _jobIdPattern = RegExp(r'^[A-Za-z0-9_\-]{4,128}$');
 final RegExp _requestIdPattern = RegExp(r'^[0-9a-f]{32}$');
@@ -163,6 +179,23 @@ const Map<LanMessageKind, Set<String>> _requiredKeys = {
     'totalParts',
     'chunk',
   },
+  LanMessageKind.dataRequest: {
+    'type',
+    'dataset',
+    'forwardingJobId',
+    'senderDeviceName',
+    'recipientDeviceName',
+  },
+  LanMessageKind.dataChunk: {
+    'type',
+    'dataset',
+    'forwardingJobId',
+    'senderDeviceName',
+    'recipientDeviceName',
+    'part',
+    'totalParts',
+    'chunk',
+  },
 };
 
 const Set<String> _messageAckRequiredKeys = {
@@ -208,6 +241,8 @@ const Map<LanMessageKind, Set<String>> _optionalKeys = {
   LanMessageKind.pataMoreReceipt: _messageAckOptionalKeys,
   LanMessageKind.offersRequest: {},
   LanMessageKind.offersChunk: {},
+  LanMessageKind.dataRequest: {},
+  LanMessageKind.dataChunk: {},
 };
 
 /// Free-text fields: as long as a body, and may contain line breaks.
@@ -249,6 +284,8 @@ LanMessageKind? lanMessageKindOf(Map<String, Object?> data) {
   }
   if (type == lanOffersRequestType) return LanMessageKind.offersRequest;
   if (type == lanOffersChunkType) return LanMessageKind.offersChunk;
+  if (type == lanDataRequestType) return LanMessageKind.dataRequest;
+  if (type == lanDataChunkType) return LanMessageKind.dataChunk;
   return null;
 }
 
@@ -261,6 +298,7 @@ const Set<LanMessageKind> lanRequestKinds = {
   LanMessageKind.alternativeResult,
   LanMessageKind.pataMoreNotice,
   LanMessageKind.offersRequest,
+  LanMessageKind.dataRequest,
 };
 
 /// Kinds a server may send as a reply to [request].
@@ -278,6 +316,7 @@ Set<LanMessageKind> lanReplyKindsFor(LanMessageKind request) =>
         },
       LanMessageKind.pataMoreNotice => {LanMessageKind.pataMoreReceipt},
       LanMessageKind.offersRequest => {LanMessageKind.offersChunk},
+      LanMessageKind.dataRequest => {LanMessageKind.dataChunk},
       _ => const {},
     };
 
@@ -405,7 +444,13 @@ LanForwardingData validateLanForwardingData(
           LanRejectReasons.invalidMessage, 'empty body');
     }
   }
-  if (kind == LanMessageKind.offersChunk) {
+  if ((kind == LanMessageKind.dataRequest ||
+          kind == LanMessageKind.dataChunk) &&
+      !LanDataSets.all.contains(data['dataset'])) {
+    throw const LanMessageException(
+        LanRejectReasons.invalidMessage, 'unknown data set');
+  }
+  if (kind == LanMessageKind.offersChunk || kind == LanMessageKind.dataChunk) {
     final part = int.tryParse(data['part'] ?? '');
     final totalParts = int.tryParse(data['totalParts'] ?? '');
     if (part == null ||

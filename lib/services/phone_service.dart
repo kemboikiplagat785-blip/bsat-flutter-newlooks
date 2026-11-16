@@ -310,6 +310,9 @@ class PhoneService {
         : 0;
   }
 
+  static const Duration _sessionTimeout = Duration(seconds: 90);
+  static const Duration _recordingTimeout = Duration(minutes: 4);
+
   /// returns List<Map<String, dynamic>>
   /// each list has:
   /// - "lastresponse": String
@@ -339,7 +342,7 @@ class PhoneService {
     try {
       debugPrint(
           "UssdSession(fl): Sending USSD code: $fullCode on sim with subscriptionId: $subscriptionId, signature steps: ${procedure.length}, autoSwitch: $autoSwitch");
-      final result = await platform.invokeMethod(
+      final call = platform.invokeMethod(
         'runUssdSequence',
         {
           "sequence": fullCode,
@@ -349,6 +352,16 @@ class PhoneService {
           "isGettingSignature": isGettingSignature,
           "isOneCall": isOneCall,
         },
+      );
+      // The native side cancels a stalled dialog and answers within ~20 s of
+      // the last progress. This is only a backstop so a lost answer can never
+      // hang the transaction (and the queue behind it) forever. A recording
+      // walks every step, so it gets longer.
+      final result = await call.timeout(
+        isGettingSignature ? _recordingTimeout : _sessionTimeout,
+        onTimeout: () => throw TimeoutException(
+          'USSD session timed out with no reply; cancelled',
+        ),
       );
       debugPrint(
           "UssdSession(fl): Result: $result for code: $fullCode on sim with subscriptionId: $subscriptionId");

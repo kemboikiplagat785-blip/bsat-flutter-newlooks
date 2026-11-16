@@ -21,13 +21,13 @@ class QuickAction extends StatelessWidget {
   Widget build(BuildContext context) {
     return AppCard(
       onTap: onTap,
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
-      radius: 18,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+      radius: 14,
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          IconBadge(icon: icon, color: color, size: 42),
-          const SizedBox(height: 9),
+          IconBadge(icon: icon, color: color, size: 32, iconSize: 17),
+          const SizedBox(height: 6),
           Flexible(
             child: Text(
               label,
@@ -35,9 +35,9 @@ class QuickAction extends StatelessWidget {
               textAlign: TextAlign.center,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
-                fontSize: 12,
+                fontSize: 10.5,
                 fontWeight: FontWeight.w600,
-                height: 1.2,
+                height: 1.15,
               ),
             ),
           ),

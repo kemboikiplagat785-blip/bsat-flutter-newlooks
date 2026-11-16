@@ -75,12 +75,12 @@ class DashboardToolsSection extends StatelessWidget {
         physics: const NeverScrollableScrollPhysics(),
         itemCount: tools.length,
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 3,
-          crossAxisSpacing: 10,
-          mainAxisSpacing: 10,
+          crossAxisCount: 4,
+          crossAxisSpacing: 8,
+          mainAxisSpacing: 8,
           // Fixed height, so two-line labels and large system fonts fit.
           mainAxisExtent:
-              78 + MediaQuery.textScalerOf(context).scale(12) * 2.5,
+              56 + MediaQuery.textScalerOf(context).scale(10.5) * 2.5,
         ),
         itemBuilder: (context, index) {
           final tool = tools[index];

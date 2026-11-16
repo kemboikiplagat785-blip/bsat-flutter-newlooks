@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:bsat/components/header.dart';
 import 'package:bsat/screens/messaging/whatsapp_screen.dart';
+import 'package:bsat/screens/replies/reply_templates.dart';
 import 'package:bsat/utils/constants.dart';
 import 'package:flutter/material.dart';
 import 'package:another_telephony/telephony.dart';
@@ -59,6 +60,7 @@ class _EditReplyPageState extends State<EditReplyPage> {
           _amountsForReply =
               List<int>.from(jsonDecode(replyData[0]['amounts'] ?? '[]'));
           _replyTextController.text = replyData[0]['reply'].toString();
+          _characterCount = _replyTextController.text.length;
           // _amountTextController.text =
           //     replyData[0]['conditionAmount'].toString();
           _selectedOption = replyData[0]['condition'];
@@ -167,6 +169,72 @@ class _EditReplyPageState extends State<EditReplyPage> {
     _loadTargetOffers();
   }
 
+  void _useTemplate(String text) {
+    setState(() {
+      _replyTextController.text = text;
+      _replyTextController.selection =
+          TextSelection.collapsed(offset: text.length);
+      _characterCount = text.length;
+      _errorReply = '';
+    });
+  }
+
+  /// Fixed replies for the selected trigger condition: tapping one fills the
+  /// reply box, where it can still be edited before saving.
+  Widget _readyMadeReplies(BuildContext context) {
+    final templates = [
+      ...?kReplyTemplates[_selectedOption],
+      ...kGeneralReplyTemplates,
+    ];
+    return Container(
+      width: double.infinity,
+      padding: kPagePaddingInsets,
+      decoration: BoxDecoration(
+        color: Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(kBorderRadius),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Image.asset("assets/icons/whatsapp.png", width: 20, height: 20),
+              const SizedBox(width: 8),
+              const Expanded(child: Text('Ready-made replies')),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Tap one to use it, then edit it if you like.',
+            style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
+          ),
+          const SizedBox(height: kPagePadding / 2),
+          for (final template in templates)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () => _useTemplate(template),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: _replyTextController.text == template
+                          ? kPrimaryColor
+                          : Theme.of(context).dividerColor,
+                    ),
+                  ),
+                  child: Text(template, style: const TextStyle(fontSize: 13)),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -209,7 +277,8 @@ class _EditReplyPageState extends State<EditReplyPage> {
                             // ),
                           ),
                           RadioListTile(
-                            title: const Text('On Successful (Pending) - recommendation submitted'),
+                            title: const Text(
+                                'On Successful (Pending) - recommendation submitted'),
                             value: TransactionStatuses
                                 .successfulPendingMap.keys.first,
                             groupValue: _selectedOption,
@@ -284,7 +353,9 @@ class _EditReplyPageState extends State<EditReplyPage> {
                             },
                           ),
                           RadioListTile(
-                            title: const Text('App paused'),
+                            title: const Text('Paused'),
+                            subtitle: const Text(
+                                'App, offer or LAN forwarding paused'),
                             // leading: Radio<int>(
                             value: TransactionStatuses.pausedMap.keys.first,
                             groupValue: _selectedOption,
@@ -296,8 +367,8 @@ class _EditReplyPageState extends State<EditReplyPage> {
                           ),
                           RadioListTile(
                             title: const Text('Offer changed'),
-                            value: TransactionStatuses
-                                .offerChangedMap.keys.first,
+                            value:
+                                TransactionStatuses.offerChangedMap.keys.first,
                             groupValue: _selectedOption,
                             onChanged: (int? value) {
                               setState(() {
@@ -385,8 +456,7 @@ class _EditReplyPageState extends State<EditReplyPage> {
                           ),
                           RadioListTile(
                             title: const Text('Pata More'),
-                            value: TransactionStatuses
-                                .pataMoreMap.keys.first,
+                            value: TransactionStatuses.pataMoreMap.keys.first,
                             groupValue: _selectedOption,
                             onChanged: (int? value) {
                               setState(() {
@@ -649,6 +719,8 @@ class _EditReplyPageState extends State<EditReplyPage> {
                         ],
                       ),
                     ),
+                    const SizedBox(height: kPagePadding / 2),
+                    _readyMadeReplies(context),
                     // Save button
                     Row(
                       mainAxisAlignment: MainAxisAlignment.end,
