@@ -2,6 +2,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'backend_service.dart';
 import 'payments.dart';
+import 'shared_preferences_service.dart';
 
 /// Final state of an M-Pesa STK push, as reported by the BSAT server
 /// (server/mpesa). `timeout` means M-Pesa had not answered yet.
@@ -15,8 +16,8 @@ class MpesaPaymentResult {
   const MpesaPaymentResult(this.state, {this.message, this.receipt});
 }
 
-/// Pays for BSAT subscriptions with M-Pesa (STK push to BSAT's Till) and
-/// manages the agent's own Till for their online shop.
+/// Pays for BSAT subscriptions and token packs with M-Pesa (STK push to
+/// BSAT's Till) and manages the agent's own Till for their online shop.
 class MpesaService {
   final BackendService _backend;
 
@@ -45,14 +46,36 @@ class MpesaService {
   Future<String?> lastUsedPhone() async =>
       (await SharedPreferences.getInstance()).getString(_lastPhoneKey);
 
-  // ------------------------------------------------------------ subscriptions
+  /// Saves the number that gets M-Pesa prompts (also used by auto-renew).
+  /// Returns false if it is not a Safaricom number.
+  Future<bool> setPhone(String phone) async {
+    final normalized = normalizePhone(phone);
+    if (normalized == null) return false;
+    await (await SharedPreferences.getInstance())
+        .setString(_lastPhoneKey, '0${normalized.substring(3)}');
+    return true;
+  }
+
+  // ------------------------------------------------- subscriptions & tokens
 
   /// Sends the M-Pesa PIN prompt for [planId] to [phone].
   /// Returns `{success, paymentId}` or `{success: false, message}`.
   Future<Map<String, dynamic>> startSubscription({
     required int planId,
     required String phone,
-  }) async {
+  }) =>
+      _start('/api/mpesa/subscription/stk', {'planId': planId}, phone);
+
+  /// Sends the M-Pesa PIN prompt for token pack [packId] (`kTokens` id).
+  /// The server sets the price and the number of tokens.
+  Future<Map<String, dynamic>> startTokens({
+    required int packId,
+    required String phone,
+  }) =>
+      _start('/api/mpesa/tokens/stk', {'packId': packId}, phone);
+
+  Future<Map<String, dynamic>> _start(
+      String endpoint, Map<String, dynamic> body, String phone) async {
     final normalized = normalizePhone(phone);
     if (normalized == null) {
       return {
@@ -60,8 +83,8 @@ class MpesaService {
         'message': 'Enter a valid Safaricom number, e.g. 0712 345 678.'
       };
     }
-    final res = await _backend.post('/api/mpesa/subscription/stk',
-        body: {'planId': planId, 'phone': normalized});
+    final res =
+        await _backend.post(endpoint, body: {...body, 'phone': normalized});
     if (res['success'] == true) {
       (await SharedPreferences.getInstance())
           .setString(_lastPhoneKey, '0${normalized.substring(3)}');
@@ -92,8 +115,8 @@ class MpesaService {
     return const MpesaPaymentResult(MpesaPaymentState.timeout);
   }
 
-  /// Applies plans that were paid but never applied on this phone (e.g. the
-  /// app was closed while waiting). Returns how many were applied.
+  /// Applies plans and token packs that were paid but never applied on this
+  /// phone (e.g. the app was closed while waiting). Returns how many.
   Future<int> applyPaidSubscriptions() async {
     final res = await _backend.get('/api/mpesa/subscription/unclaimed');
     if (res['success'] != true) return 0;
@@ -104,26 +127,45 @@ class MpesaService {
     return applied;
   }
 
-  /// Records a paid plan locally exactly once, then tells the server.
-  /// The local id list guards against applying twice if the claim call fails.
+  /// Records a paid plan or token pack locally exactly once, then tells the
+  /// server. The local id list guards against applying twice if the claim
+  /// call fails.
   Future<bool> _apply(Map<String, dynamic> p) async {
     final id = p['id']?.toString();
-    if (id == null || p['purpose'] != 'subscription') return false;
+    final purpose = p['purpose'];
+    if (id == null || (purpose != 'subscription' && purpose != 'tokens')) {
+      return false;
+    }
     final prefs = await SharedPreferences.getInstance();
     final applied = prefs.getStringList(_appliedKey) ?? <String>[];
     bool didApply = false;
     if (!applied.contains(id)) {
-      final ok = await PaymentOps().recordSubscription(
-        amount: (p['amount'] as num).toInt(),
-        days: (p['days'] as num).toInt(),
-        planId: (p['planId'] as num).toInt(),
-        tier: p['tier'] as String,
-      );
-      if (!ok) return false;
+      if (purpose == 'tokens') {
+        final ok = await PaymentOps().recordTokens(
+          tokens: (p['tokens'] as num).toInt(),
+          amount: (p['amount'] as num).toInt(),
+          packId: (p['planId'] as num?)?.toInt() ?? -1,
+        );
+        if (!ok) return false;
+      } else {
+        final ok = await PaymentOps().recordSubscription(
+          amount: (p['amount'] as num).toInt(),
+          days: (p['days'] as num).toInt(),
+          planId: (p['planId'] as num).toInt(),
+          tier: p['tier'] as String,
+        );
+        if (!ok) return false;
+        // Auto-renew buys the same plan again next time.
+        await SharedPreferencesService()
+            .setAutoRenewPlan((p['planId'] as num).toInt(), -1);
+      }
       applied.add(id);
       // Keep the list short; the server stops listing claimed payments.
       await prefs.setStringList(
-          _appliedKey, applied.length > 200 ? applied.sublist(applied.length - 200) : applied);
+          _appliedKey,
+          applied.length > 200
+              ? applied.sublist(applied.length - 200)
+              : applied);
       didApply = true;
     }
     await _backend.post('/api/mpesa/payments/$id/claim');
@@ -149,7 +191,7 @@ class MpesaService {
       return 'Sign in under Online Management first to pay with M-Pesa.';
     }
     if (code == 404) {
-      return 'M-Pesa payments are not available yet. Please update the app or pay with airtime.';
+      return 'M-Pesa payments are not available yet. Please update the app and try again.';
     }
     final msg = res['message']?.toString() ?? '';
     if (msg.startsWith('Network error') || msg.startsWith('Failed to parse')) {
@@ -158,9 +200,11 @@ class MpesaService {
     return msg.isEmpty ? 'Payment could not be started.' : msg;
   }
 
-  // ---------------------------------------------- agent's shop Till settings
+  // ------------------------------------------- how the agent's shop is paid
 
-  /// `{configured, enabled, tillNumber, storeNumber}`; keys are never returned.
+  /// `{configured, mode, enabled, payoutPhone, tillNumber, storeNumber, hasKeys}`.
+  /// `mode` is `bsat` (customers pay BSAT's Till) or `own` (agent's own Till).
+  /// Daraja keys are never returned.
   Future<Map<String, dynamic>> getAgentConfig() async {
     final res = await _backend.get('/api/mpesa/agent-config');
     if (res['success'] != true) {
@@ -169,6 +213,23 @@ class MpesaService {
     return {'success': true, ...Map<String, dynamic>.from(res['data'])};
   }
 
+  /// Customers pay BSAT's Till; BSAT sends the agent's sales to [payoutPhone].
+  Future<Map<String, dynamic>> saveBsatTillConfig({
+    required String payoutPhone,
+    bool enabled = true,
+  }) async {
+    final normalized = normalizePhone(payoutPhone);
+    if (normalized == null) {
+      return {
+        'success': false,
+        'message': 'Enter the M-Pesa number BSAT should send your sales to.'
+      };
+    }
+    return _putConfig(
+        {'mode': 'bsat', 'payoutPhone': normalized, 'enabled': enabled});
+  }
+
+  /// Customers pay the agent's own Till with the agent's Daraja keys.
   /// Empty key fields keep the keys already saved on the server.
   Future<Map<String, dynamic>> saveAgentConfig({
     required String tillNumber,
@@ -177,19 +238,34 @@ class MpesaService {
     String? consumerSecret,
     String? passkey,
     bool enabled = true,
-  }) async {
-    String? orNull(String? v) => (v == null || v.trim().isEmpty) ? null : v.trim();
-    final res = await _backend.put('/api/mpesa/agent-config', body: {
+  }) {
+    String? orNull(String? v) =>
+        (v == null || v.trim().isEmpty) ? null : v.trim();
+    return _putConfig({
+      'mode': 'own',
       'tillNumber': tillNumber.trim(),
       'storeNumber': storeNumber.trim(),
       if (orNull(consumerKey) != null) 'consumerKey': orNull(consumerKey),
-      if (orNull(consumerSecret) != null) 'consumerSecret': orNull(consumerSecret),
+      if (orNull(consumerSecret) != null)
+        'consumerSecret': orNull(consumerSecret),
       if (orNull(passkey) != null) 'passkey': orNull(passkey),
       'enabled': enabled,
     });
+  }
+
+  Future<Map<String, dynamic>> _putConfig(Map<String, dynamic> body) async {
+    final res = await _backend.put('/api/mpesa/agent-config', body: body);
     if (res['success'] != true) {
       return {'success': false, 'message': _friendlyError(res)};
     }
     return {'success': true, ...Map<String, dynamic>.from(res['data'])};
+  }
+
+  /// Shop sales BSAT's Till collected for this agent:
+  /// `{viaBsat: {count, total}, viaBsatThisMonth: {count, total}}`.
+  Future<Map<String, dynamic>?> getShopEarnings() async {
+    final res = await _backend.get('/api/mpesa/shop/earnings');
+    if (res['success'] != true) return null;
+    return Map<String, dynamic>.from(res['data']);
   }
 }

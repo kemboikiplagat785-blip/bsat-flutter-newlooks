@@ -1,10 +1,7 @@
-import 'package:bsat/components/dialogs/refresh_dialog.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:another_telephony/telephony.dart';
 
-import '../../components/dialogs/choose_sim.dart';
 import '../../components/dialogs/mpesa_pay_dialog.dart';
 import '../../services/mpesa_service.dart';
 import '../../components/header.dart';
@@ -25,7 +22,6 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
   int chosenTokenId = 7;
 
   List<Widget> theSubs = [];
-  List<SubscriptionInfo> sims = [];
 
   String expDate = "No active plan";
   bool isExpired = false;
@@ -34,8 +30,14 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
   int tokenBalance = 0;
 
   bool autoRenew = false;
+  final _renewPhone = TextEditingController();
+  String? _renewPhoneError;
 
-  final paymentOps = PaymentOps();
+  @override
+  void dispose() {
+    _renewPhone.dispose();
+    super.dispose();
+  }
 
   Payment _lastPayment = Payment(
     id: -1,
@@ -59,17 +61,53 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
 
     _recheckPlanExpiry();
 
-    // Apply M-Pesa plans paid while the app was closed mid-payment.
+    MpesaService().lastUsedPhone().then((p) {
+      if (p != null && mounted && _renewPhone.text.isEmpty) {
+        setState(() => _renewPhone.text = p);
+      }
+    });
+
+    // Apply M-Pesa plans and tokens paid while the app was closed mid-payment.
     MpesaService().applyPaidSubscriptions().then((applied) {
       if (applied > 0 && mounted) _recheckPlanExpiry();
     });
+  }
 
-    Telephony.instance.getSubscriptionList().then((value) {
-      setState(() {
-        sims = value;
-        // debugPrint("Got cards");
-      });
-    });
+  Widget _autoRenewSettings() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          kPagePadding, 4, kPagePadding, kPagePadding),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: _renewPhone,
+            keyboardType: TextInputType.phone,
+            decoration: InputDecoration(
+              isDense: true,
+              labelText: 'M-Pesa number for renewals',
+              hintText: '0712 345 678',
+              errorText: _renewPhoneError,
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(kBorderRadius)),
+            ),
+            onChanged: (v) async {
+              final ok = await MpesaService().setPhone(v);
+              if (mounted) {
+                setState(() => _renewPhoneError =
+                    ok || v.isEmpty ? null : 'Enter a Safaricom number');
+              }
+            },
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'When your plan runs out, BSAT sends an M-Pesa PIN prompt to this '
+            'number for the same plan. Enter your PIN and sales continue.',
+            style: TextStyle(fontSize: 12, color: kGrayColor),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _recheckPlanExpiry() async {
@@ -92,41 +130,6 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
           children: [
             header(context, "Payments & subscriptions"),
             const SizedBox(height: kPagePadding),
-            Container(
-              margin: kPagePaddingInsets,
-              padding: kPagePaddingInsets,
-              decoration: BoxDecoration(
-                color: kWarningColor.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(kBorderRadius),
-                border: Border.all(
-                  color: kWarningColor.withValues(alpha: 0.4),
-                ),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    Icons.info_outline,
-                    color: kWarningColor,
-                    size: 20,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      'Before purchasing, verify that your SIM card supports Sambaza (airtime transfer). Dial *140*5*number# to test transferring airtime to another number.',
-                      style: TextStyle(
-                        fontSize: 13,
-                        // Readable on every theme (dark orange vanished on
-                        // the dark ones).
-                        color: Theme.of(context).colorScheme.onSurface,
-                        height: 1.4,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: kPagePadding),
             subscriptionStatus(),
             const SizedBox(height: kPagePadding),
 
@@ -147,31 +150,15 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
                     child: InkWell(
                       onTap: () async {
                         setState(() {
-                          // chosenSubId = s["id"];
                           chosenTokenId = s["id"];
                         });
-                        SubscriptionInfo? sim = await chooseSim(context, sims);
-
-                        if (sim == null) {
-                          return;
-                        }
-
-                        final subscriptionId = sim.subscriptionId;
-                        if (subscriptionId == null) {
-                          return;
-                        }
-
-                        await paymentOps.payTokens(
-                          s['value'],
-                          subscriptionId,
-                          s['amount'],
-                          planId: s['id'],
+                        final paid = await showMpesaPayDialog(
+                          context,
+                          tokenPackId: s['id'],
+                          amount: s['value'],
+                          planLabel: '${s['amount']} tokens',
                         );
-
-                        refreshDialog(context, () async {
-                          await _recheckPlanExpiry();
-                          Navigator.pop(context);
-                        });
+                        if (paid && mounted) await _recheckPlanExpiry();
                       },
                       child: Padding(
                         padding: const EdgeInsets.all(3.0),
@@ -318,52 +305,15 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
                                         plan['plan_id'] == chosenSubId);
                                 if (!planExists) return;
 
-                                // await choosePaymentCardDialog(
-                                //   context,
-                                //   sims,
-                                //   selectedPlan["amount"],
-                                //   selectedPlan["durationDays"],
-                                //   isExpired ? "" : expDate,
-                                //   selectedPlan['plan_id'],
-                                //   tier['tier'],
-                                // );
-
                                 final int days = plan['durationDays'];
-                                final choice = await showMpesaPayDialog(
+                                final paid = await showMpesaPayDialog(
                                   context,
                                   planId: plan['plan_id'],
                                   amount: plan['amount'],
                                   planLabel:
                                       '${tier['tier']} · $days ${days == 1 ? 'day' : 'days'}',
                                 );
-                                if (!context.mounted) return;
-                                if (choice == PayChoice.paidWithMpesa) {
-                                  await _recheckPlanExpiry();
-                                  return;
-                                }
-                                if (choice != PayChoice.useAirtime) return;
-
-                                SubscriptionInfo? chosen =
-                                    await chooseSim(context, sims);
-
-                                if (chosen == null) {
-                                  return;
-                                }
-                                final subscriptionId = chosen.subscriptionId;
-                                if (subscriptionId == null) {
-                                  return;
-                                }
-                                await paymentOps.payCore(
-                                  plan['amount'],
-                                  plan['durationDays'],
-                                  subscriptionId,
-                                  plan['plan_id'],
-                                  tier['tier'],
-                                );
-                                refreshDialog(context, () async {
-                                  await _recheckPlanExpiry();
-                                  Navigator.pop(context);
-                                });
+                                if (paid && mounted) await _recheckPlanExpiry();
                               }
                             },
                             child: Container(
@@ -615,6 +565,7 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
                 ],
               ),
             ),
+            if (autoRenew) _autoRenewSettings(),
           ],
         ),
       ),

@@ -4,40 +4,44 @@ import 'package:flutter/material.dart';
 import '../../services/mpesa_service.dart';
 import '../../utils/constants.dart';
 
-/// What the user ended up doing in [showMpesaPayDialog].
-enum PayChoice { paidWithMpesa, useAirtime }
-
-/// Pay for a subscription plan with M-Pesa (STK push), with a fallback to
-/// the old airtime payment. Returns null when the user closes the dialog.
-Future<PayChoice?> showMpesaPayDialog(
+/// Pay for a subscription plan ([planId]) or a token pack ([tokenPackId])
+/// with M-Pesa (STK push to BSAT's Till). Give exactly one of the two.
+/// Returns true once M-Pesa confirmed the payment and it was applied.
+Future<bool> showMpesaPayDialog(
   BuildContext context, {
-  required int planId,
+  int? planId,
+  int? tokenPackId,
   required int amount,
   required String planLabel,
   MpesaService? service,
-}) {
-  return showDialog<PayChoice>(
+}) async {
+  assert((planId == null) != (tokenPackId == null));
+  final paid = await showDialog<bool>(
     context: context,
     barrierDismissible: false,
     builder: (_) => _MpesaPayDialog(
       planId: planId,
+      tokenPackId: tokenPackId,
       amount: amount,
       planLabel: planLabel,
       service: service ?? MpesaService(),
     ),
   );
+  return paid ?? false;
 }
 
 enum _Stage { input, sending, waiting, done }
 
 class _MpesaPayDialog extends StatefulWidget {
-  final int planId;
+  final int? planId;
+  final int? tokenPackId;
   final int amount;
   final String planLabel;
   final MpesaService service;
 
   const _MpesaPayDialog({
     required this.planId,
+    required this.tokenPackId,
     required this.amount,
     required this.planLabel,
     required this.service,
@@ -73,13 +77,18 @@ class _MpesaPayDialogState extends State<_MpesaPayDialog> {
 
   bool get _phoneValid => MpesaService.normalizePhone(_phone.text) != null;
 
+  bool get _isTokens => widget.tokenPackId != null;
+
   Future<void> _pay() async {
     setState(() {
       _stage = _Stage.sending;
       _error = null;
     });
-    final start = await widget.service
-        .startSubscription(planId: widget.planId, phone: _phone.text);
+    final start = _isTokens
+        ? await widget.service
+            .startTokens(packId: widget.tokenPackId!, phone: _phone.text)
+        : await widget.service
+            .startSubscription(planId: widget.planId!, phone: _phone.text);
     if (_closed) return;
     if (start['success'] != true) {
       setState(() {
@@ -171,7 +180,8 @@ class _MpesaPayDialogState extends State<_MpesaPayDialog> {
               ),
             ),
             const SizedBox(height: 8),
-            Text('You will get a prompt on this phone to enter your M-Pesa PIN.',
+            Text(
+                'You will get a prompt on this phone to enter your M-Pesa PIN.',
                 style: TextStyle(fontSize: 12, color: kGrayColor)),
           ],
         );
@@ -209,7 +219,7 @@ class _MpesaPayDialogState extends State<_MpesaPayDialog> {
               CupertinoIcons.check_mark_circled_solid,
               kPrimaryColor,
               'Payment received',
-              'Your ${widget.planLabel} plan is now active.'
+              '${_isTokens ? '${widget.planLabel} added to your balance.' : 'Your ${widget.planLabel} plan is now active.'}'
                   '${r.receipt != null ? '\nM-Pesa receipt: ${r.receipt}' : ''}',
             ),
           MpesaPaymentState.cancelled => (
@@ -222,8 +232,9 @@ class _MpesaPayDialogState extends State<_MpesaPayDialog> {
               CupertinoIcons.clock_fill,
               kWarningColor,
               'Still waiting',
-              'M-Pesa has not confirmed yet. If you entered your PIN, your plan '
-                  'will activate automatically the next time you open Subscriptions.',
+              'M-Pesa has not confirmed yet. If you entered your PIN, your '
+                  '${_isTokens ? 'tokens will be added' : 'plan will activate'} '
+                  'automatically the next time you open Payments & subscriptions.',
             ),
           _ => (
               CupertinoIcons.exclamationmark_circle_fill,
@@ -255,10 +266,6 @@ class _MpesaPayDialogState extends State<_MpesaPayDialog> {
       case _Stage.input:
         return [
           TextButton(
-            onPressed: () => Navigator.pop(context, PayChoice.useAirtime),
-            child: const Text('Use airtime instead'),
-          ),
-          TextButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('Cancel', style: TextStyle(color: kErrorColor)),
           ),
@@ -285,8 +292,7 @@ class _MpesaPayDialogState extends State<_MpesaPayDialog> {
               child: const Text('Try again'),
             ),
           FilledButton(
-            onPressed: () => Navigator.pop(
-                context, paid ? PayChoice.paidWithMpesa : null),
+            onPressed: () => Navigator.pop(context, paid),
             child: const Text('Done'),
           ),
         ];

@@ -1,5 +1,8 @@
 import 'package:bsat/services/backend_service.dart';
 import 'package:bsat/services/mpesa_service.dart';
+import 'package:bsat/services/payments.dart';
+import 'package:bsat/services/shared_preferences_service.dart';
+import 'package:bsat/utils/constants.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -77,19 +80,34 @@ void main() {
         {'success': false, 'message': 'x', 'statusCode': 404},
       ],
     }));
-    expect((await s.startSubscription(planId: 3, phone: '0712345678'))['message'],
+    expect(
+        (await s.startSubscription(planId: 3, phone: '0712345678'))['message'],
         contains('Sign in'));
-    expect((await s.startSubscription(planId: 3, phone: '0712345678'))['message'],
+    expect(
+        (await s.startSubscription(planId: 3, phone: '0712345678'))['message'],
         contains('not available yet'));
-    expect((await s.startSubscription(planId: 3, phone: '0812345678'))['message'],
+    expect(
+        (await s.startSubscription(planId: 3, phone: '0812345678'))['message'],
         contains('valid Safaricom'));
   });
 
   test('waitForPayment returns cancelled after pending', () async {
     final backend = FakeBackend({
       'GET /api/mpesa/payments/p1': [
-        ok({'payment': {'id': 'p1', 'purpose': 'subscription', 'status': 'pending'}}),
-        ok({'payment': {'id': 'p1', 'purpose': 'subscription', 'status': 'cancelled'}}),
+        ok({
+          'payment': {
+            'id': 'p1',
+            'purpose': 'subscription',
+            'status': 'pending'
+          }
+        }),
+        ok({
+          'payment': {
+            'id': 'p1',
+            'purpose': 'subscription',
+            'status': 'cancelled'
+          }
+        }),
       ],
     });
     final r = await MpesaService(backend: backend)
@@ -102,7 +120,13 @@ void main() {
   test('waitForPayment times out while M-Pesa is silent', () async {
     final backend = FakeBackend({
       'GET /api/mpesa/payments/p1': [
-        ok({'payment': {'id': 'p1', 'purpose': 'subscription', 'status': 'pending'}}),
+        ok({
+          'payment': {
+            'id': 'p1',
+            'purpose': 'subscription',
+            'status': 'pending'
+          }
+        }),
       ],
     });
     final r = await MpesaService(backend: backend).waitForPayment('p1',
@@ -111,7 +135,8 @@ void main() {
     expect(r.state, MpesaPaymentState.timeout);
   });
 
-  test('a payment already applied on this phone is only claimed, not re-applied',
+  test(
+      'a payment already applied on this phone is only claimed, not re-applied',
       () async {
     SharedPreferences.setMockInitialValues({
       'mpesa_applied_payment_ids': ['p9'],
@@ -120,15 +145,115 @@ void main() {
       'GET /api/mpesa/subscription/unclaimed': [
         ok({
           'payments': [
-            {'id': 'p9', 'purpose': 'subscription', 'status': 'paid', 'amount': 20,
-              'days': 1, 'planId': 3, 'tier': 'Online'}
+            {
+              'id': 'p9',
+              'purpose': 'subscription',
+              'status': 'paid',
+              'amount': 20,
+              'days': 1,
+              'planId': 3,
+              'tier': 'Online'
+            }
           ]
         })
       ],
-      'POST /api/mpesa/payments/p9/claim': [ok({'claimed': true})],
+      'POST /api/mpesa/payments/p9/claim': [
+        ok({'claimed': true})
+      ],
     });
-    final applied = await MpesaService(backend: backend).applyPaidSubscriptions();
+    final applied =
+        await MpesaService(backend: backend).applyPaidSubscriptions();
     expect(applied, 0);
     expect(backend.calls, contains('POST /api/mpesa/payments/p9/claim'));
+  });
+  group('token packs', () {
+    test('startTokens sends the pack id, not a price', () async {
+      final backend = FakeBackend({
+        'POST /api/mpesa/tokens/stk {packId: 1, phone: 254712345678}': [
+          ok({'success': true, 'paymentId': 't1'})
+        ],
+      });
+      final r = await MpesaService(backend: backend)
+          .startTokens(packId: 1, phone: '0712345678');
+      expect(r, {'success': true, 'paymentId': 't1'});
+    });
+
+    test('a paid pack adds its tokens once and is claimed', () async {
+      SharedPreferences.setMockInitialValues({});
+      await SharedPreferencesService().setDeliveryTokens(5);
+      final backend = FakeBackend({
+        'GET /api/mpesa/payments/t1': [
+          ok({
+            'payment': {
+              'id': 't1',
+              'purpose': 'tokens',
+              'status': 'paid',
+              'amount': 30,
+              'planId': 1,
+              'tokens': 250
+            }
+          }),
+        ],
+        'POST /api/mpesa/payments/t1/claim': [
+          ok({'claimed': true})
+        ],
+      });
+      final mpesa = MpesaService(backend: backend);
+      final r = await mpesa.waitForPayment('t1', interval: Duration.zero);
+      expect(r.state, MpesaPaymentState.paid);
+      expect(await SharedPreferencesService().getDeliveryTokens(), 255);
+      expect(backend.calls, contains('POST /api/mpesa/payments/t1/claim'));
+
+      // Seen again (e.g. claim call failed): not added a second time.
+      await mpesa.waitForPayment('t1', interval: Duration.zero);
+      expect(await SharedPreferencesService().getDeliveryTokens(), 255);
+    });
+  });
+
+  group('auto-renew with M-Pesa', () {
+    test('asks for a number when none is saved', () async {
+      final backend = FakeBackend({
+        'GET /api/mpesa/subscription/unclaimed': [
+          ok({'payments': []})
+        ],
+      });
+      final r = await PaymentOps()
+          .autoRenewWithMpesa(3, 20, service: MpesaService(backend: backend));
+      expect(r[1], TransactionStatuses.error);
+      expect(r[0], contains('M-Pesa number'));
+      expect(backend.calls.any((c) => c.contains('/stk')), isFalse);
+    });
+
+    test('sends one prompt; an unpaid prompt is not repeated for 10 min',
+        () async {
+      SharedPreferences.setMockInitialValues(
+          {'mpesa_last_phone': '0712345678'});
+      final backend = FakeBackend({
+        'GET /api/mpesa/subscription/unclaimed': [
+          ok({'payments': []})
+        ],
+        'POST /api/mpesa/subscription/stk {planId: 3, phone: 254712345678}': [
+          ok({'success': true, 'paymentId': 'r1'})
+        ],
+        'GET /api/mpesa/payments/r1': [
+          ok({
+            'payment': {
+              'id': 'r1',
+              'purpose': 'subscription',
+              'status': 'cancelled'
+            }
+          }),
+        ],
+      });
+      final mpesa = MpesaService(backend: backend);
+      final first =
+          await PaymentOps().autoRenewWithMpesa(3, 20, service: mpesa);
+      expect(first[1], TransactionStatuses.error);
+      expect(first[0], contains('cancelled'));
+      final second =
+          await PaymentOps().autoRenewWithMpesa(3, 20, service: mpesa);
+      expect(second[0], contains('not paid'));
+      expect(backend.calls.where((c) => c.contains('/stk')).length, 1);
+    });
   });
 }

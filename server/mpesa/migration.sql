@@ -44,3 +44,27 @@ CREATE TABLE IF NOT EXISTS agent_mpesa_config (
   updated_at_millis BIGINT NOT NULL,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+
+-- ---------------------------------------------------------------------------
+-- v2: shop payment modes. Safe to run again (MariaDB IF NOT EXISTS).
+--   mode 'bsat' : customers pay BSAT's Till; BSAT pays the agent to payout_phone.
+--   mode 'own'  : customers pay the agent's own Till with their own Daraja keys.
+ALTER TABLE agent_mpesa_config
+  ADD COLUMN IF NOT EXISTS mode ENUM('bsat', 'own') NOT NULL DEFAULT 'own' AFTER user_id,
+  ADD COLUMN IF NOT EXISTS payout_phone VARCHAR(15) NULL AFTER mode,
+  MODIFY till_number VARCHAR(20) NULL,
+  MODIFY store_number VARCHAR(20) NULL,
+  MODIFY consumer_key_enc TEXT NULL,
+  MODIFY consumer_secret_enc TEXT NULL,
+  MODIFY passkey_enc TEXT NULL;
+
+-- Which Till received a shop payment ('bsat' rows are what BSAT owes the agent).
+ALTER TABLE mpesa_payments
+  ADD COLUMN IF NOT EXISTS collected_by ENUM('bsat', 'agent') NULL AFTER purpose;
+UPDATE mpesa_payments SET collected_by = 'agent' WHERE purpose = 'shop' AND collected_by IS NULL;
+
+-- ---------------------------------------------------------------------------
+-- v3: token packs (offline/online requests) are paid with M-Pesa too.
+ALTER TABLE mpesa_payments
+  MODIFY purpose ENUM('subscription', 'shop', 'tokens') NOT NULL,
+  ADD COLUMN IF NOT EXISTS tokens INT NULL AFTER days;  -- tokens: how many were bought

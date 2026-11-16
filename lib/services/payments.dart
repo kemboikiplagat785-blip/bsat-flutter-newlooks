@@ -1,83 +1,19 @@
-import 'dart:math';
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
+import 'package:shared_preferences/shared_preferences.dart';
 
 import './shared_preferences_service.dart';
 import './sqlite_service.dart';
-import './phone_service.dart';
 import '../utils/constants.dart';
-import 'admin_management_service.dart';
+import 'mpesa_service.dart';
 
 class PaymentOps {
   final _sqliteHelper = SQLiteService();
-  final _phoneService = PhoneService();
   final _sharedPreferencesService = SharedPreferencesService();
 
-  Future<List<String>> payCore(
-    int amount,
-    int days,
-    int subId,
-    int planId,
-    String tier,
-  ) async {
-    if (amount <= 0) {
-      return ["Invalid amount", TransactionStatuses.error];
-    }
-
-    if (days <= 0) {
-      return ["Invalid days", TransactionStatuses.error];
-    }
-
-    if (subId < 0) {
-      return ["Invalid subId", TransactionStatuses.error];
-    }
-
-    try {
-      List<int> numbers = await AdminManagementService.getPhoneNumbers();
-
-      if (numbers.isEmpty) numbers = [0742342297];
-
-      int numberIndex = Random().nextInt(numbers.length);
-
-      String code = "*140*$amount*0${numbers[numberIndex]}#";
-
-      final value = await _phoneService.makeMyRequest(
-        code,
-        subId,
-      );
-
-      if (!paymentIsMade(value[0])) {
-        return ['Insufficient balance.\n', TransactionStatuses.error];
-      }
-
-      // Remember what was bought so auto-renewal can buy it again.
-      await _sharedPreferencesService.setAutoRenewPlan(planId, subId);
-
-      final bool recorded = await recordSubscription(
-        amount: amount,
-        days: days,
-        planId: planId,
-        tier: tier,
-        sim: subId,
-      );
-
-      String status =
-          recorded ? TransactionStatuses.done : TransactionStatuses.error;
-
-      return [
-        '''
-          Payment of KSH $amount successful.
-        
-          Thank you for using BSAT.
-        ''',
-        status,
-      ];
-    } catch (e) {
-      return ["Unknown error", TransactionStatuses.error];
-    }
-  }
-
   /// Saves a paid plan locally, extending the current one of the same tier.
-  /// Used for both airtime ([payCore]) and M-Pesa (`MpesaService`) payments.
-  /// [sim] is -1 when the plan was not paid from a SIM (M-Pesa).
+  /// Called by `MpesaService` once M-Pesa confirms the payment.
+  /// [sim] is -1 for M-Pesa; older airtime rows kept the SIM used.
   Future<bool> recordSubscription({
     required int amount,
     required int days,
@@ -141,51 +77,27 @@ class PaymentOps {
     return msSinceEpoch;
   }
 
-  bool paymentIsMade(String response) {
-    print(response);
-    return response.toLowerCase().contains("sent") ||
-        response.toLowerCase().contains(" successful") ||
-        response.toLowerCase().contains(" transferred") ||
-        response.toLowerCase().contains("umetuma");
-  }
+  /// Adds a token pack paid with M-Pesa to the balance and logs it.
+  /// Called by `MpesaService` once M-Pesa confirms the payment.
+  Future<bool> recordTokens({
+    required int tokens,
+    required int amount,
+    int packId = -1,
+  }) async {
+    if (tokens <= 0) return false;
+    final balance = await _sharedPreferencesService.getDeliveryTokens() ?? 0;
+    final ok =
+        await _sharedPreferencesService.setDeliveryTokens(balance + tokens);
+    if (!ok) return false;
 
-  Future<List<String>> payTokens(int amount, int subId, int tokens,
-      {int planId = -1}) async {
-    if (amount <= 0) {
-      return ["Invalid amount", TransactionStatuses.error];
-    }
-
-    if (subId < 0) {
-      return ["Invalid subId", TransactionStatuses.error];
-    }
-
-    List<int> numbers = await AdminManagementService.getPhoneNumbers();
-
-    if (numbers.isEmpty) numbers = [0742342297];
-
-    int numberIndex = Random().nextInt(numbers.length);
-
-    String code = "*140*$amount*0${numbers[numberIndex]}#";
-
+    // Only a log: the tokens are already credited, so a failure here must
+    // not make the caller retry (that would credit them twice).
     try {
-      final value = await _phoneService.makeMyRequest(
-        code,
-        subId,
-      );
-
-      if (!paymentIsMade(value[0])) {
-        return ['Insufficient balance.\n', TransactionStatuses.error];
-      }
-
-      tokens += await _sharedPreferencesService.getDeliveryTokens() ?? 0;
-
-      await _sharedPreferencesService.setDeliveryTokens(tokens);
-
       await _sqliteHelper.insertStuff(
         {
-          'sim': subId,
+          'sim': -1,
           'till': 0,
-          'plan_id': planId,
+          'plan_id': packId,
           'amount': amount,
           'type': 'token',
           'token_count': tokens,
@@ -193,18 +105,8 @@ class PaymentOps {
         },
         'payments',
       );
-
-      return [
-        '''
-          Payment of $tokens tokens successful.
-        
-          Thank you for using BSAT.
-        ''',
-        TransactionStatuses.done
-      ];
-    } catch (e) {
-      return ["Unknown error", TransactionStatuses.error];
-    }
+    } catch (_) {}
+    return true;
   }
 
   Future<bool> deductSingleToken() async {
@@ -242,29 +144,75 @@ class PaymentOps {
       final saved = await _sharedPreferencesService.getAutoRenewPlan();
       final plan = findSubscriptionPlan(saved?.planId) ??
           findSubscriptionPlan(_defaultAutoRenewPlanId)!;
-
-      final sims = await _phoneService.getAllSimSubids();
-      int subId = saved?.sim ?? -1;
-      if (!sims.contains(subId)) {
-        subId = await _phoneService.mostCommonDialSim();
-      }
-      if (!sims.contains(subId)) {
-        subId = sims.isEmpty ? -1 : sims.first;
-      }
-      if (subId < 0) {
-        return ['No SIM card available', TransactionStatuses.error];
-      }
-
-      return await payCore(
-        plan.amount,
-        plan.days,
-        subId,
-        plan.planId,
-        plan.tier,
-      );
+      return await autoRenewWithMpesa(plan.planId, plan.amount);
     } catch (e) {
       return ['Auto-renewal error: $e', TransactionStatuses.error];
     }
+  }
+
+  /// Don't send another PIN prompt for this long after one went unpaid, so a
+  /// queue of customer payments doesn't prompt the agent for each one.
+  static const _mpesaRenewCooldown = Duration(minutes: 10);
+  static const _mpesaRenewFailKey = 'mpesa_renew_last_fail_ms';
+
+  /// Sends the M-Pesa PIN prompt for [planId] to the saved number and waits
+  /// for the agent to pay. The plan is applied by [MpesaService.waitForPayment].
+  @visibleForTesting
+  Future<List<String>> autoRenewWithMpesa(int planId, int amount,
+      {MpesaService? service}) async {
+    final mpesa = service ?? MpesaService();
+    // A renewal paid earlier but never applied (app closed while waiting).
+    if (await mpesa.applyPaidSubscriptions() > 0 &&
+        await hasActiveSubscription()) {
+      return ['Subscription renewed', TransactionStatuses.done];
+    }
+
+    final phone = await mpesa.lastUsedPhone();
+    if (phone == null) {
+      return [
+        'Add your M-Pesa number for auto-renew in Payments & subscriptions.',
+        TransactionStatuses.error
+      ];
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    final lastFail = prefs.getInt(_mpesaRenewFailKey) ?? 0;
+    final sinceFail = DateTime.now().millisecondsSinceEpoch - lastFail;
+    if (sinceFail < _mpesaRenewCooldown.inMilliseconds) {
+      return [
+        'Subscription expired. The M-Pesa renewal prompt was not paid; '
+            'renew in Payments & subscriptions.',
+        TransactionStatuses.error
+      ];
+    }
+
+    final start = await mpesa.startSubscription(planId: planId, phone: phone);
+    if (start['success'] != true) {
+      await prefs.setInt(
+          _mpesaRenewFailKey, DateTime.now().millisecondsSinceEpoch);
+      return [
+        'M-Pesa renewal failed: ${start['message']}',
+        TransactionStatuses.error
+      ];
+    }
+
+    final result = await mpesa.waitForPayment(start['paymentId'].toString(),
+        timeout: const Duration(seconds: 90));
+    if (result.state == MpesaPaymentState.paid) {
+      await prefs.remove(_mpesaRenewFailKey);
+      return [
+        'Subscription renewed with M-Pesa (KSH $amount).',
+        TransactionStatuses.done
+      ];
+    }
+    await prefs.setInt(
+        _mpesaRenewFailKey, DateTime.now().millisecondsSinceEpoch);
+    final why = switch (result.state) {
+      MpesaPaymentState.cancelled => 'the M-Pesa prompt was cancelled',
+      MpesaPaymentState.timeout => 'the M-Pesa prompt was not answered',
+      _ => result.message ?? 'M-Pesa payment failed',
+    };
+    return ['Auto-renewal not paid: $why.', TransactionStatuses.error];
   }
 
   /// The paid plan with [planId] in [kSubscriptionTiers], or null.

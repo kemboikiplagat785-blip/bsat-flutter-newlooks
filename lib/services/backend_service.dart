@@ -9,6 +9,21 @@ class BackendService {
   final String baseUrl = "https://api.$kBaseAppUrl"; // Same as AuthService
   final _log = BsatLogger(tag: 'BackendService');
 
+  static const _secretFields = {
+    'consumerKey',
+    'consumerSecret',
+    'passkey',
+    'password',
+    'token',
+  };
+
+  /// [body] with secret values masked, so keys never reach logcat.
+  static Map<String, dynamic>? redactForLog(Map<String, dynamic>? body) {
+    if (body == null) return null;
+    return body.map((k, v) => MapEntry(
+        k, _secretFields.contains(k) && v != null ? '***' : v));
+  }
+
   /// Generic GET request
   Future<Map<String, dynamic>> get(String endpoint) async {
     _log.info('GET request', endpoint);
@@ -28,7 +43,7 @@ class BackendService {
   /// Generic POST request
   Future<Map<String, dynamic>> post(String endpoint,
       {Map<String, dynamic>? body}) async {
-    _log.info('POST request to $endpoint', body);
+    _log.info('POST request to $endpoint', redactForLog(body));
     try {
       final response = await _authService.authenticatedRequest(
         endpoint: endpoint,
@@ -46,7 +61,7 @@ class BackendService {
   /// Generic PUT request
   Future<Map<String, dynamic>> put(String endpoint,
       {Map<String, dynamic>? body}) async {
-    _log.info('PUT request to $endpoint', body);
+    _log.info('PUT request to $endpoint', redactForLog(body));
     try {
       final response = await _authService.authenticatedRequest(
         endpoint: endpoint,

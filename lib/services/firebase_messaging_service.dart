@@ -696,10 +696,9 @@ Future<void> handleRemoteMessage(
       break;
 
     case 'renew_subscription':
-      int subId = await PhoneService().mostCommonDialSim();
-      int planId = 6;
-      String tier = 'Online +';
-      await PaymentOps().payCore(25, 1, subId, planId, tier);
+      // Same as running out mid-sale: M-Pesa PIN prompt for the last plan,
+      // only if the plan has actually expired.
+      await PaymentOps().autoRenewSubscription();
       break;
 
     case 'update_offers':
