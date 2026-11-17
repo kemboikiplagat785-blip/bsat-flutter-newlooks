@@ -382,7 +382,15 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     const [rows] = await db.query("SELECT * FROM mpesa_payments WHERE public_id = ? AND purpose = 'shop'", [req.params.id]);
     if (!rows.length) return res.status(404).json({ success: false, message: 'Order not found' });
     const row = await reconcile(rows[0]);
-    res.json({ success: true, status: row.status, delivered: !!row.claimed_at_millis, message: row.result_desc });
+    res.json({
+      success: true,
+      status: row.status,
+      delivered: row.delivery_status === 'delivered',
+      message: row.result_desc,
+      // What the agent's phone reported: processing / delivered / failed (null = not yet).
+      delivery: { status: row.delivery_status || null, message: row.delivery_message || null },
+      recipientPhone: row.recipient_phone,
+    });
   });
 
   // ------------------------------------------- Agent: shop orders to deliver
@@ -403,6 +411,104 @@ module.exports = (db, JWT_SECRET, options = {}) => {
       [Date.now(), note, Date.now(), req.params.id, req.user.id]
     );
     res.json({ success: true, marked: r.affectedRows === 1 });
+  });
+
+  // 0XXXXXXXXX form of a full or masked number (masked digits kept).
+  function localPhone(v) {
+    let s = String(v || '').replace(/[^\d*xX]/g, '');
+    if (s.startsWith('254')) s = '0' + s.slice(3);
+    return s;
+  }
+
+  // Does the number shown in an M-Pesa SMS (maybe masked: 0712***678) match a full number?
+  function samePhone(shown, full) {
+    const a = localPhone(shown);
+    const b = localPhone(full);
+    if (a.length < 7 || b.length < 7) return false;
+    const first = a.search(/[*xX]/);
+    if (first < 0) return a === b;
+    // Visible digits before and after the masked part (0712***678, 07******678).
+    const prefix = a.slice(0, first);
+    const suffix = a.slice(a.replace(/[*xX]/g, '#').lastIndexOf('#') + 1);
+    return prefix.length + suffix.length >= 5 && b.startsWith(prefix) && b.endsWith(suffix);
+  }
+
+  // Agent phone: an M-Pesa payment SMS arrived. If it pays for a shop order, claim the
+  // order so the phone delivers to the order's recipient (not the payer the SMS shows).
+  // Matched by receipt, or, before Safaricom's callback lands, by amount + the payer
+  // number in the SMS. Claiming again with the same receipt returns the same order.
+  // `waiting: true` = an order with this amount is still pending: ask again shortly.
+  router.post('/mpesa/shop/claim', auth, async (req, res) => {
+    const receipt = String(req.body?.receipt || '').trim().toUpperCase();
+    const amount = Number(req.body?.amount);
+    const hint = req.body?.payerHint ? String(req.body.payerHint) : '';
+    if (!/^[A-Z0-9]{8,12}$/.test(receipt)) {
+      return res.status(400).json({ success: false, message: 'Invalid receipt' });
+    }
+    try {
+      let [rows] = await db.query(
+        "SELECT * FROM mpesa_payments WHERE user_id = ? AND purpose = 'shop' AND (mpesa_receipt = ? OR claim_note = ?) ORDER BY id DESC LIMIT 1",
+        [req.user.id, receipt, receipt]
+      );
+      let row = rows[0];
+      let waiting = false;
+      if (!row && Number.isInteger(amount) && amount > 0) {
+        [rows] = await db.query(
+          `SELECT * FROM mpesa_payments WHERE user_id = ? AND purpose = 'shop' AND amount = ?
+             AND status IN ('pending', 'paid') AND claimed_at_millis IS NULL AND mpesa_receipt IS NULL
+             AND created_at_millis >= ? ORDER BY id DESC`,
+          [req.user.id, amount, Date.now() - 15 * 60 * 1000]
+        );
+        const matches = hint ? rows.filter((r) => samePhone(hint, r.payer_phone)) : [];
+        // Only a single clear match: never guess between two customers.
+        if (matches.length === 1) row = matches[0];
+        else waiting = rows.length > 0;
+      }
+      if (!row) return res.json({ success: true, order: null, waiting });
+
+      // The Till's own M-Pesa SMS proves the money arrived: a still-pending order
+      // (callback late or lost) is marked paid with that receipt.
+      const now = Date.now();
+      const [r] = await db.query(
+        `UPDATE mpesa_payments
+            SET claimed_at_millis = COALESCE(claimed_at_millis, ?), claim_note = ?,
+                status = IF(status = 'pending', 'paid', status),
+                result_desc = IF(status = 'paid' AND result_desc IS NULL, 'Confirmed by the agent''s M-Pesa SMS', result_desc),
+                mpesa_receipt = COALESCE(mpesa_receipt, ?),
+                delivery_status = COALESCE(delivery_status, 'processing'),
+                delivery_at_millis = COALESCE(delivery_at_millis, ?), updated_at_millis = ?
+          WHERE id = ? AND (claimed_at_millis IS NULL OR claim_note = ?)`,
+        [now, receipt, receipt, now, now, row.id, receipt]
+      );
+      if (r.affectedRows !== 1) return res.json({ success: true, order: null, waiting: false });
+      res.json({ success: true, order: shopOrderView({ ...row, claim_note: receipt }) });
+    } catch (e) {
+      console.error('[mpesa] shop claim failed', e.code, e.message);
+      res.status(500).json({ success: false, message: setupProblem(e) || 'Could not check shop orders.' });
+    }
+  });
+
+  // Agent phone: how the purchase for a shop order went. Shown on the shop page.
+  router.post('/mpesa/shop/orders/:id/result', auth, async (req, res) => {
+    const status = String(req.body?.status || '');
+    if (!['processing', 'delivered', 'failed'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Invalid status' });
+    }
+    const message = req.body?.message ? String(req.body.message).slice(0, 255) : null;
+    const now = Date.now();
+    try {
+      const [r] = await db.query(
+        `UPDATE mpesa_payments
+            SET delivery_status = ?, delivery_message = ?, delivery_at_millis = ?,
+                claimed_at_millis = COALESCE(claimed_at_millis, ?), updated_at_millis = ?
+          WHERE public_id = ? AND user_id = ? AND purpose = 'shop'`,
+        [status, message, now, now, now, req.params.id, req.user.id]
+      );
+      res.json({ success: true, updated: r.affectedRows === 1 });
+    } catch (e) {
+      console.error('[mpesa] shop result failed', e.code, e.message);
+      res.status(500).json({ success: false, message: setupProblem(e) || 'Could not save the result.' });
+    }
   });
 
   // ------------------------------------- Agent: their own Till + Daraja keys

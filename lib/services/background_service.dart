@@ -10,6 +10,7 @@ import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:phone_state/phone_state.dart';
 
+import './shop_order_service.dart';
 import './sms_sevice.dart';
 import './unprocessed_sms_retry.dart';
 import '../controllers/transaction_controller.dart';
@@ -157,6 +158,12 @@ void onStart(ServiceInstance serviceInstance) async {
             } catch (e) {
               log.warn('Unprocessed SMS auto-retry failed: $e');
             }
+          }
+          // Tell online-shop customers whether their bundle was sent.
+          try {
+            await ShopOrderService().reportPending();
+          } catch (e) {
+            log.warn('Shop order reporting failed: $e');
           }
           await transactionController.checkSkipped();
           await transactionController.runScheduled();

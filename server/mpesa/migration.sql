@@ -115,3 +115,12 @@ CREATE TABLE IF NOT EXISTS earnings_payouts (
   INDEX idx_status (status),
   FOREIGN KEY (period_id) REFERENCES earnings_periods(id) ON DELETE CASCADE
 );
+
+-- ---------------------------------------------------------------------------
+-- v5: shop delivery results. The agent's phone claims an order when its M-Pesa
+-- SMS arrives (so "Buy for another number" goes to the right number) and reports
+-- how the purchase went; the shop page shows it to the customer.
+ALTER TABLE mpesa_payments
+  ADD COLUMN IF NOT EXISTS delivery_status ENUM('processing', 'delivered', 'failed') NULL AFTER claim_note,
+  ADD COLUMN IF NOT EXISTS delivery_message VARCHAR(255) NULL AFTER delivery_status,
+  ADD COLUMN IF NOT EXISTS delivery_at_millis BIGINT NULL AFTER delivery_message;

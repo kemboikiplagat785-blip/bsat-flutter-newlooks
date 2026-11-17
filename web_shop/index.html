@@ -464,20 +464,44 @@
     $('sheet').classList.remove('open');
   }
 
+  async function orderStatus(orderId) {
+    try {
+      const r = await fetch(`${API}/api/sitelink/purchase/${encodeURIComponent(orderId)}`);
+      if (r.ok) return await r.json();
+    } catch {}
+    return null;
+  }
+
   // Poll the order until M-Pesa answers (paid / cancelled / failed) or ~2 minutes pass.
+  // The agent's phone may report the bundle before the M-Pesa callback lands: that counts as paid.
   async function waitForPayment(orderId) {
     const deadline = Date.now() + 120000;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 4000));
-      try {
-        const r = await fetch(`${API}/api/sitelink/purchase/${encodeURIComponent(orderId)}`);
-        if (r.ok) {
-          const { status } = await r.json();
-          if (status && status !== 'pending') return status;
-        }
-      } catch {}
+      const o = await orderStatus(orderId);
+      if (!o) continue;
+      if (o.delivery && o.delivery.status) return 'paid';
+      if (o.status && o.status !== 'pending') return o.status;
     }
     return 'timeout';
+  }
+
+  // After payment, poll until the agent's phone reports the bundle as sent or failed
+  // (~5 minutes). Calls onUpdate with each new report.
+  async function waitForDelivery(orderId, onUpdate) {
+    const deadline = Date.now() + 5 * 60000;
+    let last = '';
+    while (Date.now() < deadline) {
+      const o = await orderStatus(orderId);
+      const d = o && o.delivery;
+      if (d && d.status) {
+        const key = `${d.status}|${d.message || ''}`;
+        if (key !== last) { last = key; onUpdate(d); }
+        if (d.status === 'delivered') return d;
+      }
+      await new Promise((r) => setTimeout(r, 4000));
+    }
+    return null;
   }
 
   async function submit(e) {
@@ -504,8 +528,26 @@
         btn.innerHTML = '<span class="spinner"></span>Waiting for M-Pesa…';
         const final = await waitForPayment(orderId);
         if (final === 'paid') {
-          setNotice('ok', `Payment received ✓ Your ${selected.qty} is being sent to ${phone.replace(/^254/, '0')}. You'll get a Safaricom SMS shortly.`);
-          btn.textContent = 'Paid ✓';
+          const to = phone.replace(/^254/, '0');
+          const qty = selected.qty;
+          setNotice('ok', `Payment received ✓ Sending your ${qty} to ${to}…`);
+          btn.innerHTML = '<span class="spinner"></span>Sending your bundle…';
+          const d = await waitForDelivery(orderId, (u) => {
+            if (u.status === 'processing') {
+              setNotice('ok', `Payment received ✓ Sending your ${qty} to ${to}…${u.message ? ' ' + u.message : ''}`);
+            } else if (u.status === 'failed') {
+              setNotice('err', `Payment received, but the ${qty} could not be sent to ${to}: ${u.message || 'Safaricom did not complete the purchase.'} Please contact the agent for help or a refund.`);
+            }
+          });
+          if (d && d.status === 'delivered') {
+            setNotice('ok', `✓ ${qty} sent to ${to} successfully. A Safaricom SMS confirms it on that line.`);
+            btn.textContent = 'Bundle sent ✓';
+          } else if (!$('notice').classList.contains('err')) {
+            setNotice('ok', `Payment received ✓ Your ${qty} is being sent to ${to}. You'll get a Safaricom SMS shortly.`);
+            btn.textContent = 'Paid ✓';
+          } else {
+            btn.textContent = 'Paid';
+          }
           return;
         }
         setNotice('err', final === 'cancelled'

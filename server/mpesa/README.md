@@ -64,7 +64,9 @@ Agents enter the same three values plus their Consumer Key/Secret in the BSAT ap
 | `GET  /api/mpesa/shop/orders` | user | Agent phone: paid orders waiting for delivery |
 | `POST /api/mpesa/shop/orders/:id/delivered` | user | Agent phone: mark an order delivered |
 | `POST /api/sitelink/purchase` `{linkExtension, offerId, phone, mpesaNumber}` | public | Shop page: start purchase |
-| `GET  /api/sitelink/purchase/:id` | public | Shop page: poll order status |
+| `GET  /api/sitelink/purchase/:id` | public | Shop page: poll order status and the bundle's delivery result |
+| `POST /api/mpesa/shop/claim` `{receipt, amount, payerHint}` | user | Agent phone: the M-Pesa SMS it received pays which shop order (so "Buy for another number" goes to the right number) |
+| `POST /api/mpesa/shop/orders/:id/result` `{status, message}` | user | Agent phone: bundle `processing` / `delivered` / `failed`, shown on the shop page |
 | `POST /api/mpesa/callback/:MPESA_CALLBACK_TOKEN` | Safaricom | Payment result |
 
 Optional: pass `{ onShopOrderPaid: async ({ userId, order }) => { /* send FCM to agent's device */ } }`
@@ -147,3 +149,17 @@ STK payments land in the **Till**. B2C pays from a **B2C shortcode** (Bulk Disbu
 cPanel note: Passenger may stop an idle Node app. The scheduler catches up the next time the app wakes
 (any request), so a missed hour only delays a payout. To be exact, add a cPanel cron job every
 15 minutes: `curl -s -X POST -H "X-Admin-Token: <token>" https://api.bsat.co.ke/api/mpesa/earnings/run`.
+
+## Shop orders for another number
+
+The agent's phone buys bundles from the M-Pesa SMS its Till receives, and that SMS only
+shows the number that paid. So when a payment SMS arrives, the app asks
+`POST /api/mpesa/shop/claim` whether it pays for a shop order. If it does, the app writes the
+order's recipient number into the SMS before buying, then reports the result to
+`/api/mpesa/shop/orders/:id/result`. The shop page shows that result to the customer.
+
+Orders are matched by M-Pesa receipt. If Safaricom's callback hasn't arrived yet, they are
+matched by amount plus the payer number shown in the SMS (it may be masked), and only when
+exactly one order matches. Run the **v5** part of `migration.sql` (the `delivery_*` columns) before
+deploying this version.
+

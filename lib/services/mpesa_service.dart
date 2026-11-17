@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'backend_service.dart';
 import 'payments.dart';
 import 'shared_preferences_service.dart';
+import 'shop_order_service.dart';
 
 /// Final state of an M-Pesa STK push, as reported by the BSAT server
 /// (server/mpesa). `timeout` means M-Pesa had not answered yet.
@@ -209,8 +210,15 @@ class MpesaService {
     if (res['success'] != true) {
       return {'success': false, 'message': _friendlyError(res)};
     }
-    return {'success': true, ...Map<String, dynamic>.from(res['data'])};
+    final data = Map<String, dynamic>.from(res['data']);
+    await _rememberShop(data);
+    return {'success': true, ...data};
   }
+
+  /// Lets incoming payments know whether to check for shop orders.
+  Future<void> _rememberShop(Map<String, dynamic> config) =>
+      ShopOrderService.rememberShopEnabled(
+          config['configured'] == true && config['enabled'] == true);
 
   /// Customers pay the agent's own Till with the agent's Daraja keys.
   /// Empty key fields keep the keys already saved on the server.
@@ -241,6 +249,8 @@ class MpesaService {
     if (res['success'] != true) {
       return {'success': false, 'message': _friendlyError(res)};
     }
-    return {'success': true, ...Map<String, dynamic>.from(res['data'])};
+    final data = Map<String, dynamic>.from(res['data']);
+    await _rememberShop(data);
+    return {'success': true, ...data};
   }
 }

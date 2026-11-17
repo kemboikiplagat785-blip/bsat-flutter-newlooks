@@ -41,6 +41,7 @@ import '../utils/transaction_reply.dart';
 import '../services/skills.dart';
 import '../services/sms_sevice.dart';
 import '../services/phone_service.dart';
+import '../services/shop_order_service.dart';
 
 enum ForwardingAttemptState {
   noConfiguration,
@@ -1230,6 +1231,23 @@ class TransactionController {
     final claim = await _sqliteService.claimIncomingMpesaReceipt(receiptCode);
     if (claim['claimed'] != true) {
       return int.tryParse(claim['localTransactionId']?.toString() ?? '');
+    }
+
+    // Online shop "Buy for another number": the SMS shows the payer, so send
+    // the bundle to the number the customer chose instead.
+    try {
+      final shop = await ShopOrderService()
+          .matchIncoming(smsMessage.body ?? '', receiptCode);
+      if (shop != null && shop.body != smsMessage.body) {
+        smsMessage = TransactionMessage(
+          body: shop.body,
+          subscriptionId: smsMessage.subscriptionId,
+          date: smsMessage.date,
+          address: smsMessage.address,
+        );
+      }
+    } catch (e) {
+      debugPrint('Shop order check failed for $receiptCode: $e');
     }
 
     final localTransactionId = await _makeTransaction(
