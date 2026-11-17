@@ -33,12 +33,7 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
   final _consumerKeyController = TextEditingController();
   final _consumerSecretController = TextEditingController();
   final _passkeyController = TextEditingController();
-  final _payoutController = TextEditingController();
-  /// 'bsat' = customers pay BSAT's Till, 'own' = agent's own Till + keys.
-  String _payMode = 'bsat';
-  String? _savedMode;
   bool _hasKeys = false;
-  Map<String, dynamic>? _earnings;
   bool _mpesaConfigured = false;
   bool _mpesaEnabled = true;
   bool _mpesaSaving = false;
@@ -59,7 +54,6 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
       _consumerKeyController,
       _consumerSecretController,
       _passkeyController,
-      _payoutController,
     ]) {
       c.dispose();
     }
@@ -261,68 +255,8 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
     );
   }
 
-  Widget _modeOption(String mode, String title, String subtitle, IconData icon) {
-    final selected = _payMode == mode;
-    return Expanded(
-      child: GestureDetector(
-        onTap: _mpesaSaving ? null : () => setState(() => _payMode = mode),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: selected
-                ? kPrimaryColor.withValues(alpha: 0.12)
-                : Theme.of(context).scaffoldBackgroundColor,
-            borderRadius: BorderRadius.circular(kBorderRadius),
-            border: Border.all(
-              color: selected ? kPrimaryColor : Colors.transparent,
-              width: 1.5,
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(icon,
-                      size: 18, color: selected ? kPrimaryColor : kGrayColor),
-                  const Spacer(),
-                  Icon(
-                    selected
-                        ? CupertinoIcons.largecircle_fill_circle
-                        : CupertinoIcons.circle,
-                    size: 16,
-                    color: selected ? kPrimaryColor : kGrayColor,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
-              const SizedBox(height: 2),
-              Text(subtitle,
-                  style: const TextStyle(fontSize: 11, color: kGrayColor)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildPaymentMethodCard(ThemeData theme) {
     final keysHint = _hasKeys ? 'Saved • leave blank to keep' : null;
-    final String status;
-    if (!_mpesaConfigured) {
-      status = 'Choose how customers on your link pay with M-Pesa.';
-    } else if (!_mpesaEnabled) {
-      status = 'Online payments are switched off.';
-    } else if (_savedMode == 'bsat') {
-      status = "Customers pay BSAT's Till. BSAT sends your sales to you.";
-    } else {
-      status = 'Customers pay into your own Till.';
-    }
-    final earnings = _earnings?['viaBsat'] as Map?;
-    final month = _earnings?['viaBsatThisMonth'] as Map?;
-
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -338,12 +272,17 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('M-Pesa payments',
+                    const Text('M-Pesa Till (Buy Goods)',
                         style: TextStyle(fontWeight: FontWeight.w700)),
                     const SizedBox(height: 2),
-                    Text(status,
-                        style:
-                            const TextStyle(fontSize: 12, color: kGrayColor)),
+                    Text(
+                      _mpesaConfigured
+                          ? (_mpesaEnabled
+                              ? 'Customers pay into your own Till from your link.'
+                              : 'Online payments are switched off.')
+                          : 'Add your Till and Daraja keys to accept M-Pesa on your link.',
+                      style: const TextStyle(fontSize: 12, color: kGrayColor),
+                    ),
                   ],
                 ),
               ),
@@ -354,75 +293,68 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
                   onChanged: _mpesaSaving
                       ? null
                       : (v) {
-                          setState(() {
-                            _mpesaEnabled = v;
-                            _payMode = _savedMode ?? _payMode;
-                          });
+                          setState(() => _mpesaEnabled = v);
                           _saveMpesaConfig();
                         },
                 ),
             ],
           ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              _modeOption('bsat', 'BSAT Till', 'No Daraja keys needed',
-                  CupertinoIcons.building_2_fill),
-              const SizedBox(width: 10),
-              _modeOption('own', 'My own Till', 'Your Till + Daraja keys',
-                  CupertinoIcons.person_crop_square),
-            ],
-          ),
-          const SizedBox(height: 14),
-          if (_payMode == 'bsat') ...[
-            _mpesaField(theme, _payoutController,
-                'M-Pesa number to receive your sales',
-                hint: 'e.g. 0712 345 678', digits: true),
-            const Text(
-              "Customers pay BSAT's Till. BSAT sends the money from your link "
-              'sales to this number.',
-              style: TextStyle(fontSize: 11, color: kGrayColor),
-            ),
-            if (earnings != null && (earnings['count'] ?? 0) > 0) ...[
-              const SizedBox(height: 10),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: kPrimaryColor.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(kBorderRadius),
-                ),
-                child: Text(
-                  'Collected by BSAT Till: KSh ${earnings['total']} '
-                  '(${earnings['count']} sales) • this month KSh ${month?['total'] ?? 0}',
-                  style: const TextStyle(fontSize: 12),
-                ),
+          if (_mpesaConfigured) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: (_mpesaEnabled ? kPrimaryColor : kGrayColor)
+                    .withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(kBorderRadius),
               ),
-            ],
-          ] else ...[
-            Row(
-              children: [
-                Expanded(
-                    child: _mpesaField(theme, _tillController, 'Till number',
-                        digits: true)),
-                const SizedBox(width: 10),
-                Expanded(
-                    child: _mpesaField(theme, _storeController, 'Store number',
-                        digits: true)),
-              ],
-            ),
-            _mpesaField(theme, _consumerKeyController, 'Consumer Key',
-                hint: keysHint, secret: true),
-            _mpesaField(theme, _consumerSecretController, 'Consumer Secret',
-                hint: keysHint, secret: true),
-            _mpesaField(theme, _passkeyController, 'Passkey',
-                hint: keysHint, secret: true),
-            const Text(
-              'Get these from your app on developer.safaricom.co.ke (Go-Live). '
-              'They are encrypted on the server and never shown again.',
-              style: TextStyle(fontSize: 11, color: kGrayColor),
+              child: Row(
+                children: [
+                  Icon(
+                    _mpesaEnabled
+                        ? CupertinoIcons.checkmark_seal_fill
+                        : CupertinoIcons.pause_circle,
+                    size: 18,
+                    color: _mpesaEnabled ? kPrimaryColor : kGrayColor,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _mpesaEnabled
+                          ? 'Connected: Till ${_tillController.text}. Keys saved securely. '
+                              'Fill the key fields only to change them.'
+                          : 'Till ${_tillController.text} saved, but payments are off.',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                  child: _mpesaField(theme, _tillController, 'Till number',
+                      digits: true)),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: _mpesaField(theme, _storeController, 'Store number',
+                      digits: true)),
+            ],
+          ),
+          _mpesaField(theme, _consumerKeyController, _hasKeys ? 'Consumer Key (saved)' : 'Consumer Key',
+              hint: keysHint, secret: true),
+          _mpesaField(theme, _consumerSecretController, _hasKeys ? 'Consumer Secret (saved)' : 'Consumer Secret',
+              hint: keysHint, secret: true),
+          _mpesaField(theme, _passkeyController, _hasKeys ? 'Passkey (saved)' : 'Passkey',
+              hint: keysHint, secret: true),
+          const Text(
+            'Get these from your app on developer.safaricom.co.ke (Go-Live). '
+            'They are encrypted on the server and never shown again.',
+            style: TextStyle(fontSize: 11, color: kGrayColor),
+          ),
           const SizedBox(height: 12),
           SizedBox(
             width: double.infinity,
@@ -435,9 +367,7 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
                       child: CircularProgressIndicator(
                           strokeWidth: 2, color: Colors.white))
                   : const Icon(CupertinoIcons.checkmark_shield, size: 18),
-              label: Text(_mpesaSaving
-                  ? (_payMode == 'own' ? 'Checking with Safaricom…' : 'Saving…')
-                  : 'Save'),
+              label: Text(_mpesaSaving ? 'Checking with Safaricom…' : 'Save'),
             ),
           ),
         ],
@@ -448,39 +378,27 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
   Future<void> _loadMpesaConfig() async {
     final cfg = await _mpesa.getAgentConfig();
     if (!mounted || cfg['success'] != true) return;
-    final payout = cfg['payoutPhone']?.toString();
     setState(() {
-      _mpesaConfigured = cfg['configured'] == true;
-      _mpesaEnabled = cfg['enabled'] != false;
-      _savedMode = cfg['mode']?.toString();
-      _payMode = _savedMode ?? _payMode;
       _hasKeys = cfg['hasKeys'] == true;
+      // Old servers report a BSAT-Till setup (no own keys) as configured.
+      _mpesaConfigured = cfg['configured'] == true && _hasKeys;
+      _mpesaEnabled = cfg['enabled'] != false;
       _tillController.text = cfg['tillNumber']?.toString() ?? '';
       _storeController.text = cfg['storeNumber']?.toString() ?? '';
-      if (payout != null && payout.startsWith('254')) {
-        _payoutController.text = '0${payout.substring(3)}';
-      }
     });
-    if (_savedMode == 'bsat') {
-      final e = await _mpesa.getShopEarnings();
-      if (mounted) setState(() => _earnings = e);
-    }
   }
 
   Future<void> _saveMpesaConfig() async {
     FocusScope.of(context).unfocus();
     setState(() => _mpesaSaving = true);
-    final res = _payMode == 'bsat'
-        ? await _mpesa.saveBsatTillConfig(
-            payoutPhone: _payoutController.text, enabled: _mpesaEnabled)
-        : await _mpesa.saveAgentConfig(
-            tillNumber: _tillController.text,
-            storeNumber: _storeController.text,
-            consumerKey: _consumerKeyController.text,
-            consumerSecret: _consumerSecretController.text,
-            passkey: _passkeyController.text,
-            enabled: _mpesaEnabled,
-          );
+    final res = await _mpesa.saveAgentConfig(
+      tillNumber: _tillController.text,
+      storeNumber: _storeController.text,
+      consumerKey: _consumerKeyController.text,
+      consumerSecret: _consumerSecretController.text,
+      passkey: _passkeyController.text,
+      enabled: _mpesaEnabled,
+    );
     if (!mounted) return;
     setState(() => _mpesaSaving = false);
     if (res['success'] == true) {
@@ -490,16 +408,12 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
       setState(() {
         _mpesaConfigured = true;
         _mpesaEnabled = res['enabled'] != false;
-        _savedMode = res['mode']?.toString() ?? _payMode;
-        _hasKeys = res['hasKeys'] == true || _hasKeys;
+        _hasKeys = true;
       });
       showSuccessDialog(context,
-          text: !_mpesaEnabled
-              ? 'Online payments switched off.'
-              : _savedMode == 'bsat'
-                  ? "Your link now takes M-Pesa through BSAT's Till."
-                  : 'Your link now takes M-Pesa into your own Till.');
-      _loadMpesaConfig();
+          text: _mpesaEnabled
+              ? 'M-Pesa payments are on for your link.'
+              : 'Online payments switched off.');
     } else {
       showErrorDialog(
           context, 'M-Pesa settings', res['message'] ?? 'Could not save.');

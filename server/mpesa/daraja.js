@@ -152,4 +152,45 @@ function classifyResult(code) {
   return { state: 'failed' }; // 1 insufficient funds, 1037 timeout, 2001 wrong PIN, ...
 }
 
-module.exports = { getAccessToken, stkPush, stkQuery, classifyResult };
+/**
+ * Send money from a B2C shortcode to a phone (Business to Customer).
+ *
+ * creds: {
+ *   consumerKey, consumerSecret - of a Daraja app with the B2C product
+ *   shortCode           - the B2C (bulk disbursement) shortcode the money leaves from (PartyA)
+ *   initiatorName       - the API operator created in the M-Pesa Org Portal
+ *   securityCredential  - that operator's password encrypted with Safaricom's certificate
+ *                         (Daraja portal -> APIs -> B2C -> "Security Credentials")
+ * }
+ * Returns { conversationId, originatorConversationId } once Safaricom has ACCEPTED the
+ * request; the actual result arrives later on resultUrl.
+ */
+async function b2cPayment(creds, { originatorConversationId, phone, amount, remarks, occasion, resultUrl, timeoutUrl }) {
+  const token = await getAccessToken(creds.consumerKey, creds.consumerSecret);
+  const res = await request('POST', '/mpesa/b2c/v3/paymentrequest', {
+    headers: { Authorization: `Bearer ${token}` },
+    body: {
+      OriginatorConversationID: originatorConversationId,
+      InitiatorName: creds.initiatorName,
+      SecurityCredential: creds.securityCredential,
+      CommandID: 'BusinessPayment',
+      Amount: amount,
+      PartyA: creds.shortCode,
+      PartyB: phone,
+      Remarks: String(remarks || 'BSAT earnings').slice(0, 100),
+      QueueTimeOutURL: timeoutUrl,
+      ResultURL: resultUrl,
+      Occassion: String(occasion || '').slice(0, 100), // sic: Daraja's spelling
+    },
+  });
+  const j = res.json || {};
+  if (res.status === 200 && String(j.ResponseCode) === '0' && j.ConversationID) {
+    return { conversationId: j.ConversationID, originatorConversationId: j.OriginatorConversationID };
+  }
+  const err = new Error(j.errorMessage || j.ResponseDescription || 'M-Pesa did not accept the B2C payment.');
+  err.code = 'DARAJA_B2C';
+  err.details = j || res.raw;
+  throw err;
+}
+
+module.exports = { getAccessToken, stkPush, stkQuery, classifyResult, b2cPayment };

@@ -5,6 +5,9 @@ import 'package:bsat/screens/dialpad.dart';
 import 'package:bsat/screens/messaging/inbox.dart';
 import 'package:bsat/screens/offers/offers.dart';
 import 'package:bsat/screens/replies/replies.dart';
+import 'package:bsat/screens/settings/about.dart';
+import 'package:bsat/screens/settings/settings.dart';
+import 'package:bsat/screens/settings/subscription.dart';
 import 'package:bsat/screens/tasks/tasks.dart';
 import 'package:bsat/screens/transactions/confirm_transactions.dart';
 import 'package:bsat/screens/transactions/transaction_history.dart';
@@ -65,6 +68,12 @@ class DashboardToolsSection extends StatelessWidget {
           CupertinoIcons.arrow_right_arrow_left,
           accent,
           () => showUseAnotherPhoneDialog(context)),
+      _Tool('Settings', CupertinoIcons.gear_alt_fill, kWarningColor,
+          () => open(const SettingsPage())),
+      _Tool('Subscription', CupertinoIcons.creditcard_fill, kPrimaryColor,
+          () => open(const SubscriptionPage())),
+      _Tool('About BSAT', CupertinoIcons.info_circle_fill, kIndigoColor,
+          () => open(const AboutPage())),
     ];
 
     return Padding(

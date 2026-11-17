@@ -12,6 +12,7 @@ import 'package:bsat/services/internet_forwarding_transport.dart';
 import 'package:bsat/services/lan/lan_local_identity.dart';
 import 'package:bsat/services/lan/lan_peer_store.dart';
 import 'package:bsat/services/offers_transfer_service.dart';
+import 'package:bsat/services/online_data_transfer.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
 import 'package:bsat/services/sms_sevice.dart';
 import 'package:bsat/services/sqlite_service.dart';
@@ -661,6 +662,12 @@ Future<void> handleRemoteMessage(
       if (transferId != null) {
         await ContactsService().handleTransferReady(transferId);
       }
+      break;
+
+    case dataSetRequestType:
+      // A paired phone asks for My Replies or Clients; it gets them through
+      // the backend transfer store (CONTACTS_TRANSFER_READY on its side).
+      await OnlineDataTransfer().serve(message.data);
       break;
 
     case 'OFFERS_REQUEST':

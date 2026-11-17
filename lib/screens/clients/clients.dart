@@ -292,7 +292,7 @@ class _ClientsPageState extends State<ClientsPage> {
                           context,
                           "Clients",
                           trailing: IconButton(
-                            tooltip: 'Share / Download over LAN',
+                            tooltip: 'Share / Download',
                             icon: const Icon(
                                 CupertinoIcons.arrow_up_arrow_down_circle),
                             onPressed: () => Navigator.of(context).push(

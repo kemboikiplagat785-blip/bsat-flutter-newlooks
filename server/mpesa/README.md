@@ -4,10 +4,9 @@ Adds M-Pesa STK push to the BSAT API (`api.bsat.co.ke`):
 
 - **Subscriptions and tokens** – the app's Payments & subscriptions page sends a PIN prompt; money goes to BSAT's Till.
   Airtime (Sambaza) is no longer used for any BSAT payment, so `mpesa_payments` holds all of BSAT's income.
-- **Online shop** – `bingwa.bsat.co.ke/<agent>` sends a PIN prompt. Each agent picks one (My Link → M-Pesa payments):
-  - **BSAT Till** (`mode = 'bsat'`): customers pay BSAT's Till. The order is saved with `collected_by = 'bsat'` and
-    BSAT pays the agent to their `payout_phone`. No Daraja keys needed.
-  - **My own Till** (`mode = 'own'`): customers pay the agent's own Till using the agent's own Daraja keys.
+- **Online shop** – `bingwa.bsat.co.ke/<agent>` sends a PIN prompt; money goes to **that agent's own Till**
+  using the agent's own Daraja keys (entered in the app under My Link). BSAT never holds agents' money,
+  so refunds and reversals stay between the agent and their customer.
 
 No new npm packages are needed (uses `express`, `jsonwebtoken`, `mysql2` already in the server).
 
@@ -62,7 +61,6 @@ Agents enter the same three values plus their Consumer Key/Secret in the BSAT ap
 | `POST /api/mpesa/payments/:id/claim` | user | App: mark plan / tokens applied on the phone |
 | `GET  /api/mpesa/subscription/unclaimed` | user | App: recover plans and tokens paid while the app was closed |
 | `GET/PUT/DELETE /api/mpesa/agent-config` | user | App: agent's Till + Daraja keys (keys are write-only) |
-| `GET  /api/mpesa/shop/earnings` | user | App: shop sales BSAT's Till collected for the agent |
 | `GET  /api/mpesa/shop/orders` | user | Agent phone: paid orders waiting for delivery |
 | `POST /api/mpesa/shop/orders/:id/delivered` | user | Agent phone: mark an order delivered |
 | `POST /api/sitelink/purchase` `{linkExtension, offerId, phone, mpesaNumber}` | public | Shop page: start purchase |
@@ -72,29 +70,80 @@ Agents enter the same three values plus their Consumer Key/Secret in the BSAT ap
 Optional: pass `{ onShopOrderPaid: async ({ userId, order }) => { /* send FCM to agent's device */ } }`
 as the third argument to push paid orders to the agent's phone immediately instead of waiting for it to poll.
 
-## Paying agents who use the BSAT Till
-
-What BSAT owes each agent (paid shop sales collected by BSAT's Till), in phpMyAdmin:
-
-```sql
-SELECT u.id, u.name, c.payout_phone, COUNT(*) AS sales, SUM(p.amount) AS owed
-FROM mpesa_payments p
-JOIN users u ON u.id = p.user_id
-LEFT JOIN agent_mpesa_config c ON c.user_id = p.user_id
-WHERE p.purpose = 'shop' AND p.collected_by = 'bsat' AND p.status = 'paid'
-  AND p.created_at_millis >= UNIX_TIMESTAMP('2026-11-01') * 1000
-GROUP BY u.id, u.name, c.payout_phone;
-```
-
 ## Income statistics
 
-Everything BSAT's own Till received, by month and kind (`shop` rows are only those collected for agents):
+Everything BSAT's own Till received (subscriptions and tokens), by month:
 
 ```sql
 SELECT DATE_FORMAT(FROM_UNIXTIME(created_at_millis / 1000), '%Y-%m') AS month,
        purpose, COUNT(*) AS payments, SUM(amount) AS total
 FROM mpesa_payments
-WHERE status = 'paid' AND (purpose <> 'shop' OR collected_by = 'bsat')
+WHERE status = 'paid' AND purpose <> 'shop'
 GROUP BY month, purpose
 ORDER BY month DESC, purpose;
 ```
+
+## Automatic earnings split
+
+`earnings.js` splits BSAT's income (paid subscriptions + token packs in `mpesa_payments`) between
+the people in `EARNINGS_SPLIT` at the end of every week or month (Kenyan time), and sends each share
+to their M-Pesa with B2C. Example for 4:3:3 monthly:
+
+```
+EARNINGS_SPLIT_ENABLED=1
+EARNINGS_DRY_RUN=1
+EARNINGS_PERIOD=month
+EARNINGS_SPLIT=Ann=2547XXXXXXXX:4,Ben=2547XXXXXXXX:3,Cy=2547XXXXXXXX:3
+```
+
+How it runs: every 15 minutes the server checks for a finished period (it waits
+`EARNINGS_PAY_AFTER_HOURS`, default 2, so late payment callbacks land), stores it in
+`earnings_periods` with one `earnings_payouts` row per person, then sends the B2C payments.
+KES 1,001 splits as 401 / 300 / 300: shares are rounded down and the leftover shillings go to the
+largest remainders, so the parts always add up. If any share would be under KES 10 (Safaricom's
+minimum), the whole amount carries over to the next period.
+
+**Never pays twice**: each period and each person's payout is unique in the database. A payout is
+retried only when Safaricom refused it; once accepted, it is not sent again automatically. If no result
+arrives it becomes `unknown`: check it in the M-Pesa Org Portal, then mark it (below).
+
+### What you need from Safaricom
+
+STK payments land in the **Till**. B2C pays from a **B2C shortcode** (Bulk Disbursement account), so:
+
+1. Apply for B2C (Safaricom business care / your account manager) and get a B2C shortcode.
+2. In the M-Pesa Org Portal create an **API operator (initiator)** for that shortcode.
+3. On developer.safaricom.co.ke add the **B2C** product to the Daraja app (or a new app: then set
+   `MPESA_B2C_CONSUMER_KEY/SECRET`). Generate the **Security Credential** from the initiator password.
+4. Move money from the Till to the B2C account. Ask Safaricom for an automatic **settlement/sweep**
+   from the Till to the B2C working account, or move it in the Org Portal before the period ends.
+   B2C fails with "insufficient funds" if the B2C account has less than the split (the payout then
+   retries on the next ticks, up to 3 times, and then stays `failed`).
+5. Fill in the `MPESA_B2C_*` values and `EARNINGS_ADMIN_TOKEN`, run `migration.sql`, restart.
+
+### Going live
+
+1. Leave `EARNINGS_DRY_RUN=1` for the first period. Check the split:
+   ```
+   curl -H "X-Admin-Token: <EARNINGS_ADMIN_TOKEN>" https://api.bsat.co.ke/api/mpesa/earnings/preview
+   curl -H "X-Admin-Token: <EARNINGS_ADMIN_TOKEN>" https://api.bsat.co.ke/api/mpesa/earnings/periods
+   ```
+   Dry-run periods are recorded but never paid later.
+2. Set `EARNINGS_DRY_RUN=0` and restart. From the next finished period, money is sent.
+3. Optional: `POST /api/mpesa/earnings/run` (same header) runs the check immediately.
+4. After checking an `unknown`/`failed` payout in the portal:
+   `POST /api/mpesa/earnings/payouts/<id>` with `{"status":"paid","receipt":"..."}` (it arrived) or
+   `{"status":"pending"}` (it did not: send again).
+
+| Method & path | Auth | Purpose |
+|---|---|---|
+| `GET  /api/mpesa/earnings/preview` | `X-Admin-Token` | This period's income so far and its split |
+| `GET  /api/mpesa/earnings/periods` | `X-Admin-Token` | Last 24 periods with their payouts |
+| `POST /api/mpesa/earnings/run` | `X-Admin-Token` | Run the scheduler now |
+| `POST /api/mpesa/earnings/payouts/:id` | `X-Admin-Token` | Resolve an unknown / failed payout |
+| `POST /api/mpesa/b2c/result/:MPESA_CALLBACK_TOKEN` | Safaricom | B2C result |
+| `POST /api/mpesa/b2c/timeout/:MPESA_CALLBACK_TOKEN` | Safaricom | B2C queue timeout |
+
+cPanel note: Passenger may stop an idle Node app. The scheduler catches up the next time the app wakes
+(any request), so a missed hour only delays a payout. To be exact, add a cPanel cron job every
+15 minutes: `curl -s -X POST -H "X-Admin-Token: <token>" https://api.bsat.co.ke/api/mpesa/earnings/run`.

@@ -1,7 +1,7 @@
 import 'dart:convert';
+import 'dart:io' show gzip;
 
 import 'package:another_telephony/telephony.dart';
-import 'package:bsat/services/shared_preferences_service.dart';
 import 'package:bsat/services/sqlite_service.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -168,8 +168,10 @@ class LanDataTransferService {
   }
 }
 
+/// The data set as base64 of its gzipped JSON: a phone with thousands of
+/// clients still fits in [maxLanOffersChunks] chunks.
 List<String> _splitForLan(String json) {
-  final encoded = base64Encode(utf8.encode(json));
+  final encoded = base64Encode(gzip.encode(utf8.encode(json)));
   final chunks = <String>[
     for (var start = 0; start < encoded.length; start += maxLanOffersChunkChars)
       encoded.substring(
@@ -179,11 +181,18 @@ List<String> _splitForLan(String json) {
             : encoded.length,
       ),
   ];
-  if (chunks.isEmpty) chunks.add(base64Encode(utf8.encode('[]')));
   if (chunks.length > maxLanOffersChunks) {
     throw StateError('Too much data to send over LAN');
   }
   return chunks;
+}
+
+/// Decodes what [_splitForLan] produced. Plain (not gzipped) JSON, as older
+/// versions send it, is still accepted.
+String _decodeLanPayload(String base64) {
+  final bytes = base64Decode(base64);
+  final isGzip = bytes.length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
+  return utf8.decode(isGzip ? gzip.decode(bytes) : bytes);
 }
 
 String? _joinChunks(List<LanForwardingData> replies, String dataset) {
@@ -204,23 +213,20 @@ String? _joinChunks(List<LanForwardingData> replies, String dataset) {
   }
   if (expected.toString() != total) return null;
   try {
-    return utf8.decode(base64Decode(buffer.toString()));
+    return _decodeLanPayload(buffer.toString());
   } on FormatException {
     return null;
   }
 }
 
 /// The phone being downloaded from: sends the asked data set back on the
-/// session that asked. With sharing off in its LAN settings it sends nothing.
+/// session that asked. Any phone paired over LAN may download; pairing is the
+/// permission, so nothing is asked on this phone.
 Future<void> serveLanDataRequest(
   LanForwardingData request,
   LanReplySink reply, {
   LanDataTransferService? transferService,
-  SharedPreferencesService? sharedPreferencesService,
 }) async {
-  final preferences = sharedPreferencesService ?? SharedPreferencesService();
-  if (!await preferences.getShareRepliesClientsOverLan()) return;
-
   final dataset = request.data['dataset'] ?? '';
   final service = transferService ?? LanDataTransferService();
   final chunks = _splitForLan(await service.exportJson(dataset));
@@ -268,12 +274,14 @@ Future<LanDataImportResult> downloadDataOverLan({
   if (result.outcome != LanExchangeOutcome.completed) {
     throw LanDataDownloadException(switch (result.outcome) {
       LanExchangeOutcome.noReply =>
-        '$deviceName is not sharing $label. On $deviceName, open '
-            'Share over LAN and turn on "Let paired phones download".',
+        '$deviceName did not send $label. Update BSAT on $deviceName, '
+            'then try again.',
       LanExchangeOutcome.refused =>
-        result.reason == LanRejectReasons.unsupportedType
+        result.reason == LanRejectReasons.unsupportedType ||
+                result.reason == LanRejectReasons.invalidMessage
             ? 'Update BSAT on $deviceName, then try again.'
-            : '$deviceName refused the request.',
+            : '$deviceName could not send $label. Update BSAT on both '
+                'phones, then try again.',
       LanExchangeOutcome.notConfigured ||
       LanExchangeOutcome.unpaired =>
         'This phone is not paired with $deviceName over LAN.',

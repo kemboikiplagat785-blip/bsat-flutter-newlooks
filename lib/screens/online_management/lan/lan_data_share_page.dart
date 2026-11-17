@@ -3,19 +3,23 @@ import 'package:bsat/components/dialogs/show_error_dialog.dart';
 import 'package:bsat/components/dialogs/success_dialog.dart';
 import 'package:bsat/components/header.dart';
 import 'package:bsat/screens/online_management/lan/lan_management.dart';
+import 'package:bsat/screens/online_management/pair_device_page.dart';
+import 'package:bsat/services/backend_service.dart';
 import 'package:bsat/services/lan/lan_data_transfer.dart';
 import 'package:bsat/services/lan/lan_forwarding_bootstrap.dart';
 import 'package:bsat/services/lan/lan_forwarding_service.dart';
 import 'package:bsat/services/lan/lan_local_identity.dart';
 import 'package:bsat/services/lan/lan_messages.dart';
 import 'package:bsat/services/lan/lan_peer_store.dart';
-import 'package:bsat/services/shared_preferences_service.dart';
+import 'package:bsat/services/online_data_transfer.dart';
+import 'package:bsat/services/sqlite_service.dart';
 import 'package:bsat/utils/constants.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
-/// Share (let paired phones download) and download My Replies and Clients
-/// over LAN, between phones paired on the same network.
+/// Downloads My Replies and Clients from a paired phone, Online (through the
+/// Internet, phones paired Online) or over LAN (same network, no Internet).
+/// Paired phones may always download from this one; nothing is asked.
 class LanDataSharePage extends StatefulWidget {
   /// The data set selected when the page opens ([LanDataSets]).
   final String initialDataset;
@@ -30,10 +34,11 @@ class LanDataSharePage extends StatefulWidget {
 }
 
 class _LanDataSharePageState extends State<LanDataSharePage> {
-  final _preferences = SharedPreferencesService();
-
   late String _dataset = widget.initialDataset;
-  bool _sharing = false;
+  bool _overLan = false;
+  List<Map<String, dynamic>> _onlineDevices = [];
+  String? _selectedOnline;
+  bool _loadingOnline = true;
   List<LanPeer> _peers = [];
   String? _selectedPeer;
   bool _loading = true;
@@ -43,26 +48,91 @@ class _LanDataSharePageState extends State<LanDataSharePage> {
   void initState() {
     super.initState();
     _load();
+    _loadOnline();
+  }
+
+  Future<void> _loadOnline() async {
+    if (mounted) setState(() => _loadingOnline = true);
+    List<Map<String, dynamic>> devices;
+    try {
+      final response = await BackendService().get('/api/device/whitelisted');
+      final refreshed = response['success'] == true
+          ? await SQLiteService().refreshWhitelistedDevices(response['data'])
+          : null;
+      devices =
+          refreshed ?? await SQLiteService().queryAll('whitelistedDevices');
+    } catch (_) {
+      devices = await SQLiteService().queryAll('whitelistedDevices');
+    }
+    if (!mounted) return;
+    setState(() {
+      _onlineDevices = devices;
+      final names = devices.map((d) => d['device_name']?.toString()).toSet();
+      if (!names.contains(_selectedOnline)) {
+        _selectedOnline = devices.length == 1
+            ? devices.first['device_name']?.toString()
+            : null;
+      }
+      _loadingOnline = false;
+    });
+  }
+
+  Future<void> _openOnlinePairing() async {
+    await Navigator.of(context).push(
+      CupertinoPageRoute(builder: (context) => const PairDevicePage()),
+    );
+    await _loadOnline();
+  }
+
+  Future<void> _requestOnline() async {
+    final deviceName = _selectedOnline;
+    if (deviceName == null) {
+      showErrorDialog(context, 'Error', 'Please select a paired phone first.');
+      return;
+    }
+    if (_busy) return;
+    final label = lanDataSetLabel(_dataset);
+    setState(() => _busy = true);
+    showLoadingDialog(context, text: 'Requesting $label...');
+    try {
+      final response = await OnlineDataTransfer().request(deviceName, _dataset);
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      if (response['success'] == true) {
+        await showSuccessDialog(
+          context,
+          text: 'Request sent to $deviceName. $label will be added '
+              'automatically when it answers; a notification will tell you '
+              'how many were added.',
+        );
+      } else {
+        showErrorDialog(
+          context,
+          'Error',
+          response['message']?.toString() ??
+              'Could not send the request to $deviceName.',
+        );
+      }
+    } catch (error) {
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      showErrorDialog(context, 'Error', 'Failed to request $label: $error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _load() async {
-    final sharing = await _preferences.getShareRepliesClientsOverLan();
     final peers =
         (await LanPeerStore().all()).where((p) => p.isTrusted).toList();
     if (!mounted) return;
     setState(() {
-      _sharing = sharing;
       _peers = peers;
       if (!_peers.any((p) => p.deviceName == _selectedPeer)) {
         _selectedPeer = _peers.length == 1 ? _peers.first.deviceName : null;
       }
       _loading = false;
     });
-  }
-
-  Future<void> _setSharing(bool value) async {
-    await _preferences.setShareRepliesClientsOverLan(value);
-    if (mounted) setState(() => _sharing = value);
   }
 
   Future<void> _openLanPairing() async {
@@ -121,6 +191,109 @@ class _LanDataSharePageState extends State<LanDataSharePage> {
         borderRadius: BorderRadius.circular(kBorderRadius),
       );
 
+  ButtonStyle get _buttonStyle => ElevatedButton.styleFrom(
+        backgroundColor: kPrimaryColor,
+        foregroundColor: Colors.white,
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(kBorderRadius),
+        ),
+      );
+
+  Widget _sectionTitle(String title, VoidCallback onPair) => Row(
+        children: [
+          Expanded(
+            child: Text(title,
+                style: const TextStyle(fontWeight: FontWeight.bold)),
+          ),
+          TextButton.icon(
+            onPressed: onPair,
+            icon: const Icon(CupertinoIcons.link),
+            label: const Text('Pair a phone'),
+          ),
+        ],
+      );
+
+  Widget _empty(String text, TextStyle hint) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 24),
+        child: Center(child: Text(text, style: hint)),
+      );
+
+  static const _spinner = Padding(
+    padding: EdgeInsets.symmetric(vertical: 24),
+    child: Center(child: CupertinoActivityIndicator()),
+  );
+
+  List<Widget> _onlineSection(TextStyle hint) => [
+        Text(
+          'Through the Internet, from a phone paired Online. The other phone '
+          'only needs Internet; BSAT answers in the background.',
+          style: hint,
+        ),
+        const SizedBox(height: 8),
+        _sectionTitle('Online paired phones', _openOnlinePairing),
+        if (_loadingOnline)
+          _spinner
+        else if (_onlineDevices.isEmpty)
+          _empty('No phones paired Online yet.', hint)
+        else
+          ..._onlineDevices.map((device) {
+            final name = device['device_name']?.toString() ?? 'Unknown';
+            final email = device['owner_email']?.toString() ?? '';
+            return RadioListTile<String>(
+              contentPadding: EdgeInsets.zero,
+              value: name,
+              groupValue: _selectedOnline,
+              onChanged: (value) => setState(() => _selectedOnline = value),
+              title: Text(name,
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              subtitle: email.isEmpty ? null : Text(email),
+              secondary: const Icon(CupertinoIcons.globe),
+            );
+          }),
+        const SizedBox(height: kPagePadding),
+        ElevatedButton.icon(
+          onPressed: _busy || _onlineDevices.isEmpty ? null : _requestOnline,
+          icon: const Icon(CupertinoIcons.cloud_download),
+          label: Text('Request ${lanDataSetLabel(_dataset)}'),
+          style: _buttonStyle,
+        ),
+      ];
+
+  List<Widget> _lanSection(TextStyle hint) => [
+        Text(
+          'Directly from a phone paired over LAN, on the same network. No '
+          'Internet is needed; BSAT must be running on the other phone.',
+          style: hint,
+        ),
+        const SizedBox(height: 8),
+        _sectionTitle('LAN paired phones', _openLanPairing),
+        if (_loading)
+          _spinner
+        else if (_peers.isEmpty)
+          _empty('No phones paired over LAN yet.', hint)
+        else
+          ..._peers.map(
+            (peer) => RadioListTile<String>(
+              contentPadding: EdgeInsets.zero,
+              value: peer.deviceName,
+              groupValue: _selectedPeer,
+              onChanged: (value) => setState(() => _selectedPeer = value),
+              title: Text(peer.deviceName,
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              subtitle: Text(peer.displayId),
+              secondary: const Icon(CupertinoIcons.wifi),
+            ),
+          ),
+        const SizedBox(height: kPagePadding),
+        ElevatedButton.icon(
+          onPressed: _busy || _peers.isEmpty ? null : _download,
+          icon: const Icon(CupertinoIcons.arrow_down_circle),
+          label: Text('Download ${lanDataSetLabel(_dataset)}'),
+          style: _buttonStyle,
+        ),
+      ];
+
   @override
   Widget build(BuildContext context) {
     final hint = TextStyle(color: Theme.of(context).hintColor);
@@ -128,39 +301,12 @@ class _LanDataSharePageState extends State<LanDataSharePage> {
       body: ListView(
         padding: EdgeInsets.zero,
         children: [
-          header(context, 'Share over LAN'),
+          header(context, 'Share / Download'),
           Padding(
             padding: kPagePaddingInsets,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Share: this phone serves its data to paired phones.
-                Container(
-                  padding: kPagePaddingInsets,
-                  decoration: _card(context),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Share from this phone',
-                        style: TextStyle(
-                            fontSize: 16, fontWeight: FontWeight.bold),
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Let paired phones download'),
-                        subtitle: const Text(
-                          'Phones paired with this one over LAN can download '
-                          'My Replies and Clients from it.',
-                        ),
-                        value: _sharing,
-                        onChanged: _setSharing,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: kPagePadding),
-                // Download: this phone asks a paired phone for its data.
                 Container(
                   padding: kPagePaddingInsets,
                   decoration: _card(context),
@@ -174,10 +320,10 @@ class _LanDataSharePageState extends State<LanDataSharePage> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Both phones must be on the same network with BSAT '
-                        'open, and the other phone must have "Let paired '
-                        'phones download" on. Only what this phone does not '
-                        'have yet is added; nothing here is overwritten.',
+                        'Paired phones can always download from each other; '
+                        'nothing has to be accepted on the other phone. Only '
+                        'what this phone does not have yet is added; nothing '
+                        'here is overwritten.',
                         style: hint,
                       ),
                       const SizedBox(height: kPagePadding),
@@ -198,64 +344,29 @@ class _LanDataSharePageState extends State<LanDataSharePage> {
                         onSelectionChanged: (value) =>
                             setState(() => _dataset = value.first),
                       ),
-                      const SizedBox(height: kPagePadding),
-                      Row(
-                        children: [
-                          const Expanded(
-                            child: Text(
-                              'LAN paired phones',
-                              style: TextStyle(fontWeight: FontWeight.bold),
-                            ),
+                      const SizedBox(height: 8),
+                      SegmentedButton<bool>(
+                        segments: const [
+                          ButtonSegment(
+                            value: false,
+                            label: Text('Online'),
+                            icon: Icon(CupertinoIcons.globe),
                           ),
-                          TextButton.icon(
-                            onPressed: _openLanPairing,
-                            icon: const Icon(CupertinoIcons.link),
-                            label: const Text('Pair a phone'),
+                          ButtonSegment(
+                            value: true,
+                            label: Text('LAN'),
+                            icon: Icon(CupertinoIcons.wifi),
                           ),
                         ],
+                        selected: {_overLan},
+                        onSelectionChanged: (value) =>
+                            setState(() => _overLan = value.first),
                       ),
-                      if (_loading)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 24),
-                          child: Center(child: CupertinoActivityIndicator()),
-                        )
-                      else if (_peers.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 24),
-                          child: Center(
-                            child: Text('No phones paired over LAN yet.',
-                                style: hint),
-                          ),
-                        )
-                      else
-                        ..._peers.map(
-                          (peer) => RadioListTile<String>(
-                            contentPadding: EdgeInsets.zero,
-                            value: peer.deviceName,
-                            groupValue: _selectedPeer,
-                            onChanged: (value) =>
-                                setState(() => _selectedPeer = value),
-                            title: Text(peer.deviceName,
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.bold)),
-                            subtitle: Text(peer.displayId),
-                            secondary: const Icon(CupertinoIcons.wifi),
-                          ),
-                        ),
                       const SizedBox(height: kPagePadding),
-                      ElevatedButton.icon(
-                        onPressed: _busy || _peers.isEmpty ? null : _download,
-                        icon: const Icon(CupertinoIcons.arrow_down_circle),
-                        label: Text('Download ${lanDataSetLabel(_dataset)}'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: kPrimaryColor,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(kBorderRadius),
-                          ),
-                        ),
-                      ),
+                      if (_overLan)
+                        ..._lanSection(hint)
+                      else
+                        ..._onlineSection(hint),
                     ],
                   ),
                 ),

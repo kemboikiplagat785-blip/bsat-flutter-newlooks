@@ -817,7 +817,7 @@ class LanForwardingService extends ChangeNotifier
         session.connection.remoteAddress,
         port: session.connection.remotePort,
       );
-      final deadline = clock().add(replyTimeout);
+      var deadline = clock().add(replyTimeout);
       final own = await ownDeviceName();
       while (true) {
         final remaining = deadline.difference(clock());
@@ -843,6 +843,12 @@ class LanForwardingService extends ChangeNotifier
                   requestWritten: true, replies: replies, reason: error.reason);
             }
             replies.add(reply);
+            // A large data set arrives in many chunks: each one that
+            // arrives gives the next its own [replyTimeout].
+            if (reply.kind == LanMessageKind.dataChunk ||
+                reply.kind == LanMessageKind.offersChunk) {
+              deadline = clock().add(replyTimeout);
+            }
             if (processor != null) await processor(reply, peer);
             if (isFinalReply(reply)) {
               return LanExchangeResult(LanExchangeOutcome.completed,
@@ -863,7 +869,8 @@ class LanForwardingService extends ChangeNotifier
             return LanExchangeResult(LanExchangeOutcome.refused,
                 requestWritten: true,
                 replies: replies,
-                reason: reason is String && reason.length <= 64 ? reason : null);
+                reason:
+                    reason is String && reason.length <= 64 ? reason : null);
           default:
             return LanExchangeResult(LanExchangeOutcome.protocolError,
                 requestWritten: true, replies: replies, reason: 'record type');
@@ -1069,9 +1076,10 @@ class LanForwardingService extends ChangeNotifier
         nickname: await ownDeviceName(),
         mode: HandshakeMode.pairing,
         pairingToken: invitation.token,
-        acceptServer: (serverIdentity) => invitation.matchesServer(serverIdentity)
-            ? null
-            : HandshakeErrorCode.identityMismatch,
+        acceptServer: (serverIdentity) =>
+            invitation.matchesServer(serverIdentity)
+                ? null
+                : HandshakeErrorCode.identityMismatch,
       );
       _log('Pairing handshake completed in ${started.elapsedMilliseconds} ms');
       pairing = _newPairing(
@@ -1111,7 +1119,8 @@ class LanForwardingService extends ChangeNotifier
         await peers.trust(
           publicKey: session.peerPublicKey,
           deviceName: target.deviceName,
-          deviceId: target.deviceId.isNotEmpty ? target.deviceId : peer.deviceId,
+          deviceId:
+              target.deviceId.isNotEmpty ? target.deviceId : peer.deviceId,
           address: address,
           port: peer.listenPort ?? port,
         );

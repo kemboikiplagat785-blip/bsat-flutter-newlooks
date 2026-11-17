@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_contacts/flutter_contacts.dart';
 
 import 'backend_service.dart';
+import 'online_data_transfer.dart';
 import 'shared_preferences_service.dart';
 
 class ContactsService {
@@ -81,9 +82,25 @@ class ContactsService {
 
   /// Orchestrates the full transfer flow.
   Future<String?> startContactsTransfer(String recipientDeviceName) async {
+    final json = await exportContactsToJson();
+    return uploadTransfer(
+      recipientDeviceName,
+      json,
+      itemCount: (jsonDecode(json) as List).length,
+    );
+  }
+
+  /// Uploads [json] to [recipientDeviceName] through the backend's transfer
+  /// store; the recipient gets CONTACTS_TRANSFER_READY and downloads it.
+  /// Also carries other data sets (see OnlineDataTransfer), wrapped so a
+  /// phone never takes them for contacts.
+  Future<String?> uploadTransfer(
+    String recipientDeviceName,
+    String json, {
+    required int itemCount,
+  }) async {
     try {
-      // a. Collect and encode
-      final json = await exportContactsToJson();
+      // a. Encode
       final payload = gzipAndBase64(json);
       final chunks = splitIntoChunks(payload, 450 * 1024);
 
@@ -97,7 +114,7 @@ class ContactsService {
           "senderDeviceName": myDeviceName,
           "recipientDeviceName": recipientDeviceName,
           "totalChunks": chunks.length,
-          "totalContacts": (jsonDecode(json) as List).length,
+          "totalContacts": itemCount,
           "payloadEncoding": "gzip+base64",
         },
       );
@@ -202,7 +219,12 @@ class ContactsService {
         final payloadData = downloadResp['data']['payloadData'];
 
         final jsonStr = decodeAndUngzip(payloadData);
-        final List contactsJson = jsonDecode(jsonStr);
+        final decoded = jsonDecode(jsonStr);
+        if (OnlineDataTransfer.isEnvelope(decoded)) {
+          await OnlineDataTransfer().importEnvelope(decoded as Map);
+          return;
+        }
+        final List contactsJson = decoded;
 
         await importContacts(contactsJson);
       }

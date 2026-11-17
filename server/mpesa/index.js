@@ -75,7 +75,7 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     return c;
   }
 
-  // The agent's own Till + Daraja keys (shop mode 'own').
+  // The agent's own Till + Daraja keys.
   async function agentOwnCreds(userId) {
     const [rows] = await db.query('SELECT * FROM agent_mpesa_config WHERE user_id = ?', [userId]);
     const r = rows[0];
@@ -92,22 +92,16 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     };
   }
 
-  // How a shop sale for this agent is collected:
-  //   mode 'bsat' -> BSAT's Till (BSAT later pays the agent),
-  //   mode 'own'  -> the agent's own Till with their own Daraja keys.
-  // Returns null when online payments are off or not set up.
+  // Shop sales are always paid into the agent's own Till (BSAT never holds
+  // agents' money). Returns null when online payments are off or not set up.
   async function shopPaymentFor(userId) {
-    const [rows] = await db.query('SELECT mode, enabled FROM agent_mpesa_config WHERE user_id = ?', [userId]);
-    const r = rows[0];
-    if (!r || !r.enabled) return null;
-    if (r.mode === 'bsat') return { creds: bsatCreds(), collectedBy: 'bsat' };
-    const creds = await agentOwnCreds(userId);
-    return creds ? { creds, collectedBy: 'agent' } : null;
+    const [rows] = await db.query('SELECT enabled FROM agent_mpesa_config WHERE user_id = ?', [userId]);
+    if (!rows[0] || !rows[0].enabled) return null;
+    return agentOwnCreds(userId);
   }
 
   async function credsFor(row) {
-    if (row.purpose !== 'shop' || row.collected_by === 'bsat') return bsatCreds();
-    return agentOwnCreds(row.user_id);
+    return row.purpose === 'shop' ? agentOwnCreds(row.user_id) : bsatCreds();
   }
 
   function publicView(row) {
@@ -143,10 +137,10 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     const publicId = crypto.randomUUID();
     const [ins] = await db.query(
       `INSERT INTO mpesa_payments
-        (public_id, purpose, collected_by, user_id, plan_id, tier, days, tokens, offer_id, offer_snapshot, amount,
+        (public_id, purpose, user_id, plan_id, tier, days, tokens, offer_id, offer_snapshot, amount,
          payer_phone, recipient_phone, status, created_at_millis, updated_at_millis)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-      [publicId, row.purpose, row.collected_by ?? null, row.user_id, row.plan_id ?? null, row.tier ?? null, row.days ?? null,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      [publicId, row.purpose, row.user_id, row.plan_id ?? null, row.tier ?? null, row.days ?? null,
         row.tokens ?? null,
         row.offer_id ?? null, row.offer_snapshot ? JSON.stringify(row.offer_snapshot) : null,
         row.amount, row.payer_phone, row.recipient_phone ?? null, now, now]
@@ -226,7 +220,6 @@ module.exports = (db, JWT_SECRET, options = {}) => {
       receipt: row.mpesa_receipt,
       paidAt: Number(row.updated_at_millis),
       delivered: !!row.claimed_at_millis,
-      collectedBy: row.collected_by || 'agent',
     };
   }
 
@@ -362,8 +355,8 @@ module.exports = (db, JWT_SECRET, options = {}) => {
       if (!Number.isInteger(amount) || amount < 1) {
         return res.status(400).json({ success: false, message: 'This offer has an invalid price. Please contact the agent.' });
       }
-      const pay = await shopPaymentFor(offer.user_id);
-      if (!pay) {
+      const creds = await shopPaymentFor(offer.user_id);
+      if (!creds) {
         return res.status(404).json({ success: false, message: 'Online M-Pesa payments are not switched on for this shop yet. Please contact the agent.' });
       }
       // Only real PIN prompts count toward the per-number limit.
@@ -371,10 +364,10 @@ module.exports = (db, JWT_SECRET, options = {}) => {
         return res.status(429).json({ success: false, message: 'Too many attempts. Please wait a few minutes and try again.' });
       }
       const { publicId, customerMessage } = await startPayment({
-        creds: pay.creds,
+        creds,
         description: 'Bundle',
         row: {
-          purpose: 'shop', collected_by: pay.collectedBy, user_id: offer.user_id, offer_id: offer.id, offer_snapshot: data,
+          purpose: 'shop', user_id: offer.user_id, offer_id: offer.id, offer_snapshot: data,
           amount, payer_phone: payer, recipient_phone: recipient,
         },
       });
@@ -412,17 +405,15 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     res.json({ success: true, marked: r.affectedRows === 1 });
   });
 
-  // ---------------------------------------------- Agent: how shop sales are paid
-  // mode 'bsat': customers pay BSAT's Till; BSAT sends the agent's money to payout_phone.
-  // mode 'own' : customers pay the agent's own Till using the agent's Daraja keys.
+  // ------------------------------------- Agent: their own Till + Daraja keys
   function configView(r) {
-    if (!r) return { success: true, configured: false, mode: null };
+    // Only a Till with saved Daraja keys counts (old BSAT-Till rows have none).
+    const hasKeys = !!(r && r.consumer_key_enc && r.consumer_secret_enc && r.passkey_enc && r.till_number && r.store_number);
+    if (!hasKeys) return { success: true, configured: false, hasKeys: false };
     return {
       success: true,
       configured: true,
-      mode: r.mode || 'own',
       enabled: !!r.enabled,
-      payoutPhone: r.payout_phone || null,
       tillNumber: r.till_number || null,
       storeNumber: r.store_number || null,
       // Secrets are write-only: only whether they exist is sent back.
@@ -435,7 +426,6 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     const msg = String(e && e.message || '');
     if (msg.includes('MPESA_CRED_KEY')) return 'Server setup: MPESA_CRED_KEY is missing or not 64 hex characters in .env.';
     if (e && (e.code === 'ER_NO_SUCH_TABLE' || e.code === 'ER_BAD_FIELD_ERROR')) return 'Server setup: run server/mpesa/migration.sql in phpMyAdmin.';
-    if (msg.includes('BSAT M-Pesa credentials')) return 'BSAT Till is not set up on the server yet.';
     return null;
   }
 
@@ -451,59 +441,41 @@ module.exports = (db, JWT_SECRET, options = {}) => {
 
   router.put('/mpesa/agent-config', auth, async (req, res) => {
     const b = req.body || {};
-    const mode = b.mode === 'bsat' ? 'bsat' : 'own';
     const enabled = b.enabled === undefined ? 1 : (b.enabled ? 1 : 0);
     const now = Date.now();
     try {
       const [existing] = await db.query('SELECT * FROM agent_mpesa_config WHERE user_id = ?', [req.user.id]);
       const prev = existing[0];
-
-      if (mode === 'bsat') {
-        const payout = normalizePhone(b.payoutPhone || prev?.payout_phone);
-        if (!payout) {
-          return res.status(400).json({ success: false, message: 'Enter the M-Pesa number BSAT should send your sales to.' });
-        }
-        bsatCreds(); // fails early if BSAT's own Till is not configured
-        // Saved own-Till keys are kept, so switching back needs no re-entry.
-        await db.query(
-          `INSERT INTO agent_mpesa_config (user_id, mode, payout_phone, enabled, updated_at_millis)
-           VALUES (?, 'bsat', ?, ?, ?)
-           ON DUPLICATE KEY UPDATE mode = 'bsat', payout_phone = VALUES(payout_phone),
-             enabled = VALUES(enabled), updated_at_millis = VALUES(updated_at_millis)`,
-          [req.user.id, payout, enabled, now]
-        );
-      } else {
-        const till = String(b.tillNumber || '').trim();
-        const store = String(b.storeNumber || '').trim();
-        if (!/^\d{5,10}$/.test(till) || !/^\d{5,10}$/.test(store)) {
-          return res.status(400).json({ success: false, message: 'Enter valid Till and Store numbers (digits only).' });
-        }
-        const keep = (field) => (prev && prev[field] ? secrets.decrypt(prev[field]) : null);
-        const consumerKey = b.consumerKey?.trim() || keep('consumer_key_enc');
-        const consumerSecret = b.consumerSecret?.trim() || keep('consumer_secret_enc');
-        const passkey = b.passkey?.trim() || keep('passkey_enc');
-        if (!consumerKey || !consumerSecret || !passkey) {
-          return res.status(400).json({ success: false, message: 'Consumer Key, Consumer Secret and Passkey are required.' });
-        }
-        // Encrypt first: a server set-up problem should not look like bad keys.
-        const enc = [secrets.encrypt(consumerKey), secrets.encrypt(consumerSecret), secrets.encrypt(passkey)];
-        try {
-          await daraja.getAccessToken(consumerKey, consumerSecret);
-        } catch (_) {
-          return res.status(400).json({ success: false, message: 'Safaricom rejected the Consumer Key / Secret. Check them in your Daraja app.' });
-        }
-        await db.query(
-          `INSERT INTO agent_mpesa_config
-             (user_id, mode, till_number, store_number, consumer_key_enc, consumer_secret_enc, passkey_enc,
-              enabled, updated_at_millis)
-           VALUES (?, 'own', ?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE mode = 'own', till_number = VALUES(till_number),
-             store_number = VALUES(store_number), consumer_key_enc = VALUES(consumer_key_enc),
-             consumer_secret_enc = VALUES(consumer_secret_enc), passkey_enc = VALUES(passkey_enc),
-             enabled = VALUES(enabled), updated_at_millis = VALUES(updated_at_millis)`,
-          [req.user.id, till, store, ...enc, enabled, now]
-        );
+      const till = String(b.tillNumber || '').trim();
+      const store = String(b.storeNumber || '').trim();
+      if (!/^\d{5,10}$/.test(till) || !/^\d{5,10}$/.test(store)) {
+        return res.status(400).json({ success: false, message: 'Enter valid Till and Store numbers (digits only).' });
       }
+      const keep = (field) => (prev && prev[field] ? secrets.decrypt(prev[field]) : null);
+      const consumerKey = b.consumerKey?.trim() || keep('consumer_key_enc');
+      const consumerSecret = b.consumerSecret?.trim() || keep('consumer_secret_enc');
+      const passkey = b.passkey?.trim() || keep('passkey_enc');
+      if (!consumerKey || !consumerSecret || !passkey) {
+        return res.status(400).json({ success: false, message: 'Consumer Key, Consumer Secret and Passkey are required.' });
+      }
+      // Encrypt first: a server set-up problem should not look like bad keys.
+      const enc = [secrets.encrypt(consumerKey), secrets.encrypt(consumerSecret), secrets.encrypt(passkey)];
+      try {
+        await daraja.getAccessToken(consumerKey, consumerSecret);
+      } catch (_) {
+        return res.status(400).json({ success: false, message: 'Safaricom rejected the Consumer Key / Secret. Check them in your Daraja app.' });
+      }
+      await db.query(
+        `INSERT INTO agent_mpesa_config
+           (user_id, till_number, store_number, consumer_key_enc, consumer_secret_enc, passkey_enc,
+            enabled, updated_at_millis)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE till_number = VALUES(till_number),
+           store_number = VALUES(store_number), consumer_key_enc = VALUES(consumer_key_enc),
+           consumer_secret_enc = VALUES(consumer_secret_enc), passkey_enc = VALUES(passkey_enc),
+           enabled = VALUES(enabled), updated_at_millis = VALUES(updated_at_millis)`,
+        [req.user.id, till, store, ...enc, enabled, now]
+      );
       const [rows] = await db.query('SELECT * FROM agent_mpesa_config WHERE user_id = ?', [req.user.id]);
       res.json(configView(rows[0]));
     } catch (e) {
@@ -514,31 +486,11 @@ module.exports = (db, JWT_SECRET, options = {}) => {
 
   router.delete('/mpesa/agent-config', auth, async (req, res) => {
     await db.query('DELETE FROM agent_mpesa_config WHERE user_id = ?', [req.user.id]);
-    res.json({ success: true, configured: false, mode: null });
+    res.json({ success: true, configured: false });
   });
 
-  // Shop sales collected on the agent's behalf by BSAT's Till (what BSAT owes them).
-  router.get('/mpesa/shop/earnings', auth, async (req, res) => {
-    const monthStart = new Date();
-    monthStart.setDate(1);
-    monthStart.setHours(0, 0, 0, 0);
-    const [[all]] = await db.query(
-      `SELECT COUNT(*) AS count, COALESCE(SUM(amount), 0) AS total FROM mpesa_payments
-        WHERE user_id = ? AND purpose = 'shop' AND collected_by = 'bsat' AND status = 'paid'`,
-      [req.user.id]
-    );
-    const [[month]] = await db.query(
-      `SELECT COUNT(*) AS count, COALESCE(SUM(amount), 0) AS total FROM mpesa_payments
-        WHERE user_id = ? AND purpose = 'shop' AND collected_by = 'bsat' AND status = 'paid'
-          AND created_at_millis >= ?`,
-      [req.user.id, monthStart.getTime()]
-    );
-    res.json({
-      success: true,
-      viaBsat: { count: Number(all.count), total: Number(all.total) },
-      viaBsatThisMonth: { count: Number(month.count), total: Number(month.total) },
-    });
-  });
+  // Automatic 4:3:3 (or any) split of BSAT's income at the end of each week/month.
+  require('./earnings')(db, router, { normalizePhone });
 
   return router;
 };

@@ -4,7 +4,6 @@ import 'dart:convert';
 
 import 'package:bsat/services/lan/lan_data_transfer.dart';
 import 'package:bsat/services/lan/lan_messages.dart';
-import 'package:bsat/services/shared_preferences_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -16,20 +15,15 @@ void main() {
     late LanTestPhone receiver;
     late _FakeTransfer exported;
     late _FakeTransfer imports;
-    var sourceShares = true;
 
     setUp(() async {
       SharedPreferences.setMockInitialValues({});
-      sourceShares = true;
       exported = _FakeTransfer();
       imports = _FakeTransfer();
       source = await LanTestPhone.create(
         'Phone A',
-        inboundHandler: (message, peer, reply) async {
-          await SharedPreferencesService()
-              .setShareRepliesClientsOverLan(sourceShares);
-          await serveLanDataRequest(message, reply, transferService: exported);
-        },
+        inboundHandler: (message, peer, reply) =>
+            serveLanDataRequest(message, reply, transferService: exported),
       );
       receiver = await LanTestPhone.create('Phone B');
       await source.service.loadIdentity(createIfAbsent: true);
@@ -80,19 +74,25 @@ void main() {
       expect(imports.receivedJson, exported.json);
     });
 
-    test('says so when the other phone is not sharing', () async {
-      sourceShares = false;
-      exported.json = '[{"condition":6,"reply":"x"}]';
+    test('brings thousands of clients without asking the other phone',
+        () async {
+      // Sharing was never turned on: a LAN pairing is the permission.
+      exported.json = jsonEncode([
+        for (var i = 0; i < 6000; i++)
+          {
+            'firstName': 'Client',
+            'lastName': '$i',
+            'phoneNumber': '0712${i.toString().padLeft(6, '0')}',
+            'alternativePhoneNumber': null,
+            'createdAt': 1700000000000 + i,
+            'lastBought': 1700000000000 + i,
+            'noOfPurchases': i % 17,
+          },
+      ]);
 
-      await expectLater(
-        download(LanDataSets.replies),
-        throwsA(isA<LanDataDownloadException>().having(
-          (error) => error.message,
-          'message',
-          contains('not sharing'),
-        )),
-      );
-      expect(imports.receivedJson, isNull);
+      final result = await download(LanDataSets.clients);
+      expect(result.received, 6000);
+      expect(imports.receivedJson, exported.json);
     });
 
     test('an unknown data set is refused', () {

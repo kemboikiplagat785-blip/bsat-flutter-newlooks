@@ -200,33 +200,16 @@ class MpesaService {
     return msg.isEmpty ? 'Payment could not be started.' : msg;
   }
 
-  // ------------------------------------------- how the agent's shop is paid
+  // ---------------------------------------------- agent's shop Till settings
 
-  /// `{configured, mode, enabled, payoutPhone, tillNumber, storeNumber, hasKeys}`.
-  /// `mode` is `bsat` (customers pay BSAT's Till) or `own` (agent's own Till).
-  /// Daraja keys are never returned.
+  /// `{configured, enabled, tillNumber, storeNumber, hasKeys}`.
+  /// Customers always pay the agent's own Till; Daraja keys are never returned.
   Future<Map<String, dynamic>> getAgentConfig() async {
     final res = await _backend.get('/api/mpesa/agent-config');
     if (res['success'] != true) {
       return {'success': false, 'message': _friendlyError(res)};
     }
     return {'success': true, ...Map<String, dynamic>.from(res['data'])};
-  }
-
-  /// Customers pay BSAT's Till; BSAT sends the agent's sales to [payoutPhone].
-  Future<Map<String, dynamic>> saveBsatTillConfig({
-    required String payoutPhone,
-    bool enabled = true,
-  }) async {
-    final normalized = normalizePhone(payoutPhone);
-    if (normalized == null) {
-      return {
-        'success': false,
-        'message': 'Enter the M-Pesa number BSAT should send your sales to.'
-      };
-    }
-    return _putConfig(
-        {'mode': 'bsat', 'payoutPhone': normalized, 'enabled': enabled});
   }
 
   /// Customers pay the agent's own Till with the agent's Daraja keys.
@@ -259,13 +242,5 @@ class MpesaService {
       return {'success': false, 'message': _friendlyError(res)};
     }
     return {'success': true, ...Map<String, dynamic>.from(res['data'])};
-  }
-
-  /// Shop sales BSAT's Till collected for this agent:
-  /// `{viaBsat: {count, total}, viaBsatThisMonth: {count, total}}`.
-  Future<Map<String, dynamic>?> getShopEarnings() async {
-    final res = await _backend.get('/api/mpesa/shop/earnings');
-    if (res['success'] != true) return null;
-    return Map<String, dynamic>.from(res['data']);
   }
 }

@@ -68,3 +68,50 @@ UPDATE mpesa_payments SET collected_by = 'agent' WHERE purpose = 'shop' AND coll
 ALTER TABLE mpesa_payments
   MODIFY purpose ENUM('subscription', 'shop', 'tokens') NOT NULL,
   ADD COLUMN IF NOT EXISTS tokens INT NULL AFTER days;  -- tokens: how many were bought
+
+-- ---------------------------------------------------------------------------
+-- v4: automatic earnings split (earnings.js). One row per closed week/month.
+CREATE TABLE IF NOT EXISTS earnings_periods (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  period_key VARCHAR(20) NOT NULL,        -- month:2026-11-01 / week:2026-11-16 (Kenyan dates)
+  period ENUM('week', 'month') NOT NULL,
+  period_start BIGINT NOT NULL,           -- UTC millis, inclusive
+  period_end BIGINT NOT NULL,             -- UTC millis, exclusive
+  income_total INT NOT NULL,              -- paid subscriptions + token packs in the period
+  income_payments INT NOT NULL,
+  carry_in INT NOT NULL DEFAULT 0,        -- carried from the previous period (too small to pay)
+  kept INT NOT NULL DEFAULT 0,            -- EARNINGS_KEEP_PERCENT kept back
+  split_total INT NOT NULL,               -- what was split between the people
+  carry_out INT NOT NULL DEFAULT 0,       -- carried to the next period
+  split_rule VARCHAR(255) NOT NULL,       -- phone:share,... as configured then
+  status ENUM('dry_run', 'carried', 'paying', 'done') NOT NULL,
+  created_at_millis BIGINT NOT NULL,
+  updated_at_millis BIGINT NOT NULL,
+  UNIQUE KEY uniq_period_key (period_key)
+);
+
+-- One B2C payment per person per period.
+CREATE TABLE IF NOT EXISTS earnings_payouts (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  period_id INT NOT NULL,
+  name VARCHAR(50) NOT NULL,
+  phone VARCHAR(15) NOT NULL,
+  share INT NOT NULL,
+  amount INT NOT NULL,
+  -- pending -> sending -> sent -> paid | failed; unknown = accepted but no result (check by hand)
+  status ENUM('dry_run', 'pending', 'sending', 'sent', 'paid', 'failed', 'unknown') NOT NULL,
+  attempts INT NOT NULL DEFAULT 0,
+  originator_conversation_id VARCHAR(64) NOT NULL,
+  conversation_id VARCHAR(64) NULL,
+  result_code INT NULL,
+  result_desc VARCHAR(255) NULL,
+  mpesa_receipt VARCHAR(32) NULL,
+  receiver_name VARCHAR(100) NULL,
+  sent_at_millis BIGINT NULL,
+  created_at_millis BIGINT NOT NULL,
+  updated_at_millis BIGINT NOT NULL,
+  UNIQUE KEY uniq_period_phone (period_id, phone),
+  UNIQUE KEY uniq_originator (originator_conversation_id),
+  INDEX idx_status (status),
+  FOREIGN KEY (period_id) REFERENCES earnings_periods(id) ON DELETE CASCADE
+);
