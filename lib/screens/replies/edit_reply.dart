@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:bsat/components/header.dart';
+import 'package:bsat/screens/messaging/whatsapp.dart';
 import 'package:bsat/screens/messaging/whatsapp_screen.dart';
 import 'package:bsat/screens/replies/reply_templates.dart';
 import 'package:bsat/utils/constants.dart';
@@ -167,6 +168,9 @@ class _EditReplyPageState extends State<EditReplyPage> {
     _getAndProcessCards();
     _populateFields();
     _loadTargetOffers();
+    // Fetch/cache the WhatsApp bot script now so the QR appears faster if the
+    // user taps the WhatsApp button.
+    whatsappService.prewarm();
   }
 
   void _useTemplate(String text) {

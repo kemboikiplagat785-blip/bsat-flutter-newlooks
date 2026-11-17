@@ -13,21 +13,30 @@ class WhatsappScreen extends StatefulWidget {
 }
 
 class _WhatsappScreenState extends State<WhatsappScreen> {
-  // Use a ValueNotifier to track the QR image
-  ValueNotifier<Uint8List?> qrImageNotifier = ValueNotifier<Uint8List?>(null);
+  // Shared with the service so re-opening this screen shows the QR of the
+  // connection attempt that is already running.
+  ValueNotifier<Uint8List?> get qrImageNotifier => whatsappService.qrImage;
 
   bool whatsappConnected = false;
   bool connectionInProgress = false;
 
+  void _onStatus() {
+    if (!mounted) return;
+    setState(() {
+      whatsappConnected = whatsappService.isConnected ||
+          whatsappService.status.value == ConnectionEvent.connected;
+      connectionInProgress = whatsappService.isConnecting;
+    });
+  }
+
   void startWhatsapp() async {
-    // if (whatsappService.isConnected) {
-    //   setState(() {
-    //     whatsappConnected = true;
-    //     connectionInProgress = false;
-    //     qrImageNotifier.value = null;
-    //   });
-    //   return;
-    // }
+    if (whatsappService.isConnected) {
+      setState(() {
+        whatsappConnected = true;
+        connectionInProgress = false;
+      });
+      return;
+    }
 
     setState(() {
       connectionInProgress = true;
@@ -35,43 +44,26 @@ class _WhatsappScreenState extends State<WhatsappScreen> {
     });
     try {
       print("Initializing WhatsApp connection...");
-      await whatsappService.initWhatsapp(
-        onQrCode: (String qrString, Uint8List? imageBytes) {
-          qrImageNotifier.value = imageBytes;
-          return imageBytes;
-        },
-        onConnectionEvent: (ConnectionEvent event) {
-          if (event == ConnectionEvent.connected) {
-            qrImageNotifier.value = null; // Hide QR once connected
-            if (mounted) {
-              setState(() {
-                whatsappConnected = true;
-              });
-            }
-          } else {
-            if (mounted) {
-              setState(() {
-                whatsappConnected = false;
-              });
-            }
-          }
-          print("Status: ${event.name}");
-        },
-      );
+      await whatsappService.initWhatsapp();
     } catch (e) {
       print("Error initializing WhatsApp: $e");
     }
 
-    setState(() {
-      connectionInProgress = false;
-    });
+    _onStatus();
   }
 
   @override
   void initState() {
     super.initState();
     whatsappConnected = whatsappService.isConnected;
+    whatsappService.status.addListener(_onStatus);
     startWhatsapp();
+  }
+
+  @override
+  void dispose() {
+    whatsappService.status.removeListener(_onStatus);
+    super.dispose();
   }
 
   @override
@@ -152,7 +144,7 @@ class _WhatsappScreenState extends State<WhatsappScreen> {
                   },
                 ),
                 ElevatedButton(
-                  onPressed: startWhatsapp,
+                  onPressed: connectionInProgress ? null : startWhatsapp,
                   child: Text(
                     whatsappConnected
                         ? "Connected"
@@ -163,13 +155,10 @@ class _WhatsappScreenState extends State<WhatsappScreen> {
                 ),
                 if (whatsappConnected)
                   ElevatedButton(
-                    onPressed: () {
+                    onPressed: () async {
                       if (whatsappConnected) {
-                        whatsappService.whatsappClient?.disconnect();
-                        setState(() {
-                          whatsappConnected = false;
-                          qrImageNotifier.value = null;
-                        });
+                        await whatsappService.disconnect();
+                        _onStatus();
                       }
                     },
                     child: Text("Disconnect"),
