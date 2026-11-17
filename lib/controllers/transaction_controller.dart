@@ -42,6 +42,7 @@ import '../services/skills.dart';
 import '../services/sms_sevice.dart';
 import '../services/phone_service.dart';
 import '../services/shop_order_service.dart';
+import '../screens/messaging/whatsapp.dart';
 
 enum ForwardingAttemptState {
   noConfiguration,
@@ -6848,6 +6849,9 @@ class TransactionController {
 
     if (message.trim().isEmpty) return;
 
+    final viaWhatsapp =
+        int.tryParse(reply?['dialSim']?.toString() ?? '') == kReplyViaWhatsapp;
+
     // Each category's reply is sent once per transaction. Matching identical
     // text instead (as before) dropped the reply to a customer's second
     // same-amount purchase of the day.
@@ -6855,11 +6859,8 @@ class TransactionController {
     if (key.isNotEmpty && key != '00' && key != 'null') {
       final replyKey = '$key|$transactionStatus|$number';
       if (!await _sqliteService.claimCustomerReply(replyKey)) return;
-      final result = await sendEvenInBackground(
-        '254$number',
-        message,
-        checkIfSimilar: false,
-      );
+      final result =
+          await _sendCustomerReply(number, message, viaWhatsapp: viaWhatsapp);
       if (result == 'Failed') {
         await _sqliteService.releaseCustomerReply(replyKey);
       }
@@ -6880,7 +6881,36 @@ class TransactionController {
     );
     if (similar.isNotEmpty) return;
 
-    await sendEvenInBackground('254$number', message, checkIfSimilar: false);
+    await _sendCustomerReply(number, message, viaWhatsapp: viaWhatsapp);
+  }
+
+  /// Sends a customer reply the way the reply is set to (Edit Reply → Using):
+  /// with WhatsApp, or by SMS. A WhatsApp reply goes by SMS only when
+  /// WhatsApp's server says the customer's number has no WhatsApp account;
+  /// never because WhatsApp is not connected or a send failed. Returns 'Sent'
+  /// or 'Failed'.
+  Future<String> _sendCustomerReply(
+    int number,
+    String message, {
+    required bool viaWhatsapp,
+  }) async {
+    if (viaWhatsapp) {
+      var result = WhatsappSendResult.failed;
+      try {
+        result = await whatsappService.sendReply('254$number', message);
+      } catch (e) {
+        debugPrint('WhatsApp reply to 0$number failed: $e');
+      }
+      if (result == WhatsappSendResult.sent) return 'Sent';
+      if (result != WhatsappSendResult.notOnWhatsapp) {
+        debugPrint('WhatsApp reply to 0$number NOT sent (no SMS: WhatsApp '
+            'was not connected or the send failed)');
+        return 'Failed';
+      }
+      debugPrint('WhatsApp reply: 0$number has no WhatsApp account; '
+          'sending the reply by SMS');
+    }
+    return sendEvenInBackground('254$number', message, checkIfSimilar: false);
   }
 
   static const _untrackedReplyDedupeWindow = Duration(minutes: 10);

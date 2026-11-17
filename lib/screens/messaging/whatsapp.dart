@@ -1,16 +1,24 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:ui' show IsolateNameServer;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'package:bsat/services/sqlite_service.dart';
+import 'package:bsat/utils/constants.dart';
 import 'package:whatsapp_bot_flutter/whatsapp_bot_flutter.dart';
 // ignore: implementation_imports
 import 'package:whatsapp_bot_flutter_mobile/src/wpclient_mobile.dart';
 
 final whatsappService = WhatsappService();
+
+/// How a WhatsApp message went. [notOnWhatsapp]: WhatsApp's server says the
+/// number has no WhatsApp account.
+enum WhatsappSendResult { sent, notOnWhatsapp, failed }
 
 typedef QrCallback = dynamic Function(String qrString, Uint8List? imageBytes);
 typedef ConnectionCallback = void Function(ConnectionEvent event);
@@ -270,8 +278,10 @@ class WhatsappService {
     void Function(String) log,
   ) async {
     final auth = WppAuth(wpClient);
-    final deadline = DateTime.now().add(const Duration(seconds: 120));
+    var deadline = DateTime.now().add(const Duration(seconds: 120));
     String? lastQr;
+    String? lastMode;
+    var syncWaitUntil = DateTime.now();
     bool configured = false;
     bool authenticated = false;
 
@@ -293,10 +303,21 @@ class WhatsappService {
         source.length > 60 ? '${source.substring(0, 60)}…' : source,
         controller.evaluateJavascript(source: source));
 
+    var nextHeartbeat = DateTime.now();
     while (DateTime.now().isBefore(deadline)) {
+      // While linked but not ready: what the page is doing, every 10 s.
+      if (authenticated && DateTime.now().isAfter(nextHeartbeat)) {
+        nextHeartbeat = DateTime.now().add(const Duration(seconds: 10));
+        final beat = await js(_heartbeatJs);
+        log('waiting: $beat');
+      }
       if (await bounded('isLoading', controller.isLoading()) != true) {
         // 1. QR first: it is on the page long before wa-js is ready.
-        final qr = await bounded('getQrCode', wpClient.getQrCode());
+        //    (Not once linked: the chat page has no QR, and the busy page
+        //    only makes the check time out.)
+        final qr = authenticated
+            ? null
+            : await bounded('getQrCode', wpClient.getQrCode());
         final code = qr?.urlCode;
         final image = qr?.base64Image;
         if (code != null && image != null && code != lastQr) {
@@ -325,11 +346,47 @@ class WhatsappService {
         final path =
             (await bounded('getUrl', controller.getUrl()))?.path ?? '';
         if (path.startsWith('/login')) {
+          if (authenticated) {
+            // WhatsApp dropped the link (e.g. the first chat download
+            // failed): show a new QR right away.
+            log('WhatsApp logged this device out; waiting for a new scan');
+            authenticated = false;
+            lastQr = null;
+            qrImage.value = null;
+            deadline = DateTime.now().add(const Duration(seconds: 120));
+          }
           await Future.delayed(const Duration(milliseconds: 500));
           continue;
         }
+
+        // Off the login page = linked. The first time, WhatsApp now
+        // downloads the chats from the phone ("Loading your chats").
+        if (!authenticated) {
+          authenticated = true;
+          log('linked');
+          qrImage.value = null;
+          _emit(ConnectionEvent.authenticated);
+          _emit(ConnectionEvent.connecting);
+          syncWaitUntil = DateTime.now().add(const Duration(seconds: 150));
+          deadline = DateTime.now().add(const Duration(seconds: 210));
+        }
+
         if (await js('window.__bsatWpp === true') == false) {
-          log('injecting wa-js into ${await controller.getUrl()}');
+          // Not while WhatsApp is still downloading the chats: wa-js keeps
+          // the page busy for ~15 s while it starts, the download stalls,
+          // and WhatsApp then logs the device out.
+          Map<String, dynamic> page = const {};
+          try {
+            page = Map<String, dynamic>.from(
+                jsonDecode((await js(_pageStateJs)).toString()));
+          } catch (_) {}
+          if (page['chats'] != true &&
+              DateTime.now().isBefore(syncWaitUntil)) {
+            await Future.delayed(const Duration(seconds: 1));
+            continue;
+          }
+          log('chat list ${page['chats'] == true ? 'shown' : 'not seen'}; '
+              'injecting wa-js into ${await controller.getUrl()}');
           configured = false;
           await js('window.__bsatWpp = true;');
           // The script's last statement evaluates to the whole WPP object,
@@ -362,10 +419,27 @@ class WhatsappService {
               qrImage.value = null;
               _emit(ConnectionEvent.authenticated);
               _emit(ConnectionEvent.connecting);
+              // The first sync after linking can be slow on a cheap phone:
+              // give it its own time instead of what is left of the QR's.
+              deadline = DateTime.now().add(const Duration(seconds: 90));
             }
-            if (await bounded('isMainReady', auth.isMainReady()) == true) {
-              return;
+            // WPP.conn.isMainReady() alone never turns true here: wa-js sets
+            // it only when it sees WhatsApp switch to the chat screen, and
+            // wa-js is injected after that switch has already happened. Read
+            // WhatsApp's own state as well.
+            final raw = await js(_mainReadyJs);
+            Map<String, dynamic> state = const {};
+            try {
+              state = Map<String, dynamic>.from(jsonDecode(raw.toString()));
+            } catch (_) {}
+            final mode = state['mode']?.toString();
+            if (mode != lastMode) {
+              lastMode = mode;
+              log('WhatsApp state: $mode '
+                  '(mainReady=${state['mainReady']}, '
+                  'mainLoaded=${state['mainLoaded']})');
             }
+            if (state['ready'] == true) return;
           }
         }
       }
@@ -375,6 +449,46 @@ class WhatsappService {
         ? 'Linked, but WhatsApp chats did not load in time'
         : 'QR was not scanned in time';
   }
+
+  /// WhatsApp Web's chat screen is up: wa-js's own flag, WhatsApp's
+  /// `Cmd.isMainLoaded`, or the stream already in MAIN mode. Returns JSON.
+  static const _mainReadyJs = '''
+(function () {
+  try {
+    var c = WPP.conn;
+    var mode = (c.getStreamData() || {}).mode || null;
+    var mainReady = c.isMainReady() === true;
+    var mainLoaded = c.isMainLoaded() === true;
+    return JSON.stringify({
+      ready: mainReady || mainLoaded || mode === 'MAIN',
+      mode: mode, mainReady: mainReady, mainLoaded: mainLoaded
+    });
+  } catch (e) {
+    return JSON.stringify({ ready: false, mode: 'error: ' + e });
+  }
+})()''';
+
+  /// Without wa-js: is WhatsApp Web still downloading chats, and is the chat
+  /// list on screen? Returns JSON.
+  static const _pageStateJs = '''
+(function () {
+  var t = (document.body && document.body.innerText) || '';
+  return JSON.stringify({
+    syncing: /Loading your chats|messages are downloading/i.test(t),
+    chats: !!document.querySelector('#pane-side, [aria-label="Chat list"]')
+  });
+})()''';
+
+  /// Diagnostics while waiting for the chat screen (JSON).
+  static const _heartbeatJs = '''
+(function () {
+  var out = { url: location.pathname, marker: window.__bsatWpp === true,
+              wpp: typeof window.WPP, wppReady: !!(window.WPP && WPP.isReady),
+              hidden: document.hidden };
+  try { out.mode = WPP.conn.getStreamData().mode; } catch (e) { out.mode = 'n/a'; }
+  try { out.text = (document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 160); } catch (e) {}
+  return JSON.stringify(out);
+})()''';
 
   void _emit(ConnectionEvent event) {
     print("Connection Status: ${event.name}");
@@ -393,24 +507,178 @@ class WhatsappService {
     _emit(ConnectionEvent.disconnected);
   }
 
-  Future<void> sendMessage(String number, String text) async {
-    if (isConnected) {
-      print("sending message to $number: $text");
-      try {
-        print(await whatsappClient!.profile.getMyStatus());
-        // check if still connected before sending
-        print(await whatsappClient!.isReadyToChat);
-        print("sending message to $number: $text");
-        await whatsappClient!.chat.sendTextMessage(
-          phone: "$number@c.us", // Example: 254712345678@c.us
-          message: text,
-        );
-        print("Message sent to $number");
-      } catch (e) {
-        print("Error sending message: $e");
-      }
-    } else {
-      print("Client not connected. Please scan QR first.");
+  /// Sends [text] to [number] (254XXXXXXXXX). True once WhatsApp accepted it.
+  Future<bool> sendMessage(String number, String text) async =>
+      await sendMessageResult(number, text) == WhatsappSendResult.sent;
+
+  /// Sends [text] to [number] (254XXXXXXXXX) and says how it went.
+  Future<WhatsappSendResult> sendMessageResult(
+      String number, String text) async {
+    final client = whatsappClient;
+    if (client == null || !isConnected) {
+      print("WhatsApp not connected: message to $number not sent");
+      return WhatsappSendResult.failed;
     }
+    try {
+      // Look the number up on WhatsApp's server first. Numbers WhatsApp Web
+      // has not seen before have no LID (WhatsApp's newer user id) in its
+      // cache, and sending to them fails with "No LID for user". The lookup
+      // fills that in, and also tells us if the number has no WhatsApp.
+      final raw = await client.wpClient
+          .evaluateJs(_sendJs('$number@c.us', text), methodName: 'sendReply')
+          .timeout(const Duration(seconds: 40));
+      Map<String, dynamic> info = const {};
+      try {
+        info = Map<String, dynamic>.from(jsonDecode(raw.toString()));
+      } catch (_) {}
+      print("WhatsApp send to $number: $raw");
+      return switch (info['result']) {
+        'sent' => WhatsappSendResult.sent,
+        'not_on_whatsapp' => WhatsappSendResult.notOnWhatsapp,
+        _ => WhatsappSendResult.failed,
+      };
+    } catch (e) {
+      print("WhatsApp message to $number failed: $e");
+      return WhatsappSendResult.failed;
+    }
+  }
+
+  /// Sends [text] to [chatId] (`254…@c.us`) and returns JSON describing what
+  /// happened (`result`: sent / not_on_whatsapp / failed, plus the steps).
+  ///
+  /// WhatsApp Web only messages a number once it knows its LID (WhatsApp's
+  /// newer user id); otherwise it fails with "No LID for user". wa-js's own
+  /// `contact.queryExists` answers from the local contact store for saved
+  /// contacts and never fetches the LID, so ask WhatsApp's server directly.
+  static String _sendJs(String chatId, String text) => '''
+(async function () {
+  var W = WPP.whatsapp;
+  var info = { steps: [] };
+  var wid = W.WidFactory.createWid(${jsonEncode(chatId)});
+  function currentLid() {
+    try {
+      return (W.ApiContact && W.ApiContact.getCurrentLid(wid)) ||
+             (W.lidPnCache && W.lidPnCache.getCurrentLid(wid)) || null;
+    } catch (e) { return null; }
+  }
+  var lid = currentLid();
+  info.steps.push(lid ? 'lid cached' : 'no cached lid');
+  if (!lid) {
+    try {
+      var found = await Promise.race([
+        W.functions.queryWidExists(wid),
+        new Promise(function (_, reject) {
+          setTimeout(function () { reject('timed out after 15 s'); }, 15000);
+        })
+      ]);
+      if (!found) {
+        info.result = 'not_on_whatsapp';
+        return JSON.stringify(info);
+      }
+      lid = currentLid() || found.lid || null;
+      info.steps.push(lid ? 'lid from server' : 'server: no lid');
+    } catch (e) {
+      info.steps.push('server lookup error: ' + e);
+    }
+  }
+  try {
+    await WPP.chat.sendTextMessage(lid || wid, ${jsonEncode(text)},
+        { createChat: true });
+    info.result = 'sent';
+    info.to = String(lid || wid);
+  } catch (e) {
+    info.result = 'failed';
+    info.error = String(e && e.message || e);
+  }
+  return JSON.stringify(info);
+})()''';
+
+  /// For customer replies: connects with the saved WhatsApp session first if
+  /// needed (no QR can be scanned here), then sends.
+  /// [WhatsappSendResult.notOnWhatsapp] only when WhatsApp's server says the
+  /// number has no account; any other problem is [WhatsappSendResult.failed].
+  ///
+  /// WhatsApp Web runs in one place only: the app's main isolate (see
+  /// [registerAsOwner]). Replies from other isolates (the background service
+  /// retrying purchases) are handed to it. A second WhatsApp Web session for
+  /// the same account would take over the first ("open in another window")
+  /// and both would stop sending.
+  Future<WhatsappSendResult> sendReply(String number, String text) async {
+    if (_isOwner) return _sendReplyHere(number, text);
+
+    final owner = IsolateNameServer.lookupPortByName(_ownerPortName);
+    if (owner == null) {
+      print("WhatsApp reply to $number not sent: BSAT's WhatsApp is not running");
+      return WhatsappSendResult.failed;
+    }
+    final answer = ReceivePort();
+    try {
+      owner.send([number, text, answer.sendPort]);
+      final name = await answer.first.timeout(const Duration(seconds: 150));
+      return WhatsappSendResult.values.firstWhere((r) => r.name == name,
+          orElse: () => WhatsappSendResult.failed);
+    } catch (e) {
+      print("WhatsApp reply to $number: no answer from BSAT's WhatsApp ($e)");
+      return WhatsappSendResult.failed;
+    } finally {
+      answer.close();
+    }
+  }
+
+  Future<WhatsappSendResult> _sendReplyHere(String number, String text) async {
+    if (!isConnected) {
+      try {
+        // Reconnecting with the saved session takes about a minute.
+        await ensureConnected().timeout(const Duration(seconds: 120));
+      } catch (e) {
+        print("WhatsApp reply: could not connect ($e)");
+      }
+    }
+    if (!isConnected || qrImage.value != null) {
+      return WhatsappSendResult.failed;
+    }
+    return sendMessageResult(number, text);
+  }
+
+  static const _ownerPortName = 'bsat_whatsapp_owner';
+  bool _isOwner = false;
+  ReceivePort? _ownerPort;
+
+  /// Call once from the app's main isolate (main.dart): WhatsApp Web runs
+  /// here, and other isolates send their replies through it.
+  void registerAsOwner() {
+    if (_isOwner) return;
+    _isOwner = true;
+    final port = ReceivePort();
+    _ownerPort = port;
+    IsolateNameServer.removePortNameMapping(_ownerPortName);
+    IsolateNameServer.registerPortWithName(port.sendPort, _ownerPortName);
+    port.listen((message) async {
+      if (message is! List || message.length != 3) return;
+      final reply = message[2];
+      if (reply is! SendPort) return;
+      var result = WhatsappSendResult.failed;
+      try {
+        result =
+            await _sendReplyHere(message[0] as String, message[1] as String);
+      } catch (e) {
+        print("WhatsApp reply for another isolate failed: $e");
+      }
+      reply.send(result.name);
+    });
+    // Connect with the saved session right away if any reply uses WhatsApp,
+    // so the first reply doesn't wait a minute for WhatsApp Web to load.
+    Future.delayed(const Duration(seconds: 5), () async {
+      try {
+        final n = await SQLiteService().getCount('replies',
+            appendQuery: 'WHERE dialSim = ?', args: [kReplyViaWhatsapp]);
+        if (n > 0 && !isConnected) {
+          print("WhatsApp: $n replies use WhatsApp; connecting");
+          await ensureConnected();
+        }
+      } catch (e) {
+        print("WhatsApp: start-up connect failed: $e");
+      }
+    });
   }
 }

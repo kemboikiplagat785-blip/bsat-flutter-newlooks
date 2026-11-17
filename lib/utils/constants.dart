@@ -11,6 +11,10 @@ const kAdDividerHeight = 16.0;
 const kInputElementHeight = 48.0;
 const kBorderRadius = 20.0;
 
+/// `replies.dialSim` value meaning "send this reply with WhatsApp" (SIMs use
+/// their subscription id, which is never negative).
+const kReplyViaWhatsapp = -2;
+
 const kPagePaddingInsets = EdgeInsets.all(kPagePadding);
 
 // colors

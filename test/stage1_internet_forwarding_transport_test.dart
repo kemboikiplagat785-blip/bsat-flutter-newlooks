@@ -163,7 +163,8 @@ void main() {
     final (direct, viaAdapter, requests) = await sendBothWays();
     expect(viaAdapter.details, direct);
     expect(viaAdapter.details['success'], isFalse);
-    expect(viaAdapter.details['message'], startsWith('Network error: '));
+    // Shown to the user as a readable message (lib/utils/network_error.dart).
+    expect(viaAdapter.details['message'], startsWith('No internet connection'));
     expect(viaAdapter.details.containsKey('statusCode'), isFalse);
     expect(viaAdapter.accepted, isFalse);
     expect(viaAdapter.statusCode, isNull);

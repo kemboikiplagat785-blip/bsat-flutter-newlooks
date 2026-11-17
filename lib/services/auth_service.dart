@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
 import 'package:bsat/utils/constants.dart';
+import 'package:bsat/utils/network_error.dart';
 
 class AuthService {
   final String baseUrl =
@@ -98,7 +99,7 @@ class AuthService {
     } catch (e) {
       return {
         'success': false,
-        'message': 'Network error: ${e.toString()}',
+        'message': networkErrorMessage(e),
       };
     }
   }
@@ -126,7 +127,7 @@ class AuthService {
       // debugPrint('Error checking link availability: ${e.toString()}');
       return {
         'success': false,
-        'message': 'Network error: ${e.toString()}',
+        'message': networkErrorMessage(e),
       };
     }
     return {
@@ -187,7 +188,7 @@ class AuthService {
     } catch (e) {
       return {
         'success': false,
-        'message': 'Network error: ${e.toString()}',
+        'message': networkErrorMessage(e),
       };
     }
   }
@@ -240,7 +241,7 @@ class AuthService {
     } catch (e) {
       return {
         'success': false,
-        'message': 'Network error: ${e.toString()}',
+        'message': networkErrorMessage(e),
       };
     }
   }
@@ -355,7 +356,7 @@ class AuthService {
     } catch (e) {
       return {
         'success': false,
-        'message': 'Network error: ${e.toString()}',
+        'message': networkErrorMessage(e),
       };
     }
   }
@@ -397,7 +398,7 @@ class AuthService {
     } catch (e) {
       return {
         'success': false,
-        'message': 'Network error: ${e.toString()}',
+        'message': networkErrorMessage(e),
       };
     }
   }
@@ -452,7 +453,7 @@ class AuthService {
     } catch (e) {
       return {
         'success': false,
-        'message': 'Network error: ${e.toString()}',
+        'message': networkErrorMessage(e),
       };
     }
   }
@@ -487,7 +488,7 @@ class AuthService {
       //print('Error requesting OTP: ${e.toString()}');
       return {
         'success': false,
-        'message': 'Network error: ${e.toString()}',
+        'message': networkErrorMessage(e),
       };
     }
   }
@@ -524,7 +525,7 @@ class AuthService {
     } catch (e) {
       return {
         'success': false,
-        'message': 'Network error: ${e.toString()}',
+        'message': networkErrorMessage(e),
       };
     }
   }
@@ -561,7 +562,7 @@ class AuthService {
     } catch (e) {
       return {
         'success': false,
-        'message': 'Network error: ${e.toString()}',
+        'message': networkErrorMessage(e),
       };
     }
   }
@@ -613,7 +614,7 @@ class AuthService {
     } catch (e) {
       return {
         'success': false,
-        'message': 'Network error: ${e.toString()}',
+        'message': networkErrorMessage(e),
       };
     }
   }
@@ -663,7 +664,7 @@ class AuthService {
     } catch (e) {
       return {
         'success': false,
-        'message': 'Network error: ${e.toString()}',
+        'message': networkErrorMessage(e),
       };
     }
   }
@@ -712,7 +713,7 @@ class AuthService {
     } catch (e) {
       return {
         'success': false,
-        'message': 'Network error: ${e.toString()}',
+        'message': networkErrorMessage(e),
       };
     }
   }
@@ -757,7 +758,7 @@ class AuthService {
     } catch (e) {
       return {
         'success': false,
-        'message': 'Network error: ${e.toString()}',
+        'message': networkErrorMessage(e),
       };
     }
   }

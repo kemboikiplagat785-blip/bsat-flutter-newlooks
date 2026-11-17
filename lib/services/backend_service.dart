@@ -3,6 +3,7 @@ import 'package:bsat/services/auth_service.dart';
 import 'package:bsat/utils/logger.dart';
 import 'package:http/http.dart' as http;
 import 'package:bsat/utils/constants.dart';
+import 'package:bsat/utils/network_error.dart';
 
 class BackendService {
   final AuthService _authService = AuthService();
@@ -36,7 +37,7 @@ class BackendService {
       return _handleResponse(response, 'GET $endpoint');
     } catch (e) {
       _log.error('GET request failed', e);
-      return {'success': false, 'message': 'Network error: $e'};
+      return {'success': false, 'message': networkErrorMessage(e)};
     }
   }
 
@@ -54,7 +55,7 @@ class BackendService {
       return _handleResponse(response, 'POST $endpoint');
     } catch (e) {
       _log.error('POST request failed', e);
-      return {'success': false, 'message': 'Network error: $e'};
+      return {'success': false, 'message': networkErrorMessage(e)};
     }
   }
 
@@ -72,7 +73,7 @@ class BackendService {
       return _handleResponse(response, 'PUT $endpoint');
     } catch (e) {
       _log.error('PUT request failed', e);
-      return {'success': false, 'message': 'Network error: $e'};
+      return {'success': false, 'message': networkErrorMessage(e)};
     }
   }
 
@@ -88,7 +89,7 @@ class BackendService {
       return _handleResponse(response, 'DELETE $endpoint');
     } catch (e) {
       _log.error('DELETE request failed', e);
-      return {'success': false, 'message': 'Network error: $e'};
+      return {'success': false, 'message': networkErrorMessage(e)};
     }
   }
 

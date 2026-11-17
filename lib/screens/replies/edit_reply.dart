@@ -112,7 +112,7 @@ class _EditReplyPageState extends State<EditReplyPage> {
     }
     if (_dialSim == -1) {
       setState(() {
-        _errorReply = ' *Sim card required';
+        _errorReply = ' *Choose a SIM card or WhatsApp';
       });
       return false;
     }
@@ -185,6 +185,88 @@ class _EditReplyPageState extends State<EditReplyPage> {
 
   /// Fixed replies for the selected trigger condition: tapping one fills the
   /// reply box, where it can still be edited before saving.
+  void _openWhatsappLink() {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (context) => const WhatsappScreen()),
+    );
+  }
+
+  /// "Using" option: send this reply with WhatsApp instead of a SIM.
+  Widget _whatsappOption(BuildContext context) {
+    final selected = _dialSim == kReplyViaWhatsapp;
+    return InkWell(
+      onTap: () {
+        setState(() => _dialSim = kReplyViaWhatsapp);
+        // Not linked yet: take the user straight to the QR.
+        if (!whatsappService.isConnected) _openWhatsappLink();
+      },
+      child: Column(
+        children: [
+          Text(
+            'WhatsApp',
+            style: TextStyle(color: selected ? kPrimaryColor : null),
+          ),
+          const SizedBox(height: kPagePadding / 2),
+          Container(
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: selected ? kPrimaryColor : Colors.transparent,
+                width: 2,
+              ),
+            ),
+            child: Opacity(
+              opacity: selected ? 1 : 0.45,
+              child: Image.asset(
+                "assets/icons/whatsapp.png",
+                width: 36,
+                height: 36,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Under "Using" when WhatsApp is chosen: is it linked, and a way to link.
+  Widget _whatsappLinkStatus(BuildContext context) {
+    return ValueListenableBuilder<Object?>(
+      valueListenable: whatsappService.status,
+      builder: (context, _, __) {
+        final connected = whatsappService.isConnected;
+        return Padding(
+          padding: const EdgeInsets.only(top: kPagePadding / 2),
+          child: Row(
+            children: [
+              Icon(
+                connected ? Icons.check_circle : Icons.info_outline,
+                size: 16,
+                color: connected ? kPrimaryColor : kGrayColor,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  connected
+                      ? 'Sent by WhatsApp. Only customers without a '
+                          'WhatsApp account get it by SMS.'
+                      : 'WhatsApp is not linked here yet. Until it is, this '
+                          'reply is not sent.',
+                  style: const TextStyle(fontSize: 12, color: kGrayColor),
+                ),
+              ),
+              TextButton(
+                onPressed: _openWhatsappLink,
+                child: Text(connected ? 'Manage' : 'Link'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   Widget _readyMadeReplies(BuildContext context) {
     final templates = [
       ...?kReplyTemplates[_selectedOption],
@@ -704,22 +786,11 @@ class _EditReplyPageState extends State<EditReplyPage> {
                                   );
                                 }).toList(),
                               ),
-                              GestureDetector(
-                                onTap: () {
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute(
-                                      builder: (context) => WhatsappScreen(),
-                                    ),
-                                  );
-                                },
-                                child: Image.asset(
-                                  "assets/icons/whatsapp.png",
-                                  width: 40,
-                                  height: 40,
-                                ),
-                              ),
+                              _whatsappOption(context),
                             ],
                           ),
+                          if (_dialSim == kReplyViaWhatsapp)
+                            _whatsappLinkStatus(context),
                         ],
                       ),
                     ),

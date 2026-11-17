@@ -3,6 +3,7 @@
 import 'package:bsat/firebase_options.dart';
 import 'package:bsat/controllers/transaction_controller.dart';
 import 'package:bsat/screens/home/home.dart';
+import 'package:bsat/screens/messaging/whatsapp.dart';
 import 'package:bsat/screens/onboarding/main_page.dart';
 import 'package:bsat/services/firebase_messaging_service.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
@@ -28,7 +29,9 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // BsatLogger.captureLogs();
 
-  // whatsappService.initWhatsapp();
+  // WhatsApp Web runs in this isolate only; the background service sends
+  // its WhatsApp replies through it (one session per account).
+  whatsappService.registerAsOwner();
 
   // BsatLogger.runZonedWithLogs(() async {
   await BsatLogger.initFileLogging();

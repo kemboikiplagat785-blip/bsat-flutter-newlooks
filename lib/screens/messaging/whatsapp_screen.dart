@@ -19,6 +19,7 @@ class _WhatsappScreenState extends State<WhatsappScreen> {
 
   bool whatsappConnected = false;
   bool connectionInProgress = false;
+  bool sendingSample = false;
 
   void _onStatus() {
     if (!mounted) return;
@@ -164,15 +165,28 @@ class _WhatsappScreenState extends State<WhatsappScreen> {
                     child: Text("Disconnect"),
                   ),
                 ElevatedButton(
-                    onPressed: () {
-                      // if (whatsappConnected) {
-                      whatsappService.sendMessage(
-                        "254702015937", // Replace with a valid number
-                        "bsat app test message at ${DateTime.now()}",
-                      );
-                      // }
-                    },
-                    child: Text("Send sample message"))
+                    // One message per tap: disabled while it is being sent.
+                    onPressed: sendingSample
+                        ? null
+                        : () async {
+                            setState(() => sendingSample = true);
+                            final sent = await whatsappService.sendMessage(
+                              "254702015937",
+                              "bsat app test message at ${DateTime.now()}",
+                            );
+                            if (!mounted) return;
+                            setState(() => sendingSample = false);
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(sent
+                                    ? 'Sample message sent.'
+                                    : 'Sample message not sent. Is WhatsApp connected?'),
+                              ),
+                            );
+                          },
+                    child: Text(sendingSample
+                        ? "Sending…"
+                        : "Send sample message"))
               ],
             ),
           ),
