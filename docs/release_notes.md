@@ -1,0 +1,92 @@
+# BSAT release notes
+
+Changes since the new-look app (4.2.23+12), newest first.
+
+---
+
+## 4.2.27+12 (17 Nov 2026)
+
+### New
+- **Download My Replies and Clients over the Internet.** *Share / Download* (on My Replies and Clients) now has two ways to get data from another of your phones:
+  - **Online:** from a phone paired Online. It works on any network, as long as both phones have Internet.
+  - **LAN:** from a phone paired on the same Wi-Fi. No Internet is needed, but BSAT must be running on the other phone.
+
+  Paired phones can always download from each other, so there's no longer a "Let paired phones download" switch. Downloaded items are only added; nothing on your phone is replaced or deleted.
+- **More shortcuts on the Dashboard.** *My tools* now includes **Settings**, **Subscription** and **About BSAT**.
+
+### Improved
+- **WhatsApp QR appears much faster** (Edit Reply → WhatsApp icon):
+  - The WhatsApp bot script is saved on the phone instead of downloaded every time, and it starts downloading as soon as Edit Reply opens.
+  - WhatsApp stays linked after you close the app, so you usually won't need to scan again.
+  - Leaving and reopening the WhatsApp screen no longer starts the connection over.
+  - **Disconnect** now fully logs WhatsApp out of BSAT.
+- **Large lists transfer reliably.** Phones with thousands of clients can now share them over LAN: data is compressed and the transfer no longer times out partway through.
+
+### Changed
+- **The online shop takes payments only into your own Till.** Customers who pay through your BSAT link pay straight into your own M-Pesa Till. The "BSAT Till" option from 4.2.25 is gone. BSAT never holds your customers' money, so refunds stay between you and your customer.
+
+---
+
+## 4.2.26+12 (16 Nov 2026)
+
+### New
+- **Ready-made reply templates.** Edit Reply has templates at the bottom. Tap one to fill in the reply text.
+- **Share / Download over LAN.** Copy My Replies and Clients from another phone paired on the same network.
+
+### Improved
+- **Paused replies.**
+  - The trigger is now labelled **Paused**.
+  - Your Paused reply is now also sent when LAN/Online forwarding is paused, or when a customer buys an offer outside its working hours.
+- **Stuck USSD sessions are cancelled.** If a USSD session stalls, BSAT now presses Cancel/Back and moves on instead of leaving the dialog open on screen.
+- **Dashboard.** The status pills are centred, and *My tools* is smaller (4 per row).
+
+---
+
+## 4.2.25+12 (16 Nov 2026)
+
+### New
+- **Auto-renew with M-Pesa.** On the Subscription page, enter the M-Pesa number to use for renewals. When your plan runs out, BSAT sends a PIN prompt for the same plan, so sales keep going once you enter your PIN.
+- **Buy delivery tokens with M-Pesa.**
+- **Paid while the app was closed?** Plans and tokens you paid for are added the next time you open Subscription.
+
+### Changed
+- **Subscriptions are paid only with M-Pesa.** Paying with airtime has been removed, so you no longer need to choose a SIM.
+- **Secret keys stay out of the phone's system logs.** BSAT now hides them in its log output.
+
+---
+
+## 4.2.24+12 (15 Nov 2026)
+
+### New
+- **Pay for subscriptions with M-Pesa.** Pick a plan, enter your number, then enter your PIN on the prompt. The app shows whether the payment went through, was cancelled or failed, and applies the plan straight away. Paying with airtime is still an option in this version.
+- **Accept M-Pesa on your online shop link.** Under *My Link → M-Pesa*, enter your Till number, store number and Safaricom Daraja keys. Customers who order from your link then get an M-Pesa prompt, and the money goes into your Till. Keys are checked with Safaricom when you save, stored encrypted, and never shown again.
+- **New online shop page** (Bingwa Deals) for customers ordering from an agent's link.
+
+---
+
+## 4.2.23+12 (15 Nov 2026): first new-look release
+
+- **BSAT keeps working when you close the app.** LAN forwarding keeps running in the background, and background jobs can still dial USSD and send SMS.
+- **Device names with extra spaces now match correctly.** This affected LAN rules, alternative results and Pata More receipts.
+- **Check transactions:** transactions deleted from History now show as *deleted* (purple) and are never retried.
+- **Inbox and client sync:** the customer's full number is shown once it is known.
+- **Replies:** saving an edited reply takes you back to My Replies.
+
+---
+
+## For admins: server (api.bsat.co.ke)
+
+Install and configuration steps are in [server/mpesa/README.md](../server/mpesa/README.md).
+
+- **4.2.24:** new M-Pesa (Daraja) module.
+  - STK push for subscriptions and for agents' shop orders.
+  - Payment status checks, plus recovery of payments the app never applied.
+  - Agents' Daraja keys are stored encrypted (AES-256-GCM).
+  - Run `migration.sql` to create `mpesa_payments` and `agent_mpesa_config`.
+- **4.2.25:** token pack payments, auto-renew support, and server-side plan prices in `plans.js`. These must match the app.
+- **4.2.27:**
+  - Shop payments go only into the agent's own Till (BSAT Till collection removed).
+  - New **automatic earnings split** (`earnings.js`): at the end of each week or month, BSAT's subscription and token income is shared between the people in `EARNINGS_SPLIT` and sent to them by M-Pesa B2C.
+    - Each period and each person's payout is recorded once in the database, so nobody is paid twice.
+    - Use dry-run mode (`EARNINGS_DRY_RUN=1`) for the first period.
+    - Needs a Safaricom B2C shortcode and initiator. Run the updated `migration.sql`.
