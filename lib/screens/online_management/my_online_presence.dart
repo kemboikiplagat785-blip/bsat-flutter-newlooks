@@ -38,11 +38,19 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
   bool _mpesaEnabled = true;
   bool _mpesaSaving = false;
 
+  // Customer care number shown on the shop page.
+  final _careController = TextEditingController();
+  String _savedCare = '';
+  bool _careCustom = false;
+  bool _careSaving = false;
+  String? _careError;
+
   @override
   void initState() {
     super.initState();
     getData();
     _loadMpesaConfig();
+    _loadCare();
   }
 
   @override
@@ -54,6 +62,7 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
       _consumerKeyController,
       _consumerSecretController,
       _passkeyController,
+      _careController,
     ]) {
       c.dispose();
     }
@@ -99,6 +108,8 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
                   const SizedBox(height: kPagePadding),
                   _buildSectionLabel('Public Identity'),
                   _buildLinkSection(theme),
+                  const SizedBox(height: 16),
+                  _buildCareSection(theme),
                   const SizedBox(height: 32),
                   _buildSectionLabel('Payment Configuration'),
                   _buildPaymentMethodCard(theme),
@@ -218,6 +229,91 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
                 ),
               ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _loadCare() async {
+    final r = await _mpesa.getShopProfile();
+    if (!mounted || r['success'] != true) return;
+    setState(() {
+      _savedCare = r['careNumber']?.toString() ?? '';
+      _careCustom = r['custom'] == true;
+      _careController.text = _savedCare;
+    });
+  }
+
+  Future<void> _saveCare() async {
+    setState(() {
+      _careSaving = true;
+      _careError = null;
+    });
+    final r = await _mpesa.saveShopProfile(_careController.text);
+    if (!mounted) return;
+    setState(() {
+      _careSaving = false;
+      if (r['success'] == true) {
+        _savedCare = r['careNumber']?.toString() ?? '';
+        _careCustom = r['custom'] == true;
+        _careController.text = _savedCare;
+      } else {
+        _careError = r['message']?.toString();
+      }
+    });
+    if (r['success'] == true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Customer care number saved')));
+    }
+  }
+
+  /// The number customers call from the shop page if they don't get their
+  /// bundle (there are no reversals from the page).
+  Widget _buildCareSection(ThemeData theme) {
+    final changed = _careController.text.trim() != _savedCare;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: theme.cardColor,
+        borderRadius: BorderRadius.circular(kBorderRadius),
+        border: Border.all(color: theme.dividerColor.withValues(alpha: 0.05)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(CupertinoIcons.phone, size: 18, color: kPrimaryColor),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Text('Customer care number',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
+              ),
+              TextButton(
+                onPressed: !changed || _careSaving ? null : _saveCare,
+                child: Text(_careSaving ? 'Saving…' : 'Save'),
+              ),
+            ],
+          ),
+          TextField(
+            controller: _careController,
+            keyboardType: TextInputType.phone,
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: '07XX XXX XXX',
+              errorText: _careError,
+            ),
+            onChanged: (_) => setState(() => _careError = null),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _careCustom || _savedCare.isEmpty
+                ? 'Shown on your shop link. Customers who do not get their '
+                    'bundle call you on this number.'
+                : 'Shown on your shop link: the number you signed up with. '
+                    'Customers who do not get their bundle call you on it.',
+            style: const TextStyle(fontSize: 12, color: kGrayColor),
           ),
         ],
       ),

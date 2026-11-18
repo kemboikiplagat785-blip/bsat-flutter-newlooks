@@ -8,6 +8,9 @@ import 'package:flutter/material.dart';
 
 /// "Use Another Phone": Online, Offline (SMS) and LAN forwarding.
 ///
+/// Back from the page an option opens returns to this menu (not straight to
+/// the dashboard); Cancel closes it.
+///
 /// The page builders exist for tests only; by default each option opens its
 /// own management page.
 Future<void> showUseAnotherPhoneDialog(
@@ -15,8 +18,27 @@ Future<void> showUseAnotherPhoneDialog(
   @visibleForTesting WidgetBuilder? onlinePageBuilder,
   @visibleForTesting WidgetBuilder? offlinePageBuilder,
   @visibleForTesting WidgetBuilder? lanPageBuilder,
+}) async {
+  while (context.mounted) {
+    final page = await _showMenu(
+      context,
+      onlinePageBuilder: onlinePageBuilder,
+      offlinePageBuilder: offlinePageBuilder,
+      lanPageBuilder: lanPageBuilder,
+    );
+    if (page == null || !context.mounted) return;
+    await Navigator.of(context).push(appRoute(Builder(builder: page)));
+  }
+}
+
+/// The menu itself: the chosen option's page builder, or null (Cancel).
+Future<WidgetBuilder?> _showMenu(
+  BuildContext context, {
+  WidgetBuilder? onlinePageBuilder,
+  WidgetBuilder? offlinePageBuilder,
+  WidgetBuilder? lanPageBuilder,
 }) {
-  return showDialog<void>(
+  return showDialog<WidgetBuilder>(
     context: context,
     barrierDismissible: false, // User must tap button!
     builder: (BuildContext context) {
@@ -31,10 +53,7 @@ Future<void> showUseAnotherPhoneDialog(
           margin: const EdgeInsets.only(bottom: 10),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           radius: 16,
-          onTap: () {
-            Navigator.of(context).pop();
-            Navigator.of(context).push(appRoute(Builder(builder: pageBuilder)));
-          },
+          onTap: () => Navigator.of(context).pop(pageBuilder),
           child: Row(
             children: [
               IconBadge(icon: icon, color: color, size: 42),

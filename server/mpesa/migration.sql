@@ -124,3 +124,14 @@ ALTER TABLE mpesa_payments
   ADD COLUMN IF NOT EXISTS delivery_status ENUM('processing', 'delivered', 'failed') NULL AFTER claim_note,
   ADD COLUMN IF NOT EXISTS delivery_message VARCHAR(255) NULL AFTER delivery_status,
   ADD COLUMN IF NOT EXISTS delivery_at_millis BIGINT NULL AFTER delivery_message;
+
+-- ---------------------------------------------------------------------------
+-- v6: the shop page shows the agent's customer care number. Customers who do
+-- not get their bundle call the agent directly (no reversals from the page).
+-- Empty care_phone = use the phone number the agent signed up with.
+CREATE TABLE IF NOT EXISTS shop_profile (
+  user_id INT PRIMARY KEY,
+  care_phone VARCHAR(15) NULL,            -- 2547XXXXXXXX / 2541XXXXXXXX
+  updated_at_millis BIGINT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);

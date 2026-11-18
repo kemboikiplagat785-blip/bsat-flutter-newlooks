@@ -21,6 +21,21 @@ class _WhatsappScreenState extends State<WhatsappScreen> {
   bool connectionInProgress = false;
   bool sendingSample = false;
 
+  /// What the spinner is waiting for. With a saved link there is no QR at
+  /// all: WhatsApp loads the chats, which can take a minute.
+  String _progressText(ConnectionEvent? event) {
+    switch (event) {
+      case ConnectionEvent.authenticated:
+      case ConnectionEvent.connecting:
+        return "WhatsApp is linked. Loading your chats…\n"
+            "This can take a minute. No QR needed.";
+      case ConnectionEvent.waitingForQrScan:
+        return "Getting the QR code…";
+      default:
+        return "Opening WhatsApp…";
+    }
+  }
+
   void _onStatus() {
     if (!mounted) return;
     setState(() {
@@ -101,8 +116,9 @@ class _WhatsappScreenState extends State<WhatsappScreen> {
                             whatsappConnected
                                 ? "WhatsApp connected"
                                 : connectionInProgress
-                                    ? "Waiting for QR..."
+                                    ? _progressText(whatsappService.status.value)
                                     : "Not connected",
+                            textAlign: TextAlign.center,
                           ),
                         ],
                       );

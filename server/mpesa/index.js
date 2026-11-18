@@ -511,6 +511,90 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     }
   });
 
+  // ------------------------------------- Shop page: agent's customer care
+  // The number customers call if they don't get their bundle: the one the agent set in
+  // the app (My Link), else the phone number the agent signed up with. 07XXXXXXXX form.
+  async function careNumberFor(userId, signupPhone) {
+    let custom = null;
+    try {
+      const [rows] = await db.query('SELECT care_phone FROM shop_profile WHERE user_id = ?', [userId]);
+      custom = rows[0]?.care_phone || null;
+    } catch (e) {
+      // shop_profile missing (v6 migration not run yet): fall back to the sign-up number.
+      if (e.code !== 'ER_NO_SUCH_TABLE') throw e;
+    }
+    const n = normalizePhone(custom) || normalizePhone(signupPhone);
+    return { careNumber: n ? '0' + n.slice(3) : null, custom: !!normalizePhone(custom) };
+  }
+
+  // The users table belongs to the main API; read whole rows so a different
+  // column name (phone / phone_number, name / username) can't break the shop.
+  const signupPhoneOf = (u) => (u ? u.phone_number ?? u.phoneNumber ?? u.phone ?? u.mobile ?? null : null);
+  const nameOf = (u) => (u ? u.name ?? u.full_name ?? u.username ?? null : null);
+
+  async function userById(id) {
+    const [rows] = await db.query('SELECT * FROM users WHERE id = ? LIMIT 1', [id]);
+    return rows[0] || null;
+  }
+
+  // The shop link's owner: users.link_extension, else whoever owns offers on that link.
+  async function userByLink(linkExtension) {
+    try {
+      const [rows] = await db.query('SELECT * FROM users WHERE LOWER(link_extension) = LOWER(?) LIMIT 1', [linkExtension]);
+      if (rows.length) return rows[0];
+    } catch (e) {
+      if (e.code !== 'ER_BAD_FIELD_ERROR') throw e;
+    }
+    const [offers] = await db.query(
+      'SELECT user_id FROM online_offers WHERE LOWER(link_extension) = LOWER(?) LIMIT 1',
+      [linkExtension]
+    );
+    return offers.length ? userById(offers[0].user_id) : null;
+  }
+
+  router.get('/sitelink/agent/:linkExtension', async (req, res) => {
+    try {
+      const user = await userByLink(String(req.params.linkExtension || ''));
+      if (!user) return res.status(404).json({ success: false, message: 'Shop not found' });
+      const { careNumber } = await careNumberFor(user.id, signupPhoneOf(user));
+      res.json({ success: true, name: nameOf(user), careNumber });
+    } catch (e) {
+      console.error('[mpesa] shop agent lookup failed', e.code, e.message);
+      res.status(500).json({ success: false, message: 'Could not load the shop.' });
+    }
+  });
+
+  router.get('/mpesa/shop/profile', auth, async (req, res) => {
+    try {
+      const r = await careNumberFor(req.user.id, signupPhoneOf(await userById(req.user.id)));
+      res.json({ success: true, careNumber: r.careNumber, custom: r.custom });
+    } catch (e) {
+      console.error('[mpesa] shop profile load failed', e.code, e.message);
+      res.status(500).json({ success: false, message: setupProblem(e) || 'Could not load the shop settings.' });
+    }
+  });
+
+  // {careNumber: '07XXXXXXXX'}, or empty to go back to the sign-up number.
+  router.put('/mpesa/shop/profile', auth, async (req, res) => {
+    const raw = String(req.body?.careNumber || '').trim();
+    const phone = raw ? normalizePhone(raw) : null;
+    if (raw && !phone) {
+      return res.status(400).json({ success: false, message: 'Enter a valid phone number, e.g. 0712 345 678.' });
+    }
+    try {
+      await db.query(
+        `INSERT INTO shop_profile (user_id, care_phone, updated_at_millis) VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE care_phone = VALUES(care_phone), updated_at_millis = VALUES(updated_at_millis)`,
+        [req.user.id, phone, Date.now()]
+      );
+      const r = await careNumberFor(req.user.id, signupPhoneOf(await userById(req.user.id)));
+      res.json({ success: true, careNumber: r.careNumber, custom: r.custom });
+    } catch (e) {
+      console.error('[mpesa] shop profile save failed', e.code, e.message);
+      res.status(500).json({ success: false, message: setupProblem(e) || 'Could not save the customer care number.' });
+    }
+  });
+
   // ------------------------------------- Agent: their own Till + Daraja keys
   function configView(r) {
     // Only a Till with saved Daraja keys counts (old BSAT-Till rows have none).

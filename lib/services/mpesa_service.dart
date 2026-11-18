@@ -215,6 +215,28 @@ class MpesaService {
     return {'success': true, ...data};
   }
 
+  /// The customer care number shown on the agent's shop page:
+  /// `{careNumber: '07…' or null, custom: bool}` (custom false = the phone
+  /// number the agent signed up with).
+  Future<Map<String, dynamic>> getShopProfile() async {
+    final res = await _backend.get('/api/mpesa/shop/profile');
+    if (res['success'] != true) {
+      return {'success': false, 'message': _friendlyError(res)};
+    }
+    return {'success': true, ...Map<String, dynamic>.from(res['data'])};
+  }
+
+  /// Sets the shop page's customer care number; empty goes back to the
+  /// sign-up phone number.
+  Future<Map<String, dynamic>> saveShopProfile(String careNumber) async {
+    final res = await _backend.put('/api/mpesa/shop/profile',
+        body: {'careNumber': careNumber.trim()});
+    if (res['success'] != true) {
+      return {'success': false, 'message': _friendlyError(res)};
+    }
+    return {'success': true, ...Map<String, dynamic>.from(res['data'])};
+  }
+
   /// Lets incoming payments know whether to check for shop orders.
   Future<void> _rememberShop(Map<String, dynamic> config) =>
       ShopOrderService.rememberShopEnabled(

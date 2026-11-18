@@ -98,6 +98,25 @@ void main() {
     expect(find.byType(LanManagementScreen), findsOneWidget);
   });
 
+  testWidgets('Back from a chosen page returns to the menu',
+      (tester) async {
+    await _openMenu(tester);
+    await tester.tap(find.text('LAN'));
+    await tester.pumpAndSettle();
+    expect(find.text('page:lan'), findsOneWidget);
+
+    Navigator.of(tester.element(find.text('page:lan'))).pop();
+    await tester.pumpAndSettle();
+    expect(find.text('page:lan'), findsNothing);
+    expect(find.text('Use Another Phone'), findsOneWidget);
+
+    // Cancel then goes back to where the menu was opened.
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Use Another Phone'), findsNothing);
+    expect(find.text('open menu'), findsOneWidget);
+  });
+
   testWidgets('Cancel closes the menu without navigating', (tester) async {
     await _openMenu(tester);
     await tester.tap(find.text('Cancel'));
