@@ -738,7 +738,9 @@ module.exports = (db, JWT_SECRET) => {
     res.json({
       appConfig: {
         "min_supported_version": "4.0.0",
-        "latest_version": "4.0.5",
+        // Set to the version of the APK served by /api/general/download-app
+        // on every release: the app's "Check for updates" compares to it.
+        "latest_version": "4.2.33",
         // NOTE: not a valid date (month 23), so apps ignore it. Do not just
         // "fix" it: a past date locks out versions below min_supported_version.
         "last_supported_date": "2026-23-10T23:59:59Z",

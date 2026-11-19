@@ -4,6 +4,8 @@ import 'package:dio/dio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:device_info_plus/device_info_plus.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:pub_semver/pub_semver.dart';
 import 'package:bsat/components/header.dart'; // Assuming header is here based on standard
 import 'package:bsat/utils/constants.dart'; // Assuming constants are here
 
@@ -22,8 +24,16 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage> {
   String _savePath = "";
 
   bool _isLoadingConfig = true;
+
+  /// Version on the server's app-config ("latest_version"), if known.
   String? _latestVersion;
-  String? _killMessage;
+
+  /// Version installed on this phone.
+  String? _installedVersion;
+
+  /// true: newer version on the server; false: up to date; null: unknown.
+  bool? _updateAvailable;
+  String? _configError;
 
   @override
   void initState() {
@@ -31,28 +41,76 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage> {
     _fetchAppConfig();
   }
 
+  static Version? _parseVersion(String? value) {
+    if (value == null) return null;
+    final core = RegExp(r'\d+(\.\d+){0,2}').stringMatch(value);
+    if (core == null) return null;
+    final parts = core.split('.');
+    while (parts.length < 3) {
+      parts.add('0');
+    }
+    try {
+      return Version.parse(parts.join('.'));
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _fetchAppConfig() async {
+    String? installed;
+    try {
+      installed = (await PackageInfo.fromPlatform()).version;
+    } catch (_) {}
+
     try {
       Dio dio = Dio();
       final response =
           await dio.get('https://api.$kBaseAppUrl/api/devices/app-config');
-      final data = response.data;
+      final body = response.data;
+      // The server wraps the values in "appConfig".
+      final config = body is Map && body['appConfig'] is Map
+          ? body['appConfig'] as Map
+          : (body is Map ? body : const {});
+      final latest = config['latest_version']?.toString();
+      final latestV = _parseVersion(latest);
+      final installedV = _parseVersion(installed);
       if (mounted) {
         setState(() {
-          _latestVersion = data['latest_version'];
-          _killMessage = data['kill_message'];
+          _installedVersion = installed;
+          _latestVersion = latest;
+          _updateAvailable = latestV != null && installedV != null
+              ? latestV > installedV
+              : null;
           _isLoadingConfig = false;
         });
       }
     } catch (e) {
       if (mounted) {
         setState(() {
+          _installedVersion = installed;
           _isLoadingConfig = false;
-          _killMessage =
-              "Could not load update information. Please try again later.";
+          _configError =
+              "Could not check for updates. You can still download the "
+              "latest version below.";
         });
       }
     }
+  }
+
+  String get _headline {
+    switch (_updateAvailable) {
+      case true:
+        return "Version $_latestVersion is available";
+      case false:
+        return "You have the latest version";
+      default:
+        return "Get the latest version";
+    }
+  }
+
+  String get _buttonLabel {
+    if (_isDownloaded) return "Install Now";
+    return _updateAvailable == false ? "Download Again" : "Download Update";
   }
 
   Future<void> _downloadAndInstall() async {
@@ -176,23 +234,38 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage> {
                       const CircularProgressIndicator()
                     else ...[
                       Text(
-                        _latestVersion != null
-                            ? "Version $_latestVersion is available!"
-                            : "A new version of the app is available",
+                        _headline,
                         style: Theme.of(context)
                             .textTheme
                             .titleLarge
                             ?.copyWith(fontWeight: FontWeight.bold),
                         textAlign: TextAlign.center,
                       ),
-                      if (_killMessage != null) ...[
-                        const SizedBox(height: 16),
+                      const SizedBox(height: 12),
+                      if (_installedVersion != null)
                         Text(
-                          _killMessage!,
+                          "Installed: $_installedVersion"
+                          "${_latestVersion != null ? "  ·  Latest: $_latestVersion" : ""}",
+                          style: Theme.of(context).textTheme.bodyMedium,
+                          textAlign: TextAlign.center,
+                        ),
+                      if (_configError != null) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          _configError!,
                           style: Theme.of(context).textTheme.bodyMedium,
                           textAlign: TextAlign.center,
                         ),
                       ],
+                      const SizedBox(height: 8),
+                      Text(
+                        "Downloads from $kBaseAppUrl",
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodySmall
+                            ?.copyWith(color: Colors.grey),
+                        textAlign: TextAlign.center,
+                      ),
                     ],
                     const SizedBox(height: 32),
 
@@ -220,8 +293,7 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage> {
                         icon: Icon(_isDownloaded
                             ? Icons.install_mobile
                             : Icons.download),
-                        label: Text(
-                            _isDownloaded ? "Install Now" : "Download Update"),
+                        label: Text(_buttonLabel),
                         style: ElevatedButton.styleFrom(
                           minimumSize: const Size(double.infinity, 50),
                           shape: RoundedRectangleBorder(
