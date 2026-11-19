@@ -16,6 +16,29 @@ class _Page extends StatelessWidget {
       Scaffold(body: Center(child: Text('page:$label')));
 }
 
+/// Like Online management when signed out: swaps itself for a Login page.
+class _ReplacesItself extends StatefulWidget {
+  const _ReplacesItself();
+
+  @override
+  State<_ReplacesItself> createState() => _ReplacesItselfState();
+}
+
+class _ReplacesItselfState extends State<_ReplacesItself> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => const _Page('login')),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => const _Page('online');
+}
+
 /// A screen with one button that opens the menu, with every option's page
 /// replaced by a marker page (the real pages need Online, SMS or LAN
 /// services).
@@ -115,6 +138,31 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Use Another Phone'), findsNothing);
     expect(find.text('open menu'), findsOneWidget);
+  });
+
+  testWidgets(
+      'a page that replaces itself (Online -> Login when signed out) '
+      'does not reopen the menu on top', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: TextButton(
+            onPressed: () => showUseAnotherPhoneDialog(
+              context,
+              onlinePageBuilder: (_) => const _ReplacesItself(),
+            ),
+            child: const Text('open menu'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('open menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Online'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('page:login'), findsOneWidget);
+    expect(find.text('Use Another Phone'), findsNothing);
   });
 
   testWidgets('Cancel closes the menu without navigating', (tester) async {

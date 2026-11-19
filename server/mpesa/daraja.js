@@ -149,6 +149,7 @@ async function stkQuery(creds, checkoutRequestId) {
 function classifyResult(code) {
   if (code === 0) return { state: 'paid' };
   if (code === 1032) return { state: 'cancelled' }; // user cancelled the prompt
+  if (code === 4999) return { state: 'pending' }; // "The transaction is still under processing"
   return { state: 'failed' }; // 1 insufficient funds, 1037 timeout, 2001 wrong PIN, ...
 }
 

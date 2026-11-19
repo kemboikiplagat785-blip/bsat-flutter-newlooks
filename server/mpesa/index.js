@@ -168,17 +168,21 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     }
   }
 
-  async function applyResult(row, { state, resultCode, resultDesc, receipt }) {
-    if (row.status !== 'pending' || state === 'pending') return row;
+  // fromCallback: Safaricom's callback is authoritative, so a "paid" callback may also
+  // correct a payment that a status query had already given up on (marked failed).
+  async function applyResult(row, { state, resultCode, resultDesc, receipt }, { fromCallback = false } = {}) {
+    if (state === 'pending') return row;
+    const canOverride = fromCallback && state === 'paid' && row.status === 'failed';
+    if (row.status !== 'pending' && !canOverride) return row;
     await db.query(
       `UPDATE mpesa_payments SET status = ?, result_code = ?, result_desc = ?,
          mpesa_receipt = COALESCE(?, mpesa_receipt), updated_at_millis = ?
-       WHERE id = ? AND status = 'pending'`,
-      [state, resultCode, resultDesc ? String(resultDesc).slice(0, 255) : null, receipt || null, Date.now(), row.id]
+       WHERE id = ? AND status = ?`,
+      [state, resultCode, resultDesc ? String(resultDesc).slice(0, 255) : null, receipt || null, Date.now(), row.id, row.status]
     );
     const [rows] = await db.query('SELECT * FROM mpesa_payments WHERE id = ?', [row.id]);
     const updated = rows[0];
-    if (updated.purpose === 'shop' && updated.status === 'paid' && row.status === 'pending') {
+    if (updated.purpose === 'shop' && updated.status === 'paid' && row.status !== 'paid') {
       onShopOrderPaid({ userId: updated.user_id, order: shopOrderView(updated) })
         .catch((e) => console.error('[mpesa] onShopOrderPaid failed', e.message));
     }
@@ -246,7 +250,7 @@ module.exports = (db, JWT_SECRET, options = {}) => {
         resultCode: Number(cb.ResultCode),
         resultDesc: desc,
         receipt: items.MpesaReceiptNumber,
-      });
+      }, { fromCallback: true });
     } catch (e) {
       console.error('[mpesa] callback handling failed', e);
     }

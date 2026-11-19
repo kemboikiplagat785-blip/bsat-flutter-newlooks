@@ -28,6 +28,12 @@ Future<void> showUseAnotherPhoneDialog(
     );
     if (page == null || !context.mounted) return;
     await Navigator.of(context).push(appRoute(Builder(builder: page)));
+    // The push also completes when the page replaces itself (e.g. Online
+    // management -> Login when signed out). Only show the menu again when the
+    // user is really back on the page that opened it.
+    if (!context.mounted || !(ModalRoute.of(context)?.isCurrent ?? true)) {
+      return;
+    }
   }
 }
 

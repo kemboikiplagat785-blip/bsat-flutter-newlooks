@@ -842,6 +842,9 @@ class AuthService {
   }) async {
     final token = await getToken();
 
+    // Always send a JSON object: jsonEncode(null) is "null", which the server's
+    // strict JSON parser rejects with an HTML 400 before the route runs.
+    final encodedBody = jsonEncode(body ?? const <String, dynamic>{});
     final headers = {
       'Content-Type': 'application/json',
       if (token != null) 'Authorization': 'Bearer $token',
@@ -853,9 +856,9 @@ class AuthService {
       case 'GET':
         return await http.get(uri, headers: headers);
       case 'POST':
-        return await http.post(uri, headers: headers, body: jsonEncode(body));
+        return await http.post(uri, headers: headers, body: encodedBody);
       case 'PUT':
-        return await http.put(uri, headers: headers, body: jsonEncode(body));
+        return await http.put(uri, headers: headers, body: encodedBody);
       case 'DELETE':
         return await http.delete(uri, headers: headers);
       default:

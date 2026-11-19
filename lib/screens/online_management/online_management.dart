@@ -77,6 +77,9 @@ class _OnlineManagementScreenState extends State<OnlineManagementScreen> {
       debugPrint("Failed to get battery level: $e");
     }
 
+    // Signed out: checkIfLoggedIn() sends the user to Login; nothing to fetch.
+    if (!await AuthService().isLoggedIn()) return;
+
     pendingPairs = await BackendService()
         .get('/api/device/pending-pairings?myDeviceName=$myDeviceName')
         .then((response) {
@@ -89,7 +92,7 @@ class _OnlineManagementScreenState extends State<OnlineManagementScreen> {
       return 0;
     });
 
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   void checkIfLoggedIn() async {
