@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'package:bsat/components/header.dart';
 import 'package:bsat/screens/messaging/whatsapp.dart';
 import 'package:bsat/screens/messaging/whatsapp_screen.dart';
+import 'package:bsat/screens/replies/ai_reply_sheet.dart';
 import 'package:bsat/screens/replies/reply_templates.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:bsat/utils/constants.dart';
 import 'package:flutter/material.dart';
 import 'package:another_telephony/telephony.dart';
@@ -265,6 +267,22 @@ class _EditReplyPageState extends State<EditReplyPage> {
         );
       },
     );
+  }
+
+  Future<void> _writeWithAi() async {
+    final condition = TransactionStatuses.statuses[_selectedOption];
+    if (condition == null) return;
+    final draft = await showAiReplySheet(
+      context,
+      condition: condition,
+      currentReply: _replyTextController.text,
+    );
+    if (draft == null || !mounted) return;
+    setState(() {
+      _replyTextController.text = draft;
+      _characterCount = draft.length;
+      _errorReply = '';
+    });
   }
 
   Widget _readyMadeReplies(BuildContext context) {
@@ -715,6 +733,15 @@ class _EditReplyPageState extends State<EditReplyPage> {
                                 style: TextStyle(fontWeight: FontWeight.w100),
                               ),
                             ],
+                          ),
+                          if (kAiEnabled)
+                            Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              onPressed: _writeWithAi,
+                              icon: const Icon(CupertinoIcons.sparkles),
+                              label: const Text('Write with AI'),
+                            ),
                           ),
                           const SizedBox(height: kPagePadding / 2),
                           Text(

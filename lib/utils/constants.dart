@@ -5,6 +5,10 @@ import 'package:package_info_plus/package_info_plus.dart';
 // const baseUrl = "$kBaseUrl";
 const kBaseAppUrl = "bsat.co.ke";
 
+/// AI features (read odd SMS, Explain with AI, Write with AI). Paused: set to
+/// true once server/ai is installed on the API (see server/ai/README.md).
+const kAiEnabled = false;
+
 // measurements
 const kPagePadding = 20.0;
 const kAdDividerHeight = 16.0;

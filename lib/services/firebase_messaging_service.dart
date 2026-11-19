@@ -1289,6 +1289,28 @@ Future<void> _handleForwardedAltResult(
     [forwardingJobId, int.tryParse(transactionId) ?? -1],
   );
   if (matchingTransactions.length != 1) {
+    final jobRows = await SQLiteService().queryCustom(
+      'transactions',
+      'forwardingJobId = ?',
+      [forwardingJobId],
+      columns: ['id'],
+    );
+    if (jobRows.isEmpty) {
+      // The transaction is gone from this phone (deleted from History).
+      // Nothing here can change, so tell Phone C to stop resending it.
+      debugPrint(
+        'FORWARDED_ALT_RESULT: job=$forwardingJobId is no longer on this '
+        'phone; acknowledging so Phone C stops resending',
+      );
+      await _sendImmediateAck(
+        message,
+        originalType: 'forwarded_alt_result',
+        ackKind: 'alternative_result_received',
+        status: 'alternative-result-received',
+        replySink: replySink,
+      );
+      return;
+    }
     debugPrint(
       'FORWARDED_ALT_RESULT ignored: transaction/job mismatch '
       'job=$forwardingJobId transaction=$transactionId',
@@ -1631,9 +1653,11 @@ Future<void> _handleForwardedAltResult(
         tx.first['forwardingSenderDeviceName']?.toString() ?? '';
     final confirmationDelivered =
         tx.first['alternativeConfirmationDelivered'] == 1;
+    // No Phone A (this phone received the payment itself): there is no
+    // B-to-A confirmation to wait for, so the result can be acknowledged.
     var confirmationDurablyRecorded =
         forwardingSenderDeviceName.isEmpty || confirmationDelivered;
-    if (!confirmationDelivered) {
+    if (!confirmationDurablyRecorded) {
       final confirmation =
           await SQLiteService().getForwardingConfirmation(forwardingJobId);
       confirmationDurablyRecorded = confirmation != null;

@@ -102,7 +102,9 @@ class ContactsService {
     try {
       // a. Encode
       final payload = gzipAndBase64(json);
-      final chunks = splitIntoChunks(payload, 450 * 1024);
+      // The backend refuses request bodies over 100 KB ("Payload Too
+      // Large"), so each chunk, with its JSON envelope, stays well under it.
+      final chunks = splitIntoChunks(payload, 64 * 1024);
 
       final myDeviceName =
           await _sharedPreferencesService.getDeviceName() ?? "Unknown";
@@ -119,7 +121,11 @@ class ContactsService {
         },
       );
 
-      if (initResp['success'] != true) return null;
+      if (initResp['success'] != true) {
+        debugPrint('Transfer init to "$recipientDeviceName" failed: '
+            '${initResp['message'] ?? initResp}');
+        return null;
+      }
 
       final transferId = initResp['data']['transferId'];
 
@@ -161,9 +167,7 @@ class ContactsService {
 
       return completeResp['success'] == true ? transferId : null;
     } catch (e) {
-      if (kDebugMode) {
-        print('Contacts transfer failed: $e');
-      }
+      debugPrint('Contacts transfer failed: $e');
 
       return null;
     }
@@ -229,9 +233,7 @@ class ContactsService {
         await importContacts(contactsJson);
       }
     } catch (e) {
-      if (kDebugMode) {
-        print('Failed to handle transfer ready: $e');
-      }
+      debugPrint('Failed to handle transfer ready: $e');
     }
   }
 

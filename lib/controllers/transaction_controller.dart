@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:another_telephony/telephony.dart';
 import 'package:bsat/models/transaction.dart';
+import 'package:bsat/services/ai_service.dart';
 import 'package:bsat/services/auth_service.dart';
 import 'package:bsat/services/backend_service.dart';
 import 'package:bsat/services/contacts_service.dart';
@@ -1297,6 +1298,23 @@ class TransactionController {
     int number = extract9DigitNumber(smsMessage.body ?? "");
     int amount = getAmount(smsMessage.body);
     String name = getName(smsMessage.body ?? "");
+
+    // An M-Pesa payment in a format the patterns above do not know: let the
+    // AI read it. Only an amount written in the SMS itself is accepted.
+    if (kAiEnabled &&
+        amount == 0 &&
+        smsMessage.address == "MPESA" &&
+        (smsMessage.body ?? '').trim().isNotEmpty) {
+      final reading = await AiService().readSms(smsMessage.body!);
+      if (reading != null && reading.isPaymentReceived && reading.amount > 0) {
+        amount = reading.amount;
+        if (mpesaCode.isEmpty) mpesaCode = reading.transactionCode;
+        if (name.trim().isEmpty) {
+          name = '${reading.firstName} ${reading.lastName}'.trim();
+        }
+        debugPrint('AI SMS: read Ksh $amount (code ${mpesaCode.isEmpty ? '-' : mpesaCode})');
+      }
+    }
 
     Client client = Client.fromMpesaMessage(smsMessage.body ?? "");
 
@@ -5812,6 +5830,15 @@ class TransactionController {
   Future<ForwardingTransportKind?> _resolveAlternativeTargetTransport(
     String target,
   ) async {
+    // A Phone C paired over LAN always gets alternatives over LAN: it arrives
+    // at once, while Online depends on Phone C's Google push connection,
+    // which can stall for tens of seconds (e.g. after a Wi-Fi change).
+    try {
+      final lookup = await LanPeerStore(_sqliteService).lookupDevice(target);
+      if (lookup.state == LanPeerLookupState.trusted) {
+        return ForwardingTransportKind.lan;
+      }
+    } catch (_) {}
     final forwardingRows = await _sqliteService.queryCustom(
       'forwardingDevices',
       'device_name = ?',
@@ -5833,12 +5860,6 @@ class TransactionController {
       );
       return route.selected;
     }
-    try {
-      final lookup = await LanPeerStore(_sqliteService).lookupDevice(target);
-      if (lookup.state == LanPeerLookupState.trusted) {
-        return ForwardingTransportKind.lan;
-      }
-    } catch (_) {}
     return null;
   }
 

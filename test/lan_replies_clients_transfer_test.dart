@@ -1,6 +1,8 @@
 // Downloading My Replies and Clients from a paired phone over a real,
 // authenticated LAN session on 127.0.0.1. Synthetic data only.
 import 'dart:convert';
+import 'dart:io' show gzip;
+import 'dart:math';
 
 import 'package:bsat/services/lan/lan_data_transfer.dart';
 import 'package:bsat/services/lan/lan_messages.dart';
@@ -94,6 +96,36 @@ void main() {
       expect(result.received, 6000);
       expect(imports.receivedJson, exported.json);
     });
+
+    test('brings a client list larger than the offers chunk limit', () async {
+      // Real names/numbers barely compress; random ones model that. This
+      // needs more than [maxLanOffersChunks] chunks, which once made the
+      // sending phone fail with "Too much data to send over LAN".
+      final random = Random(7);
+      String digits(int n) =>
+          List.generate(n, (_) => random.nextInt(10)).join();
+      String letters(int n) => String.fromCharCodes(
+          List.generate(n, (_) => 97 + random.nextInt(26)));
+      exported.json = jsonEncode([
+        for (var i = 0; i < 40000; i++)
+          {
+            'firstName': letters(8),
+            'lastName': letters(10),
+            'phoneNumber': '07${digits(8)}',
+            'alternativePhoneNumber': '01${digits(8)}',
+            'createdAt': 1700000000000 + random.nextInt(1 << 30),
+            'lastBought': 1700000000000 + random.nextInt(1 << 30),
+            'noOfPurchases': random.nextInt(500),
+          },
+      ]);
+      final encodedChars =
+          base64Encode(gzip.encode(utf8.encode(exported.json))).length;
+      expect(encodedChars, greaterThan(maxLanOffersChunks * maxLanOffersChunkChars));
+
+      final result = await download(LanDataSets.clients);
+      expect(result.received, 40000);
+      expect(imports.receivedJson, exported.json);
+    }, timeout: const Timeout(Duration(minutes: 3)));
 
     test('an unknown data set is refused', () {
       expect(

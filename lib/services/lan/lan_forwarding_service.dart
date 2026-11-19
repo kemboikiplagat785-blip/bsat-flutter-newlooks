@@ -635,7 +635,7 @@ class LanForwardingService extends ChangeNotifier
       await done('handled');
     } catch (error) {
       _log('Handler failed for job=${message.forwardingJobId}: '
-          '${error.runtimeType}');
+          '${error.runtimeType}: $error');
       await done('rejected', LanRejectReasons.handlerFailed);
     }
   }

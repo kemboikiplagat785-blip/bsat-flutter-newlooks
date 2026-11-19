@@ -112,6 +112,10 @@ const int maxLanFieldChars = 200;
 const int maxLanOffersChunkChars = 4000;
 const int maxLanOffersChunks = 250;
 
+/// My Replies and Clients can be far larger than offers (a shop may have tens
+/// of thousands of clients): up to ~20 MB of gzipped, base64 JSON.
+const int maxLanDataChunks = 5000;
+
 const Map<LanMessageKind, Set<String>> _requiredKeys = {
   LanMessageKind.forwardedSms: {
     'type',
@@ -457,7 +461,10 @@ LanForwardingData validateLanForwardingData(
         totalParts == null ||
         part < 0 ||
         part >= totalParts ||
-        totalParts > maxLanOffersChunks ||
+        totalParts >
+            (kind == LanMessageKind.dataChunk
+                ? maxLanDataChunks
+                : maxLanOffersChunks) ||
         (data['chunk'] ?? '').isEmpty) {
       throw const LanMessageException(
           LanRejectReasons.invalidMessage, 'invalid offers chunk');

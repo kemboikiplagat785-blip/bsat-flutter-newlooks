@@ -24,6 +24,7 @@ Future<int> _altRow(
   required String status,
   required String code,
   int ageMinutes = 10,
+  String origin = 'Phone A',
 }) async {
   final db = await h.db;
   final at = DateTime.now()
@@ -38,7 +39,7 @@ Future<int> _altRow(
     'status': status,
     'canRetry': 0,
     'forwardingJobId': jobId,
-    'forwardingSenderDeviceName': 'Phone A',
+    'forwardingSenderDeviceName': origin,
     'forwardingRecipientDeviceName': recipient,
     // LAN integration: a queued alternative persists its (Online) transport.
     'forwardingTransport': 'online',
@@ -164,6 +165,57 @@ void main() {
           'user_device_name': 'Phone B',
           'jwt_token': 'stage0-test-jwt',
         }));
+
+    test('a confirmed result is acknowledged when this phone received the '
+        'payment itself (no Phone A), also when Phone C sends it again',
+        () async {
+      final t1 = await _altRow(h,
+          jobId: 'J1',
+          recipient: _phoneC,
+          queueState: 'active',
+          status: TransactionStatuses.forwardedPending,
+          code: '*180*1#',
+          origin: '');
+
+      final confirmed = _altResult(
+          jobId: 'J1', rowId: t1, status: TransactionStatuses.doneConfirmed);
+      await h.capture(() => handleRemoteMessage(confirmed));
+      expect((await row(t1))['status'], TransactionStatuses.pataMore);
+      expect(postsOfType('MESSAGE_ACK'), hasLength(1),
+          reason: 'without the ACK Phone C resends the result forever');
+
+      h.requests.clear();
+      await h.capture(() => handleRemoteMessage(confirmed));
+      expect(postsOfType('MESSAGE_ACK'), hasLength(1),
+          reason: 'a resent result is acknowledged again');
+    });
+
+    test('a result for a transaction deleted from this phone is acknowledged, '
+        'so Phone C stops resending it', () async {
+      await h.capture(() => handleRemoteMessage(_altResult(
+          jobId: 'GONE', rowId: 7, status: TransactionStatuses.doneConfirmed)));
+      final acks = postsOfType('MESSAGE_ACK');
+      expect(acks, hasLength(1));
+      expect(acks.single.data['ackKind'], 'alternative_result_received');
+      expect(acks.single.data['resultStatus'], TransactionStatuses.doneConfirmed);
+      expect(acks.single.json['recipientDeviceName'], _phoneC);
+    });
+
+    test('a result whose job exists under another transaction is still '
+        'ignored', () async {
+      final t1 = await _altRow(h,
+          jobId: 'J1',
+          recipient: _phoneC,
+          queueState: 'active',
+          status: TransactionStatuses.forwardedPending,
+          code: '*180*1#');
+      await h.capture(() => handleRemoteMessage(_altResult(
+          jobId: 'J1',
+          rowId: t1 + 100,
+          status: TransactionStatuses.doneConfirmed)));
+      expect(postsOfType('MESSAGE_ACK'), isEmpty);
+      expect((await row(t1))['status'], TransactionStatuses.forwardedPending);
+    });
 
     test('an ambiguous result keeps the slot active, is not retryable, and '
         'dispatches nothing', () async {

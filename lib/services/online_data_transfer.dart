@@ -70,19 +70,32 @@ class OnlineDataTransfer {
   /// phone that asked. Being paired Online is the permission.
   Future<void> serve(Map<String, dynamic> data) async {
     final dataset = data['dataset']?.toString() ?? '';
-    final requester = data['requesterDeviceName']?.toString().trim() ?? '';
-    if (!LanDataSets.all.contains(dataset) || requester.isEmpty) return;
-    final items = jsonDecode(await _transfer.exportJson(dataset)) as List;
-    final sender = await SharedPreferencesService().getDeviceName() ?? '';
-    final envelope = jsonEncode({
-      'bsatDataset': dataset,
-      'senderDeviceName': sender,
-      'items': items,
-    });
-    final transferId = await ContactsService()
-        .uploadTransfer(requester, envelope, itemCount: items.length);
-    if (transferId == null) {
-      debugPrint('Could not upload $dataset to $requester');
+    // Not trimmed: the backend matches device names exactly, and a name may
+    // end in a space ("Need your help ").
+    final requester = data['requesterDeviceName']?.toString() ?? '';
+    if (!LanDataSets.all.contains(dataset) || requester.trim().isEmpty) {
+      debugPrint('ONLINE DATA: ignored request (dataset=$dataset, '
+          'requester="$requester")');
+      return;
+    }
+    try {
+      final items = jsonDecode(await _transfer.exportJson(dataset)) as List;
+      final sender = await SharedPreferencesService().getDeviceName() ?? '';
+      final envelope = jsonEncode({
+        'bsatDataset': dataset,
+        'senderDeviceName': sender,
+        'items': items,
+      });
+      debugPrint('ONLINE DATA: sending ${items.length} $dataset to '
+          '"$requester"');
+      final transferId = await ContactsService()
+          .uploadTransfer(requester, envelope, itemCount: items.length);
+      debugPrint(transferId == null
+          ? 'ONLINE DATA: could not upload $dataset to "$requester"'
+          : 'ONLINE DATA: uploaded $dataset to "$requester" '
+              '(transfer $transferId)');
+    } catch (error) {
+      debugPrint('ONLINE DATA: serving $dataset failed: $error');
     }
   }
 

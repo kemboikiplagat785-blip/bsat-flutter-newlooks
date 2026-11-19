@@ -169,7 +169,7 @@ class LanDataTransferService {
 }
 
 /// The data set as base64 of its gzipped JSON: a phone with thousands of
-/// clients still fits in [maxLanOffersChunks] chunks.
+/// clients still fits in [maxLanDataChunks] chunks.
 List<String> _splitForLan(String json) {
   final encoded = base64Encode(gzip.encode(utf8.encode(json)));
   final chunks = <String>[
@@ -181,8 +181,9 @@ List<String> _splitForLan(String json) {
             : encoded.length,
       ),
   ];
-  if (chunks.length > maxLanOffersChunks) {
-    throw StateError('Too much data to send over LAN');
+  if (chunks.length > maxLanDataChunks) {
+    throw StateError('Too much data to send over LAN '
+        '(${chunks.length} parts, limit $maxLanDataChunks)');
   }
   return chunks;
 }
