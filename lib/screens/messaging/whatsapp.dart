@@ -33,10 +33,26 @@ class WhatsappService {
   final ValueNotifier<ConnectionEvent?> status =
       ValueNotifier<ConnectionEvent?>(null);
 
+  /// Code to type into WhatsApp (Linked devices → Link with phone number
+  /// instead), for users who can't scan the QR. Null when none is showing.
+  final ValueNotifier<String?> linkCode = ValueNotifier<String?>(null);
+
   bool get isConnected => whatsappClient?.isConnected ?? false;
 
   /// True while a connect attempt is running.
   bool get isConnecting => _connectFuture != null;
+
+  // The WhatsApp Web page of the running connect attempt (null when none).
+  InAppWebViewController? _controller;
+  // The page is showing WhatsApp's login screen (QR / phone number).
+  bool _onLoginPage = false;
+  // Linking with a code instead of the QR: don't read (or show) the QR.
+  bool _codeMode = false;
+  // A code was just issued: give the user time to type it in.
+  bool _extendDeadline = false;
+  // Stop the running attempt (e.g. to go back to the QR).
+  bool _restart = false;
+  Future<void>? _injecting;
 
   // A single in-flight connection shared by every caller, so re-opening the
   // WhatsApp screen re-attaches to it instead of spinning up another headless
@@ -173,6 +189,7 @@ class WhatsappService {
     try {
       final page = await _openWhatsappWeb(log);
       webView = page.webView;
+      _controller = page.controller;
       await _waitForLogin(page.client, page.controller, wppJs, log);
       whatsappClient = WhatsappClient(wpClient: page.client);
       log('connected');
@@ -180,10 +197,17 @@ class WhatsappService {
     } catch (e) {
       log('connect failed: $e');
       qrImage.value = null;
+      linkCode.value = null;
+      _controller = null;
       await webView?.dispose();
       _emit(ConnectionEvent.disconnected);
       rethrow;
+    } finally {
+      _onLoginPage = false;
+      _codeMode = false;
+      _extendDeadline = false;
     }
+    linkCode.value = null;
 
     whatsappClient?.connectionEventStream.listen((event) {
       print("Connection Event: ${event.name}");
@@ -206,6 +230,10 @@ class WhatsappService {
         InAppWebViewController controller,
         WpClientMobile client,
       })> _openWhatsappWeb(void Function(String) log) async {
+    // Debug builds: the hidden page can be inspected in chrome://inspect.
+    if (kDebugMode && Platform.isAndroid) {
+      await InAppWebViewController.setWebContentsDebuggingEnabled(true);
+    }
     final loaded = Completer<InAppWebViewController>();
     void done(InAppWebViewController c) {
       if (!loaded.isCompleted) loaded.complete(c);
@@ -304,48 +332,35 @@ class WhatsappService {
         controller.evaluateJavascript(source: source));
 
     var nextHeartbeat = DateTime.now();
+    DateTime? unknownSince;
     while (DateTime.now().isBefore(deadline)) {
-      // While linked but not ready: what the page is doing, every 10 s.
-      if (authenticated && DateTime.now().isAfter(nextHeartbeat)) {
+      if (_restart) throw 'restarted';
+      if (_extendDeadline) {
+        // A link code was just issued: typing it in takes a while.
+        _extendDeadline = false;
+        deadline = DateTime.now().add(const Duration(seconds: 180));
+      }
+      // What the page is doing, every 10 s.
+      if (DateTime.now().isAfter(nextHeartbeat)) {
         nextHeartbeat = DateTime.now().add(const Duration(seconds: 10));
         final beat = await js(_heartbeatJs);
         log('waiting: $beat');
       }
       if (await bounded('isLoading', controller.isLoading()) != true) {
-        // 1. QR first: it is on the page long before wa-js is ready.
-        //    (Not once linked: the chat page has no QR, and the busy page
-        //    only makes the check time out.)
-        final qr = authenticated
-            ? null
-            : await bounded('getQrCode', wpClient.getQrCode());
-        final code = qr?.urlCode;
-        final image = qr?.base64Image;
-        if (code != null && image != null && code != lastQr) {
-          Uint8List? bytes;
-          try {
-            bytes = base64Decode(image.split(',').last);
-          } catch (_) {}
-          if (bytes != null) {
-            lastQr = code;
-            if (qrImage.value == null) {
-              log('QR shown');
-              _emit(ConnectionEvent.waitingForQrScan);
-            } else {
-              log('QR refreshed');
-            }
-            qrImage.value = bytes;
-            _onQrCode?.call(code, bytes);
-          }
-        }
+        // Which screen is WhatsApp Web on? Decided from the page itself:
+        // WhatsApp Web no longer moves to /login/ for the login screen (it
+        // stays on /), so the URL can't tell a linked page from the QR.
+        Map<String, dynamic> page = const {};
+        try {
+          page = Map<String, dynamic>.from(
+              jsonDecode((await js(_pageStateJs)).toString()));
+        } catch (_) {}
+        final onLogin = page['login'] == true;
+        final onChats = page['chats'] == true || page['syncing'] == true;
 
-        // 2. wa-js once per page load (a new page clears the marker), but
-        //    never on WhatsApp Web's /login/ page: wa-js freezes that page,
-        //    so the QR could no longer be read. It is only needed on the
-        //    chat page, which loads after the QR is scanned.
-        //    (null = the check timed out: don't inject again blindly.)
-        final path =
-            (await bounded('getUrl', controller.getUrl()))?.path ?? '';
-        if (path.startsWith('/login')) {
+        if (onLogin) {
+          _onLoginPage = true;
+          unknownSince = null;
           if (authenticated) {
             // WhatsApp dropped the link (e.g. the first chat download
             // failed): show a new QR right away.
@@ -353,33 +368,61 @@ class WhatsappService {
             authenticated = false;
             lastQr = null;
             qrImage.value = null;
+            linkCode.value = null;
+            _codeMode = false;
             deadline = DateTime.now().add(const Duration(seconds: 120));
+          }
+          // 1. The QR, unless the user is linking with a code instead.
+          if (!_codeMode) {
+            final qr = await _readQr(js);
+            if (qr != null && qr.code != lastQr) {
+              lastQr = qr.code;
+              if (qrImage.value == null) {
+                log('QR shown');
+                _emit(ConnectionEvent.waitingForQrScan);
+              } else {
+                log('QR refreshed');
+              }
+              qrImage.value = qr.image;
+              _onQrCode?.call(qr.code, qr.image);
+            }
           }
           await Future.delayed(const Duration(milliseconds: 500));
           continue;
         }
+        _onLoginPage = false;
 
-        // Off the login page = linked. The first time, WhatsApp now
-        // downloads the chats from the phone ("Loading your chats").
+        if (!authenticated && !onChats) {
+          // Neither the login screen nor the chats: WhatsApp Web is still
+          // starting. If that lasts, the chat screen may just look different
+          // from what we check for: carry on as linked.
+          unknownSince ??= DateTime.now();
+          if (DateTime.now().difference(unknownSince) <
+              const Duration(seconds: 20)) {
+            await Future.delayed(const Duration(milliseconds: 500));
+            continue;
+          }
+          log('page not recognised for 20 s; assuming linked');
+        }
+
+        // Linked. The first time, WhatsApp now downloads the chats from the
+        // phone ("Loading your chats").
         if (!authenticated) {
           authenticated = true;
           log('linked');
           qrImage.value = null;
+          linkCode.value = null;
           _emit(ConnectionEvent.authenticated);
           _emit(ConnectionEvent.connecting);
           syncWaitUntil = DateTime.now().add(const Duration(seconds: 150));
           deadline = DateTime.now().add(const Duration(seconds: 210));
         }
 
+        // 2. wa-js once per page load (a new page clears the marker), but
+        //    not while WhatsApp is still downloading the chats: wa-js keeps
+        //    the page busy for ~15 s while it starts, the download stalls,
+        //    and WhatsApp then logs the device out.
         if (await js('window.__bsatWpp === true') == false) {
-          // Not while WhatsApp is still downloading the chats: wa-js keeps
-          // the page busy for ~15 s while it starts, the download stalls,
-          // and WhatsApp then logs the device out.
-          Map<String, dynamic> page = const {};
-          try {
-            page = Map<String, dynamic>.from(
-                jsonDecode((await js(_pageStateJs)).toString()));
-          } catch (_) {}
           if (page['chats'] != true &&
               DateTime.now().isBefore(syncWaitUntil)) {
             await Future.delayed(const Duration(seconds: 1));
@@ -388,16 +431,7 @@ class WhatsappService {
           log('chat list ${page['chats'] == true ? 'shown' : 'not seen'}; '
               'injecting wa-js into ${await controller.getUrl()}');
           configured = false;
-          await js('window.__bsatWpp = true;');
-          // The script's last statement evaluates to the whole WPP object,
-          // which the WebView then tries to serialise as the result and
-          // never returns (this is what hung the plugin). Return `true`
-          // instead, and never wait on it for long.
-          await bounded(
-              'wa-js injection',
-              controller.evaluateJavascript(source: '$wppJs\n;true;'),
-              const Duration(seconds: 15));
-          log('wa-js injected');
+          await _injectWpp(controller, wppJs, log);
         }
 
         // 3. Once wa-js is ready, check the login.
@@ -468,23 +502,211 @@ class WhatsappService {
   }
 })()''';
 
-  /// Without wa-js: is WhatsApp Web still downloading chats, and is the chat
-  /// list on screen? Returns JSON.
+  /// Without wa-js: which screen WhatsApp Web shows. `login`: the QR / phone
+  /// number screen; `syncing`: downloading the chats after linking; `chats`:
+  /// the chat list. Returns JSON.
   static const _pageStateJs = '''
 (function () {
   var t = (document.body && document.body.innerText) || '';
+  var chats = !!document.querySelector('#pane-side, [aria-label="Chat list"]');
+  var qr = !!document.querySelector('[data-ref] canvas, canvas[aria-label*="QR" i], canvas[aria-label*="scan" i]');
+  var loginText = /Scan to log in|Steps to log in|Link with phone number|Log in with phone number|Enter phone number|Enter code on (your )?phone|Use WhatsApp on your computer/i.test(t);
   return JSON.stringify({
+    login: !chats && (qr || loginText),
     syncing: /Loading your chats|messages are downloading/i.test(t),
-    chats: !!document.querySelector('#pane-side, [aria-label="Chat list"]')
+    chats: chats
   });
 })()''';
+
+  /// The QR on the login screen as `{ref, img}` JSON (null when not drawn
+  /// yet). `ref` changes whenever WhatsApp draws a new QR.
+  static const _qrJs = '''
+(function () {
+  var c = document.querySelector('[data-ref] canvas') ||
+          document.querySelector('canvas[aria-label*="QR" i], canvas[aria-label*="scan" i]') ||
+          document.querySelector('canvas');
+  if (!c || c.width < 100 || c.height < 100) return null;
+  var img = c.toDataURL();
+  var holder = c.closest('[data-ref]');
+  var ref = holder && holder.getAttribute('data-ref');
+  if (!ref) {
+    var h = 0;
+    for (var i = 0; i < img.length; i++) h = (h * 31 + img.charCodeAt(i)) | 0;
+    ref = 'img:' + h;
+  }
+  return JSON.stringify({ ref: ref, img: img });
+})()''';
+
+  Future<({String code, Uint8List image})?> _readQr(
+      Future<dynamic> Function(String) js) async {
+    try {
+      final raw = await js(_qrJs);
+      if (raw == null) return null;
+      final qr = Map<String, dynamic>.from(jsonDecode(raw.toString()));
+      final ref = qr['ref']?.toString();
+      final img = qr['img']?.toString();
+      if (ref == null || img == null) return null;
+      return (code: ref, image: base64Decode(img.split(',').last));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Injects wa-js into the current page once (callers share one injection).
+  Future<void> _injectWpp(InAppWebViewController controller, String wppJs,
+      void Function(String) log) {
+    return _injecting ??= () async {
+      try {
+        final marked = await controller
+            .evaluateJavascript(source: 'window.__bsatWpp === true')
+            .timeout(const Duration(seconds: 5));
+        if (marked == true) return;
+        await controller
+            .evaluateJavascript(source: 'window.__bsatWpp = true;')
+            .timeout(const Duration(seconds: 5));
+        // The script's last statement evaluates to the whole WPP object,
+        // which the WebView then tries to serialise as the result and never
+        // returns (this is what hung the plugin). Return `true` instead, and
+        // never wait on it for long.
+        await controller
+            .evaluateJavascript(source: '$wppJs\n;true;')
+            .timeout(const Duration(seconds: 15));
+        log('wa-js injected');
+      } on TimeoutException {
+        log('wa-js injection timed out');
+      } catch (e) {
+        log('wa-js injection failed: $e');
+      } finally {
+        _injecting = null;
+      }
+    }();
+  }
+
+  /// Second way to link, for when the QR can't be scanned (e.g. it is on the
+  /// same phone as WhatsApp): returns a code (like `ABCD-EFGH`) to type in
+  /// WhatsApp under Linked devices → Link a device → Link with phone number
+  /// instead. WhatsApp also shows a notification on that phone to enter it.
+  ///
+  /// [phone] is the WhatsApp number to link (07…, 01…, 254… or +254…).
+  /// Throws a message fit to show the user if no code could be made.
+  Future<String> requestLinkCode(String phone) async {
+    final number = normalizeKenyanNumber(phone);
+    if (number == null) throw 'Enter the WhatsApp number, e.g. 0712345678.';
+    if (isConnected) throw 'WhatsApp is already linked.';
+
+    if (_connectFuture == null) {
+      unawaited(initWhatsapp().then((_) {}, onError: (Object e) {}));
+    }
+    // Wait for WhatsApp Web's login screen.
+    final pageBy = DateTime.now().add(const Duration(seconds: 90));
+    while (!_onLoginPage || _controller == null) {
+      if (isConnected) throw 'WhatsApp is already linked.';
+      if (DateTime.now().isAfter(pageBy)) {
+        throw 'WhatsApp Web did not open. Check the internet and try again.';
+      }
+      await Future.delayed(const Duration(milliseconds: 500));
+    }
+    final controller = _controller!;
+    final wasCodeMode = _codeMode;
+    _codeMode = true;
+    try {
+      void log(String m) => print('[WA code] $m');
+      await _injectWpp(controller, await _getWppJs(), log);
+      final readyBy = DateTime.now().add(const Duration(seconds: 45));
+      while (await controller
+              .evaluateJavascript(
+                  source: "typeof window.WPP !== 'undefined' && "
+                      "window.WPP.isReady === true")
+              .timeout(const Duration(seconds: 5),
+                  onTimeout: () => false) !=
+          true) {
+        if (DateTime.now().isAfter(readyBy)) {
+          throw 'WhatsApp Web is taking too long to start. Try again.';
+        }
+        await Future.delayed(const Duration(milliseconds: 500));
+      }
+      final result = await controller
+          .callAsyncJavaScript(
+            functionBody:
+                'return await WPP.conn.genLinkDeviceCodeForPhoneNumber(phone, true);',
+            arguments: {'phone': number},
+          )
+          .timeout(const Duration(seconds: 40));
+      final code = result?.value?.toString();
+      if (result?.error != null || code == null || code.isEmpty) {
+        log('no code: ${result?.error}');
+        throw 'WhatsApp did not give a code. Check the number and try again.';
+      }
+      log('code issued for $number');
+      final pretty = code.length == 8
+          ? '${code.substring(0, 4)}-${code.substring(4)}'
+          : code;
+      qrImage.value = null;
+      linkCode.value = pretty;
+      _extendDeadline = true;
+      return pretty;
+    } on TimeoutException {
+      _codeMode = wasCodeMode;
+      throw 'WhatsApp did not answer in time. Try again.';
+    } catch (e) {
+      _codeMode = wasCodeMode;
+      rethrow;
+    }
+  }
+
+  /// Starts linking again from a fresh WhatsApp Web page (new QR). Used to go
+  /// back to the QR after asking for a code.
+  Future<void> restartLinking() async {
+    final pending = _connectFuture;
+    if (pending != null) {
+      _restart = true;
+      try {
+        await pending;
+      } catch (_) {}
+      _restart = false;
+    }
+    linkCode.value = null;
+    qrImage.value = null;
+    if (!isConnected) {
+      unawaited(initWhatsapp().then((_) {}, onError: (Object e) {}));
+    }
+  }
+
+  /// The linked WhatsApp account's own number (254…), or null.
+  Future<String?> myNumber() async {
+    if (!isConnected) return null;
+    try {
+      final n = await _controller
+          ?.evaluateJavascript(
+              source: '(function(){try{return WPP.conn.getMyUserId().user;}'
+                  'catch(e){return null;}})()')
+          .timeout(const Duration(seconds: 5));
+      return n?.toString();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 07…, 01…, 7…, 254… or +254… → 254XXXXXXXXX; null if not a number like
+  /// that.
+  static String? normalizeKenyanNumber(String input) {
+    var d = input.replaceAll(RegExp(r'[^0-9]'), '');
+    if (d.startsWith('254')) d = d.substring(3);
+    if (d.startsWith('0')) d = d.substring(1);
+    if (d.length != 9 || !(d.startsWith('7') || d.startsWith('1'))) {
+      return null;
+    }
+    return '254$d';
+  }
 
   /// Diagnostics while waiting for the chat screen (JSON).
   static const _heartbeatJs = '''
 (function () {
   var out = { url: location.pathname, marker: window.__bsatWpp === true,
               wpp: typeof window.WPP, wppReady: !!(window.WPP && WPP.isReady),
-              hidden: document.hidden };
+              hidden: document.hidden,
+              canvas: document.querySelectorAll('canvas').length,
+              dataRef: !!document.querySelector('[data-ref]') };
   try { out.mode = WPP.conn.getStreamData().mode; } catch (e) { out.mode = 'n/a'; }
   try { out.text = (document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 160); } catch (e) {}
   return JSON.stringify(out);
@@ -634,7 +856,7 @@ class WhatsappService {
         print("WhatsApp reply: could not connect ($e)");
       }
     }
-    if (!isConnected || qrImage.value != null) {
+    if (!isConnected || qrImage.value != null || linkCode.value != null) {
       return WhatsappSendResult.failed;
     }
     return sendMessageResult(number, text);
