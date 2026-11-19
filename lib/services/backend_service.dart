@@ -111,7 +111,11 @@ class BackendService {
             '$context failed', {'status': response.statusCode, 'body': body});
         return {
           'success': false,
-          'message': body['message'] ?? 'Request failed',
+          // Some endpoints reply {error: "..."} with no message.
+          'message': (body is Map
+                      ? (body['message'] ?? body['error'])?.toString()
+                      : null) ??
+              'Request failed',
           'error': body,
           'statusCode': response.statusCode,
         };

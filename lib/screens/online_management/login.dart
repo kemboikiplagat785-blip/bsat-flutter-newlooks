@@ -191,7 +191,9 @@ class _LoginPageState extends State<LoginPage> {
                                       pageBuilder: (context, animation,
                                               secondaryAnimation) =>
                                           ResetPasswordPage(
-                                              email: result['email']),
+                                              email: result['email'],
+                                              resetToken:
+                                                  result['resetToken']),
                                       transitionsBuilder: (context, animation,
                                           secondaryAnimation, child) {
                                         return CupertinoPageTransition(

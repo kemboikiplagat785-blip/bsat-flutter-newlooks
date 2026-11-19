@@ -120,7 +120,8 @@ class AuthService {
       } else if (response.statusCode == 409) {
         return {
           'success': false,
-          'message': response.body,
+          'message': 'The link "$linkExtension" is already taken. '
+              'Try another one.',
         };
       }
     } catch (e) {
@@ -135,6 +136,13 @@ class AuthService {
       'message': 'Error. Could not check link availability',
     };
   }
+
+  /// Shop link part after bingwa.bsat.co.ke/: spaces become '-', anything
+  /// other than letters, digits, '_' and '-' is dropped.
+  static String sanitizeLinkExtension(String value) => value
+      .trim()
+      .replaceAll(RegExp(r'\s+'), '-')
+      .replaceAll(RegExp(r'[^\w\-]'), '');
 
   // app.put('/api/auth/update-link-extension'
   Future<Map<String, dynamic>> updateLinkExtension({
@@ -151,15 +159,17 @@ class AuthService {
         };
       }
 
-      final linkAvailable = await getLinkAvailable(newLinkExtension);
-      if (!linkAvailable['success']) {
+      newLinkExtension = sanitizeLinkExtension(newLinkExtension);
+      if (newLinkExtension.isEmpty) {
         return {
           'success': false,
-          'message':
-              linkAvailable['message'] ?? 'Link extension is already taken',
+          'message': 'Use letters, numbers, - or _ in your link.',
         };
       }
 
+      // No separate availability check: the update route checks it itself,
+      // and the check route would call the user's own link "taken" when
+      // only its capitals change (Erickson -> erickson).
       final response = await http.put(
         Uri.parse('$baseUrl/api/auth/update-link-extension'),
         headers: {
@@ -177,12 +187,21 @@ class AuthService {
         return {
           'success': true,
           'data': data,
+          'linkExtension': newLinkExtension,
+        };
+      } else if (response.statusCode == 409) {
+        return {
+          'success': false,
+          'message': 'The link "$newLinkExtension" is already taken. '
+              'Try another one.',
         };
       } else {
         final error = jsonDecode(response.body);
         return {
           'success': false,
-          'message': error['message'] ?? 'Failed to update link extension',
+          'message': (error is Map ? error['message'] ?? error['error'] : null)
+                  ?.toString() ??
+              'Failed to update link extension',
         };
       }
     } catch (e) {
@@ -511,15 +530,18 @@ class AuthService {
       //print('Response status: ${response.body}');
 
       if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
         return {
           'success': true,
           'message': 'OTP verified successfully',
+          // Short-lived token that /reset-password requires.
+          'resetToken': data is Map ? data['resetToken']?.toString() : null,
         };
       } else {
         final error = jsonDecode(response.body);
         return {
           'success': false,
-          'message': error['error'] ?? 'Invalid OTP',
+          'message': error['message'] ?? error['error'] ?? 'Invalid OTP',
         };
       }
     } catch (e) {
@@ -534,7 +556,14 @@ class AuthService {
   Future<Map<String, dynamic>> resetPassword({
     required String newPassword,
     required String email,
+    required String? resetToken,
   }) async {
+    if (resetToken == null || resetToken.isEmpty) {
+      return {
+        'success': false,
+        'message': 'Your code has expired. Request a new code and try again.',
+      };
+    }
     try {
       final response = await http.post(
         Uri.parse('$baseUrl/api/auth/reset-password'),
@@ -542,6 +571,7 @@ class AuthService {
         body: jsonEncode({
           'newPassword': newPassword,
           'email': email,
+          'resetToken': resetToken,
         }),
       );
 
@@ -556,7 +586,8 @@ class AuthService {
         final error = jsonDecode(response.body);
         return {
           'success': false,
-          'message': error['message'] ?? 'Failed to reset password',
+          'message':
+              error['message'] ?? error['error'] ?? 'Failed to reset password',
         };
       }
     } catch (e) {

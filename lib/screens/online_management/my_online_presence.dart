@@ -625,8 +625,10 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
         .updateLinkExtension(newLinkExtension: _linkController.text);
     Navigator.pop(context); // close loading
     if (result['success']) {
-      await _prefs.setLinkExtension(_linkController.text);
-      oldlinkExtension = _linkController.text;
+      final saved = result['linkExtension'] as String? ?? _linkController.text;
+      await _prefs.setLinkExtension(saved);
+      _linkController.text = saved;
+      oldlinkExtension = saved;
       showSuccessDialog(context, text: "Identity updated.");
       setState(() {});
     } else {

@@ -71,20 +71,36 @@ class _PairedDevicesState extends State<PairedDevices> {
     if (response['success']) {
       await getData();
       if (mounted) showSuccessDialog(context, text: "Device unlinked");
-    } else {
-      if (mounted) {
-        if (response['body'] != null &&
-            response['body']['error'] == 'Pairing not found') {
-          // delete device from local db
-          await SQLiteService().deleteWhere(
-              'whitelistedDevices', 'device_name = ?', [targetDeviceName]);
-          await getData();
-          if (mounted) showSuccessDialog(context, text: "Device unlinked");
-        }
-        showErrorDialog(context, "Error",
-            response['message'] ?? "Failed to unlink device.");
-      }
+      return;
     }
+
+    // The server no longer has this pairing (old device, renamed device, or
+    // a stale local copy): it is already unlinked there, so drop the local
+    // row too. BackendService puts the decoded error body under 'error'.
+    if (_isPairingNotFound(response)) {
+      await SQLiteService().deleteWhere(
+          'whitelistedDevices', 'device_name = ?', [targetDeviceName]);
+      await getData();
+      if (mounted) showSuccessDialog(context, text: "Device unlinked");
+      return;
+    }
+
+    if (mounted) {
+      showErrorDialog(context, "Error",
+          response['message'] ?? "Failed to unlink device.");
+    }
+  }
+
+  static bool _isPairingNotFound(Map<String, dynamic> response) {
+    final body = response['error'];
+    // Only a JSON 404 from the API, not an HTML 404 page.
+    if (response['statusCode'] == 404 && body is Map) return true;
+    final text = [
+      if (body is Map) body['error'],
+      if (body is Map) body['message'],
+      response['message'],
+    ].whereType<String>().join(' ').toLowerCase();
+    return text.contains('pairing not found');
   }
 
   void _editForwarder(dynamic id) async {

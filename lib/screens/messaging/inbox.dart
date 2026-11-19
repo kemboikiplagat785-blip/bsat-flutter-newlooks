@@ -333,6 +333,13 @@ class _InboxPageState extends State<InboxPage> {
                                 : _copySelectedNumbers,
                             icon: const Icon(Icons.copy),
                           ),
+                          IconButton(
+                            tooltip: 'Copy texts',
+                            onPressed: _isRangeSelectMode
+                                ? null
+                                : _copySelectedTexts,
+                            icon: const Icon(Icons.copy_all),
+                          ),
                           const SizedBox(width: 8),
                           TextButton(
                             onPressed: () {
@@ -644,6 +651,26 @@ class _InboxPageState extends State<InboxPage> {
     );
     setState(() => _selectedIndices.clear());
   }
+
+  /// Copies the full text of the selected messages, in list order,
+  /// separated by a blank line.
+  Future<void> _copySelectedTexts() async {
+    final indices = _selectedIndices.where((i) => i < _smsList.length).toList()
+      ..sort();
+    if (indices.isEmpty) return;
+    final texts = indices.map((i) => _body(_smsList[i])).join('\n\n');
+
+    await Clipboard.setData(ClipboardData(text: texts));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(indices.length == 1
+            ? 'Message copied'
+            : '${indices.length} messages copied'),
+      ),
+    );
+    setState(() => _selectedIndices.clear());
+  }
 }
 
 class _SmsTile extends StatelessWidget {
@@ -762,21 +789,56 @@ class _SmsTile extends StatelessWidget {
                     ),
                   ],
                 ),
-                TextButton(
-                  onPressed: () {
-                    Clipboard.setData(
-                      ClipboardData(text: '0$extractedNum'),
-                    );
-                  },
-                  child: const Text(
-                    'Copy number',
-                    style: TextStyle(fontWeight: FontWeight.bold),
+                Flexible(
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    children: [
+                      _copyButton(
+                        context,
+                        label: 'Copy text',
+                        // The message as shown (number unmasked when known).
+                        text: body,
+                        copiedMessage: 'Message copied',
+                      ),
+                      _copyButton(
+                        context,
+                        label: 'Copy number',
+                        text: '0$extractedNum',
+                        copiedMessage: '0$extractedNum copied',
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _copyButton(
+    BuildContext context, {
+    required String label,
+    required String text,
+    required String copiedMessage,
+  }) {
+    return TextButton(
+      style: TextButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        minimumSize: const Size(0, 36),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      onPressed: () async {
+        await Clipboard.setData(ClipboardData(text: text));
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(copiedMessage)));
+      },
+      child: Text(
+        label,
+        style: const TextStyle(fontWeight: FontWeight.bold),
       ),
     );
   }

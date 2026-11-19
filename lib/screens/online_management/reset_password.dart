@@ -8,7 +8,10 @@ import '../../utils/constants.dart';
 
 class ResetPasswordPage extends StatefulWidget {
   final String email;
-  const ResetPasswordPage({super.key, required this.email});
+
+  /// From /verify-otp; /reset-password refuses requests without it.
+  final String? resetToken;
+  const ResetPasswordPage({super.key, required this.email, this.resetToken});
 
   @override
   State<ResetPasswordPage> createState() => _ResetPasswordPageState();
@@ -77,6 +80,7 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> {
                 final response = await AuthService().resetPassword(
                   newPassword: password,
                   email: widget.email, // Provide the email associated with the account
+                  resetToken: widget.resetToken,
                 );
 
                 if (response['success']) {

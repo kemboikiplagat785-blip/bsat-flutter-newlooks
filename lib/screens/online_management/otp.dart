@@ -223,7 +223,11 @@ class _OtpVerificationPageState extends State<OtpVerificationPage> {
 
       if (result['success']) {
         // OTP verified successfully
-        Navigator.of(context).pop({'verified': true, 'email': email});
+        Navigator.of(context).pop({
+          'verified': true,
+          'email': email,
+          'resetToken': result['resetToken'],
+        });
       } else {
         // OTP verification failed
         ScaffoldMessenger.of(context).showSnackBar(
