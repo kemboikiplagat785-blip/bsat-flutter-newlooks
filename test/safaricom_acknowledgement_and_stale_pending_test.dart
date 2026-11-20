@@ -160,8 +160,8 @@ void main() {
       expect(row['ussdReply'], contains('Kindly wait'));
     });
 
-    test('naming nobody leaves two recent Advanced transactions alone',
-        () async {
+    test('naming nobody confirms two recent Advanced transactions in dial '
+        'order, one acknowledgement each', () async {
       await start();
       final first = await insert({'status': TransactionStatuses.advancedUssd});
       final second = await insert({
@@ -171,8 +171,14 @@ void main() {
 
       await receive(_acknowledgement, sim: 14);
 
-      expect((await read(first))['status'], TransactionStatuses.advancedUssd);
+      expect((await read(first))['status'], TransactionStatuses.doneConfirmed);
       expect((await read(second))['status'], TransactionStatuses.advancedUssd);
+
+      // A second acknowledgement (a later SMS) is the second dial's.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await receive(_acknowledgement, sim: 14);
+
+      expect((await read(second))['status'], TransactionStatuses.doneConfirmed);
     });
 
     test('naming nobody skips another SIM, old dials and other statuses',

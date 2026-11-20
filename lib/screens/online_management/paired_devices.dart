@@ -18,9 +18,22 @@ import 'package:bsat/services/lan_forwarding_transport.dart';
 import 'package:bsat/utils/constants.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../services/shared_preferences_service.dart';
 import '../../services/sqlite_service.dart';
+
+/// How the PAIRED DEVICES list is ordered.
+enum _DeviceSort {
+  nameAsc('Name (A–Z)'),
+  nameDesc('Name (Z–A)'),
+  owner('Owner email'),
+  newest('Newest device first'),
+  oldest('Oldest device first');
+
+  const _DeviceSort(this.label);
+  final String label;
+}
 
 class PairedDevices extends StatefulWidget {
   const PairedDevices({super.key});
@@ -52,6 +65,13 @@ class _PairedDevicesState extends State<PairedDevices> {
 
   String myDeviceName = '';
 
+  static const _deviceSortPrefKey = 'paired_devices_sort_order';
+  _DeviceSort _deviceSort = _DeviceSort.nameAsc;
+
+  /// Paired devices (by name) picked for bulk unlinking.
+  final Set<String> _selectedDevices = {};
+  bool _selectingDevices = false;
+
   Future<void> _unlinkDevice(String targetDeviceName) async {
     bool confirmed = await showConfirmDeleteDialog(context,
             message: "Are you sure you want to unlink this device?") ??
@@ -61,34 +81,139 @@ class _PairedDevicesState extends State<PairedDevices> {
     if (!mounted) return;
     showLoadingDialog(context, text: "Unlinking Device...");
 
-    final response = await backendService.post('/api/device/unlink', body: {
-      'myDeviceName': myDeviceName,
-      'otherDeviceName': targetDeviceName,
-    });
+    final error = await _unlinkOne(targetDeviceName);
 
     if (mounted) Navigator.of(context).pop();
-
-    if (response['success']) {
-      await getData();
-      if (mounted) showSuccessDialog(context, text: "Device unlinked");
-      return;
+    await getData();
+    if (!mounted) return;
+    if (error == null) {
+      showSuccessDialog(context, text: "Device unlinked");
+    } else {
+      showErrorDialog(context, "Error", error);
     }
+  }
 
-    // The server no longer has this pairing (old device, renamed device, or
-    // a stale local copy): it is already unlinked there, so drop the local
-    // row too. BackendService puts the decoded error body under 'error'.
-    if (_isPairingNotFound(response)) {
-      await SQLiteService().deleteWhere(
-          'whitelistedDevices', 'device_name = ?', [targetDeviceName]);
-      await getData();
-      if (mounted) showSuccessDialog(context, text: "Device unlinked");
-      return;
-    }
+  /// Unlinks [targetDeviceName] on the server, dropping the local row when
+  /// the server no longer has the pairing. Returns null on success, or the
+  /// error message. Shows no dialogs.
+  Future<String?> _unlinkOne(String targetDeviceName) async {
+    try {
+      final response = await backendService.post('/api/device/unlink', body: {
+        'myDeviceName': myDeviceName,
+        'otherDeviceName': targetDeviceName,
+      });
+      if (response['success'] == true) return null;
 
-    if (mounted) {
-      showErrorDialog(context, "Error",
-          response['message'] ?? "Failed to unlink device.");
+      // The server no longer has this pairing (old device, renamed device,
+      // or a stale local copy): it is already unlinked there, so drop the
+      // local row too. BackendService puts the decoded error body under
+      // 'error'.
+      if (_isPairingNotFound(response)) {
+        await SQLiteService().deleteWhere(
+            'whitelistedDevices', 'device_name = ?', [targetDeviceName]);
+        return null;
+      }
+      return response['message']?.toString() ?? "Failed to unlink device.";
+    } catch (e) {
+      return "Failed to unlink device: $e";
     }
+  }
+
+  /// Unlinks every selected paired device, one request each, then reports
+  /// which ones (if any) failed.
+  Future<void> _unlinkSelectedDevices() async {
+    final names = _selectedDevices.toList();
+    if (names.isEmpty) return;
+    final confirmed = await showConfirmDeleteDialog(
+          context,
+          message: names.length == 1
+              ? "Are you sure you want to unlink ${names.first}?"
+              : "Are you sure you want to unlink these ${names.length} devices?",
+          btnText: 'Unlink',
+        ) ??
+        false;
+    if (!confirmed || !mounted) return;
+
+    showLoadingDialog(context, text: "Unlinking ${names.length} device(s)...");
+    final failures = <String, String>{};
+    for (final name in names) {
+      final error = await _unlinkOne(name);
+      if (error != null) failures[name] = error;
+    }
+    if (mounted) Navigator.of(context).pop();
+
+    _exitDeviceSelection();
+    await getData();
+    if (!mounted) return;
+    if (failures.isEmpty) {
+      showSuccessDialog(context,
+          text: names.length == 1
+              ? "Device unlinked"
+              : "${names.length} devices unlinked");
+    } else {
+      showErrorDialog(
+        context,
+        "Some devices were not unlinked",
+        failures.entries.map((e) => '${e.key}: ${e.value}').join('\n'),
+      );
+    }
+  }
+
+  List<Map<String, dynamic>> get _sortedPairedDevices {
+    String name(Map<String, dynamic> d) =>
+        (d['device_name']?.toString() ?? '').toLowerCase();
+    String owner(Map<String, dynamic> d) =>
+        (d['owner_email']?.toString() ?? '').toLowerCase();
+    int id(Map<String, dynamic> d) => int.tryParse('${d['id']}') ?? 0;
+
+    final list = List<Map<String, dynamic>>.of(pairedDevices);
+    switch (_deviceSort) {
+      case _DeviceSort.nameAsc:
+        list.sort((a, b) => name(a).compareTo(name(b)));
+      case _DeviceSort.nameDesc:
+        list.sort((a, b) => name(b).compareTo(name(a)));
+      case _DeviceSort.owner:
+        list.sort((a, b) {
+          final c = owner(a).compareTo(owner(b));
+          return c != 0 ? c : name(a).compareTo(name(b));
+        });
+      case _DeviceSort.newest:
+        list.sort((a, b) => id(b).compareTo(id(a)));
+      case _DeviceSort.oldest:
+        list.sort((a, b) => id(a).compareTo(id(b)));
+    }
+    return list;
+  }
+
+  Future<void> _loadDeviceSort() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_deviceSortPrefKey);
+    final sort = _DeviceSort.values.firstWhere(
+      (s) => s.name == saved,
+      orElse: () => _DeviceSort.nameAsc,
+    );
+    if (mounted) setState(() => _deviceSort = sort);
+  }
+
+  Future<void> _setDeviceSort(_DeviceSort sort) async {
+    setState(() => _deviceSort = sort);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_deviceSortPrefKey, sort.name);
+  }
+
+  void _toggleDeviceSelected(String name) {
+    if (name.isEmpty) return;
+    setState(() {
+      if (!_selectedDevices.remove(name)) _selectedDevices.add(name);
+    });
+  }
+
+  void _exitDeviceSelection() {
+    if (!mounted) return;
+    setState(() {
+      _selectingDevices = false;
+      _selectedDevices.clear();
+    });
   }
 
   static bool _isPairingNotFound(Map<String, dynamic> response) {
@@ -208,6 +333,10 @@ class _PairedDevicesState extends State<PairedDevices> {
         .where((device) => !isLanOnlyForwardingRow(device))
         .toList();
     await _loadLanState();
+    _selectedDevices.retainAll({
+      for (final d in pairedDevices) d['device_name']?.toString() ?? '',
+    });
+    if (pairedDevices.isEmpty) _selectingDevices = false;
 
     Navigator.of(context).pop(); // Hide loading
 
@@ -417,6 +546,7 @@ class _PairedDevicesState extends State<PairedDevices> {
   @override
   void initState() {
     super.initState();
+    _loadDeviceSort();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       getData();
     });
@@ -426,7 +556,12 @@ class _PairedDevicesState extends State<PairedDevices> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
-    return Scaffold(
+    return PopScope(
+      canPop: !_selectingDevices,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selectingDevices) _exitDeviceSelection();
+      },
+      child: Scaffold(
       body: CustomScrollView(
         slivers: [
           // Modern Header
@@ -466,8 +601,7 @@ class _PairedDevicesState extends State<PairedDevices> {
                     ..._pendingPairings
                         .map((pairing) => _buildModernPendingItem(pairing)),
                   const SizedBox(height: kPagePadding),
-                  _buildSectionHeader(
-                      "Paired Devices", Icons.devices_other_rounded),
+                  _buildPairedDevicesHeader(),
                   Text(
                     "Phones which you trust to forward to you MPESA messages",
                     style:
@@ -478,9 +612,12 @@ class _PairedDevicesState extends State<PairedDevices> {
                     _buildEmptyState(
                         "No paired devices", Icons.phonelink_off_rounded)
                   else
-                    ...pairedDevices
+                    ..._sortedPairedDevices
                         .map((device) => _buildModernDeviceCard(device)),
-                  _buildAddButton(() => _navigateToPairPage()),
+                  if (_selectingDevices)
+                    _buildDeviceSelectionBar()
+                  else
+                    _buildAddButton(() => _navigateToPairPage()),
                   const SizedBox(height: kPagePadding),
                   _buildSectionHeader("LAN Paired Devices", Icons.wifi_rounded),
                   Text(
@@ -517,6 +654,7 @@ class _PairedDevicesState extends State<PairedDevices> {
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -538,13 +676,96 @@ class _PairedDevicesState extends State<PairedDevices> {
     );
   }
 
+  Widget _buildPairedDevicesHeader() {
+    final allSelected = pairedDevices.isNotEmpty &&
+        _selectedDevices.length == pairedDevices.length;
+    return Row(
+      children: [
+        Expanded(
+          child:
+              _buildSectionHeader("Paired Devices", Icons.devices_other_rounded),
+        ),
+        if (_selectingDevices) ...[
+          TextButton(
+            onPressed: () => setState(() {
+              if (allSelected) {
+                _selectedDevices.clear();
+              } else {
+                _selectedDevices.addAll(pairedDevices
+                    .map((d) => d['device_name']?.toString() ?? '')
+                    .where((n) => n.isNotEmpty));
+              }
+            }),
+            child: Text(allSelected ? 'Clear' : 'Select all'),
+          ),
+          IconButton(
+            tooltip: 'Done',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.close, size: 20),
+            onPressed: _exitDeviceSelection,
+          ),
+        ] else ...[
+          PopupMenuButton<_DeviceSort>(
+            tooltip: 'Sort devices',
+            icon: const Icon(Icons.sort, size: 20, color: kPrimaryColor),
+            initialValue: _deviceSort,
+            onSelected: _setDeviceSort,
+            itemBuilder: (context) => [
+              for (final sort in _DeviceSort.values)
+                CheckedPopupMenuItem(
+                  value: sort,
+                  checked: sort == _deviceSort,
+                  child: Text(sort.label),
+                ),
+            ],
+          ),
+          if (pairedDevices.isNotEmpty)
+            IconButton(
+              tooltip: 'Select devices',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.checklist, size: 20, color: kPrimaryColor),
+              onPressed: () => setState(() => _selectingDevices = true),
+            ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildDeviceSelectionBar() {
+    final count = _selectedDevices.length;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text('$count selected',
+                style: const TextStyle(fontWeight: FontWeight.w600)),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: count == 0 ? null : _unlinkSelectedDevices,
+            icon: const Icon(CupertinoIcons.minus_circle, size: 18),
+            label: Text(count > 1 ? 'Unlink $count' : 'Unlink'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildModernDeviceCard(Map<String, dynamic> device) {
+    final name = device['device_name']?.toString() ?? '';
+    final selected = _selectedDevices.contains(name);
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
+        color: selected
+            ? kPrimaryColor.withValues(alpha: 0.12)
+            : Theme.of(context).cardColor,
         borderRadius: BorderRadius.circular(kBorderRadius),
-        border: Border.all(color: Colors.grey.withValues(alpha: 0.1)),
+        border: Border.all(
+            color: selected
+                ? kPrimaryColor.withValues(alpha: 0.5)
+                : Colors.grey.withValues(alpha: 0.1)),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.03),
@@ -554,20 +775,34 @@ class _PairedDevicesState extends State<PairedDevices> {
         ],
       ),
       child: ListTile(
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(kBorderRadius)),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        leading: CircleAvatar(
-          backgroundColor: kPrimaryColor.withValues(alpha: 0.1),
-          child: const Icon(Icons.smartphone_rounded, color: kPrimaryColor),
-        ),
-        title: Text(device['device_name'],
-            style: const TextStyle(fontWeight: FontWeight.bold)),
-        subtitle:
-            Text(device['owner_email'], style: const TextStyle(fontSize: 12)),
-        trailing: IconButton(
-          icon:
-              const Icon(CupertinoIcons.minus_circle, color: Colors.redAccent),
-          onPressed: () => _unlinkDevice(device['device_name']),
-        ),
+        onTap: _selectingDevices ? () => _toggleDeviceSelected(name) : null,
+        onLongPress: () {
+          if (!_selectingDevices) setState(() => _selectingDevices = true);
+          _toggleDeviceSelected(name);
+        },
+        leading: _selectingDevices
+            ? Checkbox(
+                value: selected,
+                onChanged: (_) => _toggleDeviceSelected(name),
+              )
+            : CircleAvatar(
+                backgroundColor: kPrimaryColor.withValues(alpha: 0.1),
+                child:
+                    const Icon(Icons.smartphone_rounded, color: kPrimaryColor),
+              ),
+        title: Text(name, style: const TextStyle(fontWeight: FontWeight.bold)),
+        subtitle: Text(device['owner_email']?.toString() ?? '',
+            style: const TextStyle(fontSize: 12)),
+        trailing: _selectingDevices
+            ? null
+            : IconButton(
+                icon: const Icon(CupertinoIcons.minus_circle,
+                    color: Colors.redAccent),
+                onPressed: () => _unlinkDevice(name),
+              ),
       ),
     );
   }

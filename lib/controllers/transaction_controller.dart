@@ -1431,13 +1431,19 @@ class TransactionController {
       );
     }
 
-    if (parentTransactionId == null) {
+    // A redo (retryTransactionId: the midnight Second Attempt retry and the
+    // like) is the same payment sent again, not a new payment: it is never a
+    // top-up of, nor compounded with, another row, least of all itself.
+    final isNewPayment =
+        parentTransactionId == null && retryTransactionId == null;
+
+    if (isNewPayment) {
       await _fixOpenSecondAttemptTopUp(number, amount);
     }
 
     // Match only by customer, exact required amount, and persisted awaiting
     // state. If two rows qualify, leave this payment to the normal pipeline.
-    final topUpCandidates = parentTransactionId == null
+    final topUpCandidates = isNewPayment
         ? await _sqliteService.queryCustom(
             'transactions',
             'number = ? AND requiredTopUp = ? AND awaitingTopUp = 1 AND '
@@ -1465,7 +1471,7 @@ class TransactionController {
             paymentAmount: amount,
           );
     }).toList();
-    if (parentTransactionId == null) {
+    if (isNewPayment) {
       final claimedTopUpRows = await _sqliteService.queryCustom(
         'transactions',
         'number = ? AND topUpTransactionId = ?',
@@ -1634,7 +1640,8 @@ class TransactionController {
     }
 
     List<dynamic>? historicalCompound;
-    if (number >= 100000000 &&
+    if (retryTransactionId == null &&
+        number >= 100000000 &&
         !(smsMessage.body ?? '')
             .contains(RegExp('airtel money', caseSensitive: false))) {
       historicalCompound = await unavailableAmountCanCompound(amount, number);
@@ -1857,12 +1864,11 @@ class TransactionController {
     );
 
     final canCompound = historicalCompound ??
-        await unavailableAmountCanCompound(
-          amount,
-          number,
-        );
+        (retryTransactionId == null
+            ? await unavailableAmountCanCompound(amount, number)
+            : null);
 
-    if (canCompound[3]) {
+    if (canCompound != null && canCompound[3]) {
       ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive = canCompound;
       amount = canCompound[6];
     }
@@ -3658,81 +3664,109 @@ class TransactionController {
     }
   }
 
+  /// Whether a forwarding rule (SMS or paired device) takes [amount].
+  Future<bool> _amountHasForwardingRule(int amount) async {
+    final args = ['[$amount,%', '%,$amount,%', '%,$amount]', '[$amount]'];
+    final bySms = await _sqliteService.getCount(
+      'forwarded',
+      args: args,
+      appendQuery:
+          'WHERE (amounts LIKE ? OR amounts LIKE ? OR amounts LIKE ? OR amounts LIKE ?)',
+    );
+    if (bySms > 0) return true;
+    final byDevice = await _sqliteService.getCount(
+      'forwardingDevices',
+      args: args,
+      appendQuery:
+          'WHERE (amounts_to_forward LIKE ? OR amounts_to_forward LIKE ? OR amounts_to_forward LIKE ? OR amounts_to_forward LIKE ?)',
+    );
+    return byDevice > 0;
+  }
+
+  /// A payment of [amount] from [number] adds to that customer's open
+  /// Second Attempt / Unavailable Offer rows of today and yesterday (the
+  /// customer was asked to add a little: 20, then 1, is treated as 21).
+  ///
+  /// Tried in order, the first that has an offer or a forwarding rule wins:
+  /// every open row plus this payment (several small payments), then each
+  /// open row on its own plus this payment, newest first (the reply asked
+  /// to top up one transaction). The rows used are removed; the payment
+  /// then continues as the sum, locally or wherever forwarding sends it.
+  ///
+  /// Returns the offer lookup for the amount used, then that amount (index
+  /// 6) and whether open rows were combined (index 7). Index 3 is true when
+  /// the amount can be served.
   Future<List<dynamic>> unavailableAmountCanCompound(
     int amount,
     int number,
   ) async {
-    int yesterdayMidnight = getTodayMidnightMillis() - 86400000;
-    List<Map<String, dynamic>> rawStuff = await _sqliteService.queryCustom(
+    final paid = amount;
+    final yesterdayMidnight = getTodayMidnightMillis() - 86400000;
+    final rawStuff = await _sqliteService.queryCustom(
       'transactions',
       'status IN (?, ?) AND number = ? AND timeStamp >= ? AND '
           'COALESCE(awaitingTopUp, 0) != 1 AND '
-          "COALESCE(pataMoreJobId, '') = ''",
+          "COALESCE(pataMoreJobId, '') = '' AND "
+          // Not while it is being redone (midnight retry), and not a job
+          // another phone forwarded here: its customer pays that phone.
+          "COALESCE(retryState, 'ready') NOT IN ('claimed', 'dispatching') AND "
+          "COALESCE(forwardingSenderDeviceName, '') = ''",
       [
         TransactionStatuses.secondAttempt,
         TransactionStatuses.unavailableOffer,
         number,
         yesterdayMidnight
       ],
-      columns: ['id', 'amount', 'simSubId', 'canRetry'],
+      columns: ['id', 'amount', 'simSubId', 'canRetry', 'status'],
+      orderBy: 'timeStamp DESC, id DESC',
     );
 
-    for (var stuff in rawStuff) {
-      amount += (stuff['amount'] ?? 0) as int;
-    }
+    int amountOf(Map<String, dynamic> row) =>
+        int.tryParse(row['amount']?.toString() ?? '') ?? 0;
 
-    int fromSim = rawStuff.isNotEmpty ? rawStuff.first['simSubId'] : 0;
-
-    List reply =
-        (await get0USSDToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive(
-      amount,
-      number,
-      fromSim,
-    ));
-
-    bool canForward = (await _sqliteService.getCount(
-          'forwarded',
-          args: [
-            '[$amount,%',
-            '%,$amount,%',
-            '%,$amount]',
-            '[$amount]',
-          ],
-          appendQuery:
-              'WHERE (amounts LIKE ? OR amounts LIKE ? OR amounts LIKE ? OR amounts LIKE ?)',
-        )) >
-        0;
-
-    bool canForwardToDevices = (await _sqliteService.getCount(
-          'forwardingDevices',
-          args: [
-            '[$amount,%',
-            '%,$amount,%',
-            '%,$amount]',
-            '[$amount]',
-          ],
-          appendQuery:
-              'WHERE (amounts_to_forward LIKE ? OR amounts_to_forward LIKE ? OR amounts_to_forward LIKE ? OR amounts_to_forward LIKE ?)',
-        )) >
-        0;
-
-    canForward = canForward || canForwardToDevices;
-
-    // delete the entries from transactions
-    if (rawStuff.isNotEmpty && (reply[3] || canForward)) {
-      reply[3] = true;
-      await _sqliteService.deleteWhere(
-        'transactions',
-        'id IN (${rawStuff.map((e) => e['id']).join(',')})',
-        [],
+    if (rawStuff.isEmpty) {
+      final reply =
+          await get0USSDToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive(
+        paid,
+        number,
+        0,
       );
+      return [...reply, paid, false];
     }
 
-    return [
-      ...reply,
-      amount,
-      rawStuff.isNotEmpty,
+    final options = <List<Map<String, dynamic>>>[
+      rawStuff,
+      if (rawStuff.length > 1) for (final row in rawStuff) [row],
     ];
+    List<dynamic>? firstAttempt;
+    for (final rows in options) {
+      final total = rows.fold<int>(paid, (sum, row) => sum + amountOf(row));
+      final fromSim =
+          int.tryParse(rows.first['simSubId']?.toString() ?? '') ?? 0;
+      final reply =
+          await get0USSDToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive(
+        total,
+        number,
+        fromSim,
+      );
+      firstAttempt ??= [...reply, total, true];
+      if (reply[3] || await _amountHasForwardingRule(total)) {
+        reply[3] = true;
+        await _sqliteService.deleteWhere(
+          'transactions',
+          'id IN (${List.filled(rows.length, '?').join(',')})',
+          rows.map((row) => row['id']).toList(),
+        );
+        debugPrint(
+          'COMPOUND: payment=$paid + rows=${rows.map((r) => '${r['id']}:'
+              '${r['status']}:${amountOf(r)}').join(',')} -> $total',
+        );
+        return [...reply, total, true];
+      }
+    }
+    // Nothing combines: report the full sum as not servable.
+    firstAttempt![3] = false;
+    return firstAttempt;
   }
 
   /// Phone A: a forwarded Second Attempt with no target offer accepts a
@@ -3754,10 +3788,12 @@ class TransactionController {
             const Duration(days: 1).inMilliseconds,
       ],
       columns: ['id', 'amount'],
+      // Several open: the customer answers the latest reply.
+      orderBy: 'timeStamp DESC, id DESC',
+      limit: 1,
     );
-    // Ambiguous: leave the payment to the normal pipeline.
-    if (open.length != 1) return;
-    final original = int.tryParse(open.single['amount']?.toString() ?? '');
+    if (open.isEmpty) return;
+    final original = int.tryParse(open.first['amount']?.toString() ?? '');
     if (original == null) return;
     final fixed = await _sqliteService.updateStuff(
       {
@@ -3765,11 +3801,11 @@ class TransactionController {
         'targetAmount': combinedTransactionAmount(original, amount),
       },
       'id = ? AND awaitingTopUp = 1 AND requiredTopUp IS NULL',
-      [open.single['id']],
+      [open.first['id']],
       'transactions',
     );
     debugPrint(
-      'SECOND ATTEMPT TOP-UP: original=${open.single['id']} '
+      'SECOND ATTEMPT TOP-UP: original=${open.first['id']} '
       'topUp=$amount target=${original + amount} fixed=$fixed',
     );
   }
@@ -7330,10 +7366,43 @@ class TransactionController {
     return code;
   }
 
+  /// Tail of the queue that runs Safaricom SMS matching one message at a
+  /// time, so confirmations arriving milliseconds apart cannot both pick the
+  /// same transaction before either one is saved.
+  static Future<void> _safaricomMatchingTail = Future.value();
+  static final Object _safaricomMatchingZoneKey = Object();
+
+  /// Runs [action] after every Safaricom SMS before it has been matched.
+  /// Re-entrant: matching that itself matches (a retry of unresolved
+  /// messages) runs straight away.
+  Future<void> _serializedSafaricomMatching(Future<void> Function() action) {
+    if (Zone.current[_safaricomMatchingZoneKey] == true) return action();
+    final previous = _safaricomMatchingTail;
+    final done = Completer<void>();
+    _safaricomMatchingTail = done.future;
+    return previous
+        .then((_) => runZoned(
+              action,
+              zoneValues: {_safaricomMatchingZoneKey: true},
+            ))
+        .whenComplete(done.complete);
+  }
+
   Future<void> updateWithMessage(
     TransactionMessage smsMessage, {
     bool retryUnresolvedMessages = true,
     bool notifyReplies = true,
+  }) =>
+      _serializedSafaricomMatching(() => _updateWithMessage(
+            smsMessage,
+            retryUnresolvedMessages: retryUnresolvedMessages,
+            notifyReplies: notifyReplies,
+          ));
+
+  Future<void> _updateWithMessage(
+    TransactionMessage smsMessage, {
+    required bool retryUnresolvedMessages,
+    required bool notifyReplies,
   }) async {
     final confirmationBody = smsMessage.body ?? '';
     if (isInactiveLineFailureMessage(confirmationBody)) {
@@ -7390,10 +7459,12 @@ class TransactionController {
       );
 
       final recipientMatch = RegExp(
-        r'\bto\s+([+\d\s().-]*\*{2,})',
+        r'\bto\s+([+\d\s().-]*\*{2,})(\d*)',
         caseSensitive: false,
       ).firstMatch(confirmationBody);
       final maskedRecipient = recipientMatch?.group(1) ?? '';
+      // Digits shown after the mask (0712***678): the number must end so.
+      final visibleRecipientSuffix = recipientMatch?.group(2) ?? '';
       var visibleRecipientPrefix = normalizeIncomingCallNumber(
         maskedRecipient.replaceAll('*', ''),
       );
@@ -7419,6 +7490,13 @@ class TransactionController {
         debugPrint(
           'SAFARICOM CONFIRMATION: missing SMS timestamp; leaving unresolved',
         );
+        return;
+      }
+      if (await _sqliteService.isSafaricomMessageResolved(
+        body: confirmationBody,
+        smsTimestamp: smsTimestamp,
+      )) {
+        debugPrint('SAFARICOM CONFIRMATION: SMS already applied; ignored');
         return;
       }
 
@@ -7494,11 +7572,10 @@ class TransactionController {
 
       final candidates = <Map<String, dynamic>>[];
       for (final transaction in amountAndStatusMatches) {
-        final transactionTimestamp = int.tryParse(
-          transaction['timeStamp']?.toString() ?? '',
-        );
+        // The latest dial: a redo counts from when it was sent again.
+        final transactionTimestamp = safaricomDispatchTimeOf(transaction);
         const timestampCorrelationWindowMs = 2 * 60 * 1000;
-        if (transactionTimestamp == null ||
+        if (transactionTimestamp <= 0 ||
             (transactionTimestamp - smsTimestamp).abs() >
                 timestampCorrelationWindowMs) {
           debugPrint(
@@ -7517,10 +7594,22 @@ class TransactionController {
           normalizedNumber = '0$normalizedNumber';
         }
 
-        if (!normalizedNumber.startsWith(visibleRecipientPrefix)) {
+        if (!normalizedNumber.startsWith(visibleRecipientPrefix) ||
+            (visibleRecipientSuffix.isNotEmpty &&
+                !normalizedNumber.endsWith(visibleRecipientSuffix))) {
           debugPrint(
             'SAFARICOM CONFIRMATION: rejecting candidate '
-            'id=${transaction['id']} due to recipient prefix',
+            'id=${transaction['id']} due to recipient prefix/suffix',
+          );
+          continue;
+        }
+        // The SMS states the offer price: a different amount is another
+        // transaction.
+        if (amount != null &&
+            int.tryParse(transaction['amount']?.toString() ?? '') != amount) {
+          debugPrint(
+            'SAFARICOM CONFIRMATION: rejecting candidate '
+            'id=${transaction['id']} due to amount',
           );
           continue;
         }
@@ -7531,23 +7620,25 @@ class TransactionController {
         'SAFARICOM CONFIRMATION: eligible candidates=${candidates.length}',
       );
 
-      if (candidates.length != 1) {
-        if (candidates.isEmpty) {
-          debugPrint(
-            'SAFARICOM CONFIRMATION: ambiguous alternative jobs cannot be '
-            'safely matched from a masked recipient; leaving unresolved',
-          );
-        }
+      // Several rows can match a masked number in a burst; serve them in
+      // dial order, one SMS each (see pickSafaricomTransactionCandidate).
+      final picked = pickSafaricomTransactionCandidate(
+        candidates,
+        message: confirmationBody,
+        smsTimestamp: smsTimestamp,
+        simSubId: smsMessage.subscriptionId,
+      );
+      if (picked == null) {
         debugPrint(
           candidates.isEmpty
               ? 'SAFARICOM CONFIRMATION: zero candidates; leaving unresolved'
-              : 'SAFARICOM CONFIRMATION: multiple candidates; '
-                  'leaving unresolved',
+              : 'SAFARICOM CONFIRMATION: every candidate already has its '
+                  'confirmation; leaving unresolved',
         );
         return;
       }
 
-      final candidate = candidates.first;
+      final candidate = picked;
       final transactionId = candidate['id'];
       final previousStatus = candidate['status']?.toString() ?? '';
       debugPrint(
@@ -7589,6 +7680,10 @@ class TransactionController {
           updatedStatus == TransactionStatuses.doneConfirmed) {
         debugPrint(
           'SAFARICOM CONFIRMATION: confirmed transaction=$transactionId',
+        );
+        await _sqliteService.resolveSafaricomMessage(
+          body: confirmationBody,
+          smsTimestamp: smsTimestamp,
         );
         await _releaseInactiveLineFailureOf(transactionId);
         final forwardingJobId = candidate['forwardingJobId']?.toString() ?? '';
@@ -7716,6 +7811,15 @@ class TransactionController {
       );
       return;
     }
+    // The same SMS seen again (same timestamp and text) was applied already;
+    // applying it again would confirm a second transaction with it.
+    if (await _sqliteService.isSafaricomMessageResolved(
+      body: body,
+      smsTimestamp: smsTimestamp,
+    )) {
+      debugPrint('SAFARICOM CONFIRMATION: SMS already applied; ignored');
+      return;
+    }
 
     const confirmationWindowMs = 20 * 60 * 1000;
     final eligibleStatuses = [
@@ -7760,6 +7864,7 @@ class TransactionController {
         'forwardingJobId',
         'forwardingSenderDeviceName',
         'firstFailedTimeStamp',
+        'retryState',
       ],
     );
 
@@ -7797,7 +7902,26 @@ class TransactionController {
           .toList();
     }
 
-    final uniqueCandidate = uniqueSafaricomTransactionCandidate(candidates);
+    // Every candidate matches what the SMS says; when several do (a burst
+    // of confirmations, a redo next to its original, a customer served
+    // twice) pick the one this SMS belongs to instead of leaving them all
+    // pending. Once the window for a not-yet-stored dial has passed, an SMS
+    // only an already-confirmed row matches is given to it so it stops
+    // being retried.
+    final uniqueCandidate = pickSafaricomTransactionCandidate(
+      candidates,
+      message: body,
+      smsTimestamp: smsTimestamp,
+      simSubId: smsMessage.subscriptionId,
+      allowConfirmedFallback: DateTime.now().millisecondsSinceEpoch -
+              smsTimestamp >
+          confirmationWindowMs,
+    );
+    debugPrint(
+      'SAFARICOM CONFIRMATION: candidates=${candidates.length} '
+      'picked=${uniqueCandidate?['id']} code=$code '
+      'recipient=$recipientNumber amount=$confirmationAmount',
+    );
     if (uniqueCandidate == null) {
       if (candidates.isEmpty &&
           !acknowledgedWithoutRecipient &&
@@ -8504,9 +8628,21 @@ class TransactionController {
     int timestamp24HoursAgo = DateTime.now().millisecondsSinceEpoch -
         Duration(hours: 24).inMilliseconds;
 
-    List<Map<String, dynamic>> failedRecommendations = await _sqliteService
-        .queryCustom('transactions', 'status = ? AND timestamp > ?',
-            [TransactionStatuses.secondAttempt, timestamp24HoursAgo]);
+    // Not redone here: a forwarded Second Attempt the destination phone
+    // reported back (pataMoreJobId; that phone redoes it itself), and one the
+    // customer already topped up (it continued as the combined amount).
+    // Oldest first, so the dials and their confirmations keep one order.
+    List<Map<String, dynamic>> failedRecommendations =
+        await _sqliteService.queryCustom(
+      'transactions',
+      'status = ? AND timestamp > ? AND '
+          "COALESCE(pataMoreJobId, '') = '' AND "
+          "COALESCE(topUpTransactionId, '') = '' AND "
+          'NOT EXISTS (SELECT 1 FROM transactions child '
+          'WHERE child.parentTransactionId = transactions.id)',
+      [TransactionStatuses.secondAttempt, timestamp24HoursAgo],
+      orderBy: 'timeStamp ASC, id ASC',
+    );
 
     for (var recommendation in failedRecommendations) {
       final originalId = int.tryParse(recommendation['id']?.toString() ?? '');
@@ -8707,10 +8843,16 @@ class TransactionController {
     purgeTransaction.id = toMergeId;
     mergedTransaction['id'] = toMergeId;
 
-    await _sqliteService.mergeTransactionUnlessSafaricomSuccess(
+    final merged = await _sqliteService.mergeTransactionUnlessSafaricomSuccess(
       toMergeId,
       toPurgeId,
       mergedTransaction,
     );
+    if (!merged) {
+      await _sqliteService.foldRedoIntoConfirmedOriginal(
+        originalId: toMergeId,
+        redoId: toPurgeId,
+      );
+    }
   }
 }

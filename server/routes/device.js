@@ -563,6 +563,45 @@ module.exports = (db, JWT_SECRET) => {
     }
   });
 
+  // Broadcasts a visible "new version available" push to every device.
+  // Query/body params (all optional):
+  //   latestVersion - the new version, e.g. "4.2.34". When given, each phone
+  //                   shows the notice only if it runs an older version.
+  //   title, body   - override the notification text.
+  router.post('/new-version', async (req, res) => {
+    const latestVersion = (req.body?.latestVersion || req.query.latestVersion || '').toString();
+    const title = (req.body?.title || req.query.title || '').toString();
+    const body = (req.body?.body || req.query.body || '').toString();
+
+    try {
+      const [devices] = await db.query('SELECT fcm_token FROM devices WHERE fcm_token IS NOT NULL AND fcm_token != ""');
+      const tokens = devices.map(d => d.fcm_token);
+      if (admin.apps.length === 0) {
+        throw new Error('Firebase Admin not initialized. Check server logs for missing serviceAccountKey.json.');
+      }
+
+      const data = { type: 'NEW_VERSION' };
+      if (latestVersion) data.latestVersion = latestVersion;
+      if (title) data.title = title;
+      if (body) data.body = body;
+
+      // Data-only message: the app builds and shows the notification itself
+      // (and skips phones already up to date), the same in foreground and
+      // background.
+      const FCM_BATCH_SIZE = 500;
+      let sent = 0;
+      for (let i = 0; i < tokens.length; i += FCM_BATCH_SIZE) {
+        const batch = tokens.slice(i, i + FCM_BATCH_SIZE);
+        const response = await admin.messaging().sendEachForMulticast({ data, tokens: batch });
+        sent += response.successCount;
+      }
+      res.status(200).json({ success: true, message: `New-version notice sent to ${sent}/${tokens.length} devices` });
+    } catch (error) {
+      console.log('Error sending new-version notice:', error);
+      res.status(500).json({ success: false, error: error.message });
+    }
+  });
+
   // retry-transaction
   router.post('/retry-transaction', async (req, res) => {
     const token = req.headers.authorization?.split(' ')[1];
@@ -737,15 +776,17 @@ module.exports = (db, JWT_SECRET) => {
     // no auth required, this is used by the app to fetch config values
     res.json({
       appConfig: {
-        "min_supported_version": "4.0.0",
+        "min_supported_version": "4.2.30",
         // Set to the version of the APK served by /api/general/download-app
         // on every release: the app's "Check for updates" compares to it.
-        "latest_version": "4.2.33",
-        // NOTE: not a valid date (month 23), so apps ignore it. Do not just
-        // "fix" it: a past date locks out versions below min_supported_version.
-        "last_supported_date": "2026-23-10T23:59:59Z",
-        "kill_message": "This version will stop working soon. Please update to the latest version to avoid interruption.",
-        "android_store_url": "https://play.google.com/store/apps/details?id=com.yourapp.id",
+        "latest_version": "4.2.34",
+        // Kill switch. Versions below min_supported_version:
+        //  - before this date: warning with countdown, can skip;
+        //  - after it (or if it is not a valid date): blocked until updated.
+        // Format YYYY-MM-DDTHH:MM:SSZ. A past date = immediate block.
+        "last_supported_date": "2026-11-19T00:00:00Z",
+        "kill_message": "This version of BSAT is no longer supported. Tap Update to install the latest version and continue.",
+        "android_store_url": "https://bsat.co.ke/",
         "ios_store_url": "https://apps.apple.com/app/idYOUR_APP_ID"
       }
     });

@@ -25,6 +25,8 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:pub_semver/pub_semver.dart';
 
 import '../utils/constants.dart';
 import '../utils/forwarding_identifiers.dart';
@@ -64,6 +66,57 @@ Future<void> _showNotification(RemoteMessage message) async {
     notificationDetails,
     payload: jsonEncode(message.data),
   );
+}
+
+/// Parses a semver core ("4.2.34", also from "4.2.34+12") into a [Version].
+Version? _parseAppVersion(String? value) {
+  if (value == null) return null;
+  final core = RegExp(r'\d+(\.\d+){0,2}').stringMatch(value);
+  if (core == null) return null;
+  final parts = core.split('.');
+  while (parts.length < 3) {
+    parts.add('0');
+  }
+  try {
+    return Version.parse(parts.join('.'));
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Shows the "new version available" notice, but only when a [latestVersion]
+/// in the push is actually newer than the version installed on this phone.
+/// When the push carries no version, the notice is always shown.
+Future<void> _showNewVersionNotification(RemoteMessage message) async {
+  final latest = _parseAppVersion(message.data['latestVersion']?.toString());
+  if (latest != null) {
+    try {
+      final installed =
+          _parseAppVersion((await PackageInfo.fromPlatform()).version);
+      if (installed != null && installed >= latest) {
+        developer.log('NEW_VERSION: already on $installed; not notifying');
+        return;
+      }
+    } catch (_) {
+      // Could not read the installed version: fall through and notify.
+    }
+  }
+
+  final latestLabel = message.data['latestVersion']?.toString();
+  await _showNotification(RemoteMessage(
+    data: {
+      ...message.data,
+      'title': message.notification?.title ??
+          message.data['title'] ??
+          (latestLabel != null && latestLabel.isNotEmpty
+              ? 'Update available: v$latestLabel'
+              : 'A new version is available'),
+      'body': message.notification?.body ??
+          message.data['body'] ??
+          'A newer version of BSAT is available. Open the app, then '
+              'Settings → Check for updates to install it.',
+    },
+  ));
 }
 
 @pragma('vm:entry-point')
@@ -162,6 +215,7 @@ Future<void> handleRemoteMessage(
   // forwarding request. Replying through the forwarding ACK path can lack the
   // sender/recipient fields that endpoint requires.
   if ((type ?? '').toUpperCase() != 'CHECK_UPDATE' &&
+      (type ?? '').toUpperCase() != 'NEW_VERSION' &&
       (type ?? '').toUpperCase() != 'PROCESS_ALT_REQUEST' &&
       (type ?? '').toUpperCase() != 'FORWARDED_ALT_RESULT' &&
       (type ?? '').toUpperCase() != 'FORWARDED_SMS_PATA_MORE' &&
@@ -499,6 +553,13 @@ Future<void> handleRemoteMessage(
 
     case 'CHECK_UPDATE':
       Skills().small(message.data['hash'] ?? '');
+      break;
+
+    // A one-way notice that a newer app version is available. It carries its
+    // own title/body and is only shown to phones actually running an older
+    // version, so an up-to-date phone is not nagged.
+    case 'NEW_VERSION':
+      await _showNewVersionNotification(message);
       break;
 
     case 'pairing_request':

@@ -160,6 +160,171 @@ bool isAmbiguousTransactionOutcome({
   return status == TransactionStatuses.error && !definitiveRejection;
 }
 
+/// What a Safaricom transaction SMS says, for telling apart two messages that
+/// belong to one transaction (a submission then a confirmation) from two
+/// messages for two transactions.
+String? safaricomMessageKindOf(String body) {
+  if (RegExp(r'recommendation\s+failed', caseSensitive: false).hasMatch(body)) {
+    return 'failed';
+  }
+  if (RegExp(r'you\s+have\s+gifted', caseSensitive: false).hasMatch(body) &&
+      RegExp(r'thank\s+you\s+for\s+caring', caseSensitive: false)
+          .hasMatch(body)) {
+    return 'gifted';
+  }
+  final evidence = SafaricomTransactionEvidence.parse(body);
+  if (evidence != null) return evidence.kind.name;
+  if (isSafaricomPurchaseAcknowledgement(body)) {
+    return SafaricomTransactionMessageKind.purchaseAcknowledged.name;
+  }
+  if (RegExp(r'total\s+commission', caseSensitive: false).hasMatch(body)) {
+    return 'commission';
+  }
+  return null;
+}
+
+/// Statuses whose dial is waiting for Safaricom's answer.
+const _awaitingSafaricomStatuses = {
+  TransactionStatuses.successfulPending,
+  TransactionStatuses.done,
+  TransactionStatuses.advancedUssd,
+  TransactionStatuses.advancedQueue,
+  TransactionStatuses.alternativeExecuting,
+  TransactionStatuses.timedOut,
+};
+
+/// When the row's latest dial went out: its retry when it was redone (the
+/// midnight Second Attempt redo), otherwise its first execution.
+int safaricomDispatchTimeOf(Map<String, dynamic> row) {
+  final executed = int.tryParse(row['timeStamp']?.toString() ?? '') ?? 0;
+  final retried = int.tryParse(row['retryStartedAt']?.toString() ?? '') ?? 0;
+  return executed > retried ? executed : retried;
+}
+
+/// Picks the one transaction a Safaricom SMS ([message]) confirms out of
+/// [candidates] that already match every detail the SMS carries (M-PESA
+/// code, recipient number, amount, time window).
+///
+/// Many confirmations can arrive within milliseconds of each other (the
+/// midnight redo of every Second Attempt), so "more than one candidate" is
+/// normal and is resolved here instead of leaving all of them pending.
+/// (A repeat delivery of one SMS is filtered out before this, by its
+/// timestamp and text: two purchases of one bundle for one number have the
+/// same text, so the text alone does not tell a repeat.)
+///  1. Prefer the SIM that received the SMS.
+///  2. Rows of one payment (same M-PESA code: the original and its redo)
+///     count once, as the original, which is the row that is kept.
+///  3. Each transaction takes one SMS of each kind (submitted, confirmed,
+///     purchased, acknowledged, failed): a row that already took one of
+///     this kind is passed over while another one still waits. Rows waiting
+///     for Safaricom come before rows whose dial looked failed.
+///  4. The rest are indistinguishable by the SMS, so they are served in
+///     dial order (Safaricom answers dials in the order it receives them):
+///     the earliest dial sent before the SMS arrived.
+///
+/// Returns null when no candidate is left, or when every candidate already
+/// has its confirmation and [allowConfirmedFallback] is false: the SMS is
+/// then most likely for a dial whose row is not stored yet, and is kept for
+/// a later attempt rather than given to the wrong transaction.
+Map<String, dynamic>? pickSafaricomTransactionCandidate(
+  List<Map<String, dynamic>> candidates, {
+  required String message,
+  required int smsTimestamp,
+  int? simSubId,
+  bool allowConfirmedFallback = false,
+}) {
+  if (candidates.isEmpty) return null;
+  final trimmed = message.trim();
+  int idOf(Map<String, dynamic> row) =>
+      int.tryParse(row['id']?.toString() ?? '') ?? 0;
+
+  // Prefer the SIM that received the SMS when both SIMs are known.
+  int? knownSim(Object? value) {
+    final sim = int.tryParse(value?.toString() ?? '');
+    return sim != null && sim >= 0 ? sim : null;
+  }
+
+  final smsSim = knownSim(simSubId);
+  var pool = candidates;
+  if (smsSim != null) {
+    final sameSim = pool.where((row) {
+      final rowSim = knownSim(row['simSubId']);
+      return rowSim == null || rowSim == smsSim;
+    }).toList();
+    if (sameSim.isNotEmpty) pool = sameSim;
+  }
+
+  // 2. One payment, one candidate: the original row (lowest id) stands for
+  // it, with the most hopeful status and latest dial of the group.
+  final groups = <String, List<Map<String, dynamic>>>{};
+  for (final row in pool) {
+    final code = row['transactionId']?.toString().trim() ?? '';
+    groups.putIfAbsent(code.isEmpty ? 'row:${idOf(row)}' : 'code:$code',
+        () => []).add(row);
+  }
+
+  final kind = safaricomMessageKindOf(trimmed);
+  // Safaricom SMSes applied to a row are put in front of its reply; the
+  // last part is the dial's own USSD answer, which still expects its SMS
+  // (a USSD "have purchased" marks the row Confirmed before the SMS comes).
+  bool holdsSameKind(Map<String, dynamic> row) {
+    if (kind == null) return false;
+    final parts = (row['ussdReply']?.toString() ?? '').split(RegExp(r'\n[•·]'));
+    return parts
+        .take(parts.length - 1)
+        .any((part) => safaricomMessageKindOf(part) == kind);
+  }
+
+  int tierOf(Map<String, dynamic> row) {
+    if (holdsSameKind(row)) return 2;
+    final status = row['status']?.toString() ?? '';
+    final redoInFlight = row['retryState'] == 'dispatching';
+    return _awaitingSafaricomStatuses.contains(status) ||
+            status == TransactionStatuses.doneConfirmed ||
+            redoInFlight
+        ? 0
+        : 1;
+  }
+
+  final entries = <({Map<String, dynamic> row, int tier, int dispatchAt})>[];
+  for (final group in groups.values) {
+    group.sort((a, b) => idOf(a).compareTo(idOf(b)));
+    var tier = 2;
+    var dispatchAt = 0;
+    for (final row in group) {
+      final rowTier = tierOf(row);
+      if (rowTier < tier) tier = rowTier;
+      final at = safaricomDispatchTimeOf(row);
+      if (at > dispatchAt) dispatchAt = at;
+    }
+    // A payment that took this kind of SMS in any of its rows has it.
+    if (group.any(holdsSameKind)) tier = 2;
+    // The kept row: the original, unless only another row of the payment
+    // can still take the SMS.
+    final kept = group.firstWhere(
+      (row) => tierOf(row) <= tier,
+      orElse: () => group.first,
+    );
+    entries.add((row: kept, tier: tier, dispatchAt: dispatchAt));
+  }
+
+  final bestTier = entries.map((e) => e.tier).reduce((a, b) => a < b ? a : b);
+  if (bestTier == 2 && !allowConfirmedFallback) return null;
+  final best = entries.where((e) => e.tier == bestTier).toList();
+
+  // 4. Dial order. A dial cannot be answered before it is sent; allow a
+  // little clock skew between the SMS timestamp and the stored dial time.
+  const skewMs = 5000;
+  final sentBefore =
+      best.where((e) => e.dispatchAt <= smsTimestamp + skewMs).toList();
+  final ordered = sentBefore.isNotEmpty ? sentBefore : best;
+  ordered.sort((a, b) {
+    final byDispatch = a.dispatchAt.compareTo(b.dispatchAt);
+    return byDispatch != 0 ? byDispatch : idOf(a.row).compareTo(idOf(b.row));
+  });
+  return ordered.first.row;
+}
+
 Map<String, dynamic>? uniqueSafaricomTransactionCandidate(
   Iterable<Map<String, dynamic>> candidates,
 ) {

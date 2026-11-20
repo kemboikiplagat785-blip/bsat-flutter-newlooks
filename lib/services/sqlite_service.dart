@@ -3158,12 +3158,100 @@ class SQLiteService {
           retryState == 'dispatching') {
         return false;
       }
+      // [replacement] was read before this transaction; a Safaricom SMS
+      // matched to the replacement row since then is kept, not overwritten
+      // by the older copy.
+      final current = await txn.query(
+        'transactions',
+        columns: ['status', 'ussdReply'],
+        where: 'id = ?',
+        whereArgs: [replacementTransactionId],
+        limit: 1,
+      );
+      final currentStatus = current.firstOrNull?['status']?.toString();
+      final row = Map<String, dynamic>.of(replacement);
+      if ((currentStatus == TransactionStatuses.doneConfirmed ||
+              currentStatus == TransactionStatuses.successfulPending) &&
+          row['status'] != TransactionStatuses.doneConfirmed) {
+        row['status'] = currentStatus;
+        row['ussdReply'] = current.first['ussdReply'];
+        row['canRetry'] = 0;
+      }
       await txn.delete(
         'transactions',
         where: 'id IN (?, ?)',
         whereArgs: [replacedTransactionId, replacementTransactionId],
       );
-      await txn.insert('transactions', replacement);
+      await txn.insert('transactions', row);
+      return true;
+    });
+  }
+
+  /// After a redo of [originalId] (same M-PESA payment, new row [redoId]) when
+  /// the original already holds Safaricom success and so was not replaced:
+  /// the redo row is a second copy of one payment and would stay pending
+  /// next to the confirmed original. Any stronger evidence it got (Confirmed
+  /// over Successful(Pending)) moves to the original, then the copy is
+  /// removed. A redo that became its own forwarding job is left alone.
+  Future<bool> foldRedoIntoConfirmedOriginal({
+    required int originalId,
+    required int redoId,
+  }) async {
+    if (originalId == redoId) return false;
+    final db = await database;
+    return db.transaction((txn) async {
+      const columns = [
+        'status',
+        'ussdReply',
+        'transactionId',
+        'forwardingJobId',
+        'retryState',
+      ];
+      final originals = await txn.query('transactions',
+          columns: columns, where: 'id = ?', whereArgs: [originalId], limit: 1);
+      final redos = await txn.query('transactions',
+          columns: columns, where: 'id = ?', whereArgs: [redoId], limit: 1);
+      if (originals.isEmpty || redos.isEmpty) return false;
+      final original = originals.first;
+      final redo = redos.first;
+      final originalStatus = original['status']?.toString();
+      if (originalStatus != TransactionStatuses.successfulPending &&
+          originalStatus != TransactionStatuses.doneConfirmed) {
+        return false;
+      }
+      final code = original['transactionId']?.toString() ?? '';
+      if (code.isEmpty || redo['transactionId']?.toString() != code) {
+        return false;
+      }
+      final redoJob = redo['forwardingJobId']?.toString() ?? '';
+      if (redoJob.isNotEmpty &&
+          redoJob != (original['forwardingJobId']?.toString() ?? '')) {
+        return false;
+      }
+      if (redo['retryState'] == 'claimed' ||
+          redo['retryState'] == 'dispatching') {
+        return false;
+      }
+      if (redo['status'] == TransactionStatuses.doneConfirmed &&
+          originalStatus != TransactionStatuses.doneConfirmed) {
+        final redoReply = redo['ussdReply']?.toString() ?? '';
+        final originalReply = original['ussdReply']?.toString() ?? '';
+        await txn.update(
+          'transactions',
+          {
+            'status': TransactionStatuses.doneConfirmed,
+            'canRetry': 0,
+            'ussdReply': redoReply.isEmpty || originalReply.contains(redoReply)
+                ? originalReply
+                : originalReply.isEmpty
+                    ? redoReply
+                    : '$redoReply\n•\n$originalReply',
+          },
+          where: 'id = ?',
+          whereArgs: [originalId],
+        );
+      }
+      await txn.delete('transactions', where: 'id = ?', whereArgs: [redoId]);
       return true;
     });
   }
@@ -3453,17 +3541,55 @@ class SQLiteService {
     );
   }
 
+  /// Marks the SMS (its timestamp and text) as applied to a transaction,
+  /// recording it if it was matched on first sight, so a repeat delivery of
+  /// the same SMS is not applied to a second transaction.
   Future<void> resolveSafaricomMessage({
     required String body,
     required int smsTimestamp,
   }) async {
     final db = await database;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final key = _safaricomMessageKey(body, smsTimestamp);
+    await db.insert(
+      'safaricomTransactionMessages',
+      {
+        'messageKey': key,
+        'body': body,
+        'smsTimestamp': smsTimestamp,
+        'receivedAt': now,
+        'resolvedAt': now,
+      },
+      conflictAlgorithm: ConflictAlgorithm.ignore,
+    );
     await db.update(
       'safaricomTransactionMessages',
-      {'resolvedAt': DateTime.now().millisecondsSinceEpoch},
-      where: 'messageKey = ?',
-      whereArgs: [_safaricomMessageKey(body, smsTimestamp)],
+      {'resolvedAt': now},
+      where: 'messageKey = ? AND resolvedAt IS NULL',
+      whereArgs: [key],
     );
+    // A repeat comes within minutes; a week of applied SMSes is plenty.
+    await db.delete(
+      'safaricomTransactionMessages',
+      where: 'resolvedAt IS NOT NULL AND resolvedAt < ?',
+      whereArgs: [now - const Duration(days: 7).inMilliseconds],
+    );
+  }
+
+  /// Whether this exact SMS (timestamp and text) was already applied.
+  Future<bool> isSafaricomMessageResolved({
+    required String body,
+    required int smsTimestamp,
+  }) async {
+    final db = await database;
+    final rows = await db.query(
+      'safaricomTransactionMessages',
+      columns: ['id'],
+      where: 'messageKey = ? AND resolvedAt IS NOT NULL',
+      whereArgs: [_safaricomMessageKey(body, smsTimestamp)],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
   }
 
   /// Reconciles Safaricom evidence without allowing a weaker submission event

@@ -126,7 +126,7 @@ void main() {
     expect(await sqlite.claimTransactionRetry(firstTransactionId), 1);
   });
 
-  test('unresolved evidence is replayed after a unique safe match appears',
+  test('evidence matching two transactions goes to the first dial, once',
       () async {
     final db = await sqlite.database;
     const message = 'Recommendation for 0712345678 submitted successfully';
@@ -153,8 +153,9 @@ void main() {
       retryUnresolvedMessages: false,
       notifyReplies: false,
     );
+    // Both match the SMS; it is given to the first dial, not left unused.
     expect((await _readTransaction(sqlite, firstId))['status'],
-        TransactionStatuses.error);
+        TransactionStatuses.successfulPending);
     expect((await _readTransaction(sqlite, secondId))['status'],
         TransactionStatuses.error);
 
