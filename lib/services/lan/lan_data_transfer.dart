@@ -29,6 +29,115 @@ class LanDataImportResult {
 String lanDataSetLabel(String dataset) =>
     dataset == LanDataSets.replies ? 'My Replies' : 'Clients';
 
+/// Where a download of My Replies or Clients is.
+enum DataTransferStage {
+  /// Asking the other phone.
+  requesting,
+
+  /// Online: the request was sent; the other phone has not answered yet.
+  waiting,
+
+  /// The data is arriving ([DataTransferProgress.done] of
+  /// [DataTransferProgress.total] parts over LAN; unknown size Online).
+  receiving,
+
+  /// Adding the received items to this phone.
+  adding,
+
+  /// Finished; [DataTransferProgress.added] were added.
+  done,
+
+  /// Stopped; [DataTransferProgress.error] says why.
+  failed,
+}
+
+/// Progress of one download, for a progress bar and its caption.
+class DataTransferProgress {
+  final String dataset;
+  final String deviceName;
+  final DataTransferStage stage;
+
+  /// Parts received or items added so far, of [total]; 0 when unknown.
+  final int done;
+  final int total;
+
+  /// Set when [stage] is [DataTransferStage.done].
+  final int added;
+  final String? error;
+
+  const DataTransferProgress({
+    required this.dataset,
+    required this.deviceName,
+    required this.stage,
+    this.done = 0,
+    this.total = 0,
+    this.added = 0,
+    this.error,
+  });
+
+  bool get isFinished =>
+      stage == DataTransferStage.done || stage == DataTransferStage.failed;
+
+  /// 0..1, or null while the size is unknown (an indeterminate bar).
+  double? get fraction => switch (stage) {
+        DataTransferStage.done => 1,
+        DataTransferStage.receiving || DataTransferStage.adding when total > 0 =>
+          (done / total).clamp(0.0, 1.0),
+        _ => null,
+      };
+
+  int get percent => ((fraction ?? 0) * 100).round();
+
+  String get caption {
+    final label = lanDataSetLabel(dataset);
+    final items = label.toLowerCase();
+    return switch (stage) {
+      DataTransferStage.requesting => 'Asking $deviceName for $label…',
+      DataTransferStage.waiting =>
+        'Request sent. Waiting for $deviceName to send $label…',
+      DataTransferStage.receiving => total > 0
+          ? 'Receiving $label from $deviceName: part $done of $total'
+          : 'Downloading $label from $deviceName…',
+      DataTransferStage.adding => total > 0
+          ? 'Adding $items: $done of $total'
+          : 'Adding $items…',
+      DataTransferStage.done => total > added
+          ? 'Added $added $items from $deviceName. '
+              '${total - added} already on this phone were kept.'
+          : 'Added $added $items from $deviceName.',
+      DataTransferStage.failed => error ?? 'The download did not finish.',
+    };
+  }
+
+  DataTransferProgress copyWith({
+    DataTransferStage? stage,
+    int? done,
+    int? total,
+    int? added,
+    String? error,
+  }) =>
+      DataTransferProgress(
+        dataset: dataset,
+        deviceName: deviceName,
+        stage: stage ?? this.stage,
+        done: done ?? this.done,
+        total: total ?? this.total,
+        added: added ?? this.added,
+        error: error ?? this.error,
+      );
+}
+
+typedef DataTransferProgressCallback = void Function(
+  DataTransferProgress progress,
+);
+
+/// Reports [done] of [total] items added while importing.
+typedef ImportProgressCallback = void Function(int done, int total);
+
+/// How often (in items) an import reports progress; a large import still
+/// reports at least about a hundred times.
+int _progressStep(int total) => total <= 100 ? 1 : (total / 100).ceil();
+
 /// Exports and imports My Replies and Clients as JSON, for LAN transfer.
 class LanDataTransferService {
   LanDataTransferService({SQLiteService? sqliteService})
@@ -82,18 +191,28 @@ class LanDataTransferService {
   /// Adds what this phone does not have yet. Nothing is overwritten or
   /// deleted: an identical reply, or a client with the same phone number,
   /// is kept as it is.
-  Future<LanDataImportResult> importJson(String dataset, String json) async {
+  Future<LanDataImportResult> importJson(
+    String dataset,
+    String json, {
+    ImportProgressCallback? onProgress,
+  }) async {
     final decoded = jsonDecode(json);
     if (decoded is! List) {
       throw const FormatException('not a list');
     }
     final items = decoded.whereType<Map>().toList();
-    return dataset == LanDataSets.replies
-        ? _importReplies(items)
-        : _importClients(items);
+    onProgress?.call(0, items.length);
+    final result = dataset == LanDataSets.replies
+        ? await _importReplies(items, onProgress)
+        : await _importClients(items, onProgress);
+    onProgress?.call(items.length, items.length);
+    return result;
   }
 
-  Future<LanDataImportResult> _importReplies(List<Map> items) async {
+  Future<LanDataImportResult> _importReplies(
+    List<Map> items,
+    ImportProgressCallback? onProgress,
+  ) async {
     await _ensureReplyColumns();
     final existing = await _sqlite.queryAll('replies');
     final seen = {
@@ -116,7 +235,10 @@ class LanDataTransferService {
     } catch (_) {}
 
     var added = 0;
-    for (final item in items) {
+    final step = _progressStep(items.length);
+    for (var i = 0; i < items.length; i++) {
+      if (i % step == 0) onProgress?.call(i, items.length);
+      final item = items[i];
       final condition = int.tryParse(item['condition']?.toString() ?? '');
       final reply = item['reply']?.toString() ?? '';
       if (condition == null || reply.trim().isEmpty) continue;
@@ -138,11 +260,17 @@ class LanDataTransferService {
     return LanDataImportResult(received: items.length, added: added);
   }
 
-  Future<LanDataImportResult> _importClients(List<Map> items) async {
+  Future<LanDataImportResult> _importClients(
+    List<Map> items,
+    ImportProgressCallback? onProgress,
+  ) async {
     final db = await _sqlite.database;
     var added = 0;
+    final step = _progressStep(items.length);
     await db.transaction((txn) async {
-      for (final item in items) {
+      for (var i = 0; i < items.length; i++) {
+        if (i % step == 0) onProgress?.call(i, items.length);
+        final item = items[i];
         final phone = item['phoneNumber']?.toString().trim() ?? '';
         if (phone.isEmpty) continue;
         final id = await txn.insert(
@@ -255,8 +383,20 @@ Future<LanDataImportResult> downloadDataOverLan({
   required String deviceName,
   required String dataset,
   LanDataTransferService? transferService,
+  DataTransferProgressCallback? onProgress,
 }) async {
   final label = lanDataSetLabel(dataset);
+  var progress = DataTransferProgress(
+    dataset: dataset,
+    deviceName: deviceName,
+    stage: DataTransferStage.requesting,
+  );
+  void report(DataTransferProgress next) {
+    progress = next;
+    onProgress?.call(next);
+  }
+
+  report(progress);
   final result = await client.exchange(
     recipientDeviceName: deviceName,
     data: {
@@ -270,7 +410,17 @@ Future<LanDataImportResult> downloadDataOverLan({
         reply.kind == LanMessageKind.dataChunk &&
         int.parse(reply.data['part']!) ==
             int.parse(reply.data['totalParts']!) - 1,
-    onReply: (_, __) async {},
+    onReply: (reply, _) async {
+      if (reply.kind != LanMessageKind.dataChunk) return;
+      final part = int.tryParse(reply.data['part'] ?? '');
+      final total = int.tryParse(reply.data['totalParts'] ?? '');
+      if (part == null || total == null) return;
+      report(progress.copyWith(
+        stage: DataTransferStage.receiving,
+        done: part + 1,
+        total: total,
+      ));
+    },
   );
   if (result.outcome != LanExchangeOutcome.completed) {
     throw LanDataDownloadException(switch (result.outcome) {
@@ -302,6 +452,21 @@ Future<LanDataImportResult> downloadDataOverLan({
       '$label from $deviceName arrived incomplete. Please try again.',
     );
   }
-  return (transferService ?? LanDataTransferService())
-      .importJson(dataset, json);
+  final imported = await (transferService ?? LanDataTransferService())
+      .importJson(
+    dataset,
+    json,
+    onProgress: (done, total) => report(progress.copyWith(
+      stage: DataTransferStage.adding,
+      done: done,
+      total: total,
+    )),
+  );
+  report(progress.copyWith(
+    stage: DataTransferStage.done,
+    done: imported.received,
+    total: imported.received,
+    added: imported.added,
+  ));
+  return imported;
 }

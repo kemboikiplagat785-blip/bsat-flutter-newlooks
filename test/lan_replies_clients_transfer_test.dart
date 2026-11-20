@@ -127,6 +127,50 @@ void main() {
       expect(imports.receivedJson, exported.json);
     }, timeout: const Timeout(Duration(minutes: 3)));
 
+    test('reports every part received, then the import, then the result',
+        () async {
+      final random = Random(3);
+      String digits(int n) =>
+          List.generate(n, (_) => random.nextInt(10)).join();
+      exported.json = jsonEncode([
+        for (var i = 0; i < 6000; i++)
+          {
+            'firstName': 'Client',
+            'lastName': '$i',
+            'phoneNumber': '07${digits(8)}',
+          },
+      ]);
+
+      final seen = <DataTransferProgress>[];
+      final result = await downloadDataOverLan(
+        client: receiver.service,
+        ownDeviceName: 'Phone B',
+        deviceName: 'Phone A',
+        dataset: LanDataSets.clients,
+        transferService: imports,
+        onProgress: seen.add,
+      );
+
+      expect(seen.first.stage, DataTransferStage.requesting);
+      final parts =
+          seen.where((p) => p.stage == DataTransferStage.receiving).toList();
+      expect(parts, isNotEmpty);
+      final total = parts.first.total;
+      expect(total, greaterThan(1), reason: 'needs several parts');
+      expect(parts.map((p) => p.done), [for (var i = 1; i <= total; i++) i]);
+      expect(parts.last.fraction, 1);
+      expect(parts.last.caption, contains('part $total of $total'));
+
+      final adding =
+          seen.where((p) => p.stage == DataTransferStage.adding).toList();
+      expect(adding.last.done, 6000);
+      expect(adding.last.caption, contains('6000 of 6000'));
+
+      expect(seen.last.stage, DataTransferStage.done);
+      expect(seen.last.added, result.added);
+      expect(seen.last.caption, contains('Added 6000 clients from Phone A'));
+    });
+
     test('an unknown data set is refused', () {
       expect(
         () => validateLanForwardingData(
@@ -160,10 +204,16 @@ class _FakeTransfer extends LanDataTransferService {
   }
 
   @override
-  Future<LanDataImportResult> importJson(String dataset, String json) async {
+  Future<LanDataImportResult> importJson(
+    String dataset,
+    String json, {
+    ImportProgressCallback? onProgress,
+  }) async {
     receivedDataset = dataset;
     receivedJson = json;
     final count = (jsonDecode(json) as List).length;
+    onProgress?.call(0, count);
+    onProgress?.call(count, count);
     return LanDataImportResult(received: count, added: count);
   }
 }

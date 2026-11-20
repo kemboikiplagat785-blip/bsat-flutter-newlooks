@@ -213,6 +213,11 @@ class ContactsService {
   // Receiver methods
 
   Future<void> handleTransferReady(String transferId) async {
+    final onlineData = OnlineDataTransfer();
+    // Shows "Downloading…" when this phone asked for My Replies or Clients.
+    await onlineData.transferArriving();
+    // importEnvelope reports its own failures.
+    var importingData = false;
     try {
       // e. Download transfer
       final downloadResp = await BackendService().get(
@@ -225,15 +230,23 @@ class ContactsService {
         final jsonStr = decodeAndUngzip(payloadData);
         final decoded = jsonDecode(jsonStr);
         if (OnlineDataTransfer.isEnvelope(decoded)) {
-          await OnlineDataTransfer().importEnvelope(decoded as Map);
+          importingData = true;
+          await onlineData.importEnvelope(decoded as Map);
           return;
         }
         final List contactsJson = decoded;
 
         await importContacts(contactsJson);
+        // It was contacts: a data set asked for is still on its way.
+        await onlineData.stillWaiting();
+      } else {
+        await onlineData.transferFailed(
+          downloadResp['message'] ?? 'download refused',
+        );
       }
     } catch (e) {
       debugPrint('Failed to handle transfer ready: $e');
+      if (!importingData) await onlineData.transferFailed(e);
     }
   }
 

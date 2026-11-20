@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:bsat/components/data_transfer_progress.dart';
 import 'package:bsat/components/dialogs/loading_dialog.dart';
 import 'package:bsat/components/dialogs/show_error_dialog.dart';
 import 'package:bsat/components/dialogs/success_dialog.dart';
@@ -44,11 +47,44 @@ class _LanDataSharePageState extends State<LanDataSharePage> {
   bool _loading = true;
   bool _busy = false;
 
+  /// The LAN download running now, for its progress dialog.
+  final ValueNotifier<DataTransferProgress?> _lanProgress =
+      ValueNotifier(null);
+
+  /// While an Online download waits or runs, re-reads its saved progress:
+  /// the data may be added in the background, outside this page.
+  Timer? _onlinePoll;
+
   @override
   void initState() {
     super.initState();
     _load();
     _loadOnline();
+    OnlineDataTransfer.progress.addListener(_onOnlineProgress);
+    OnlineDataTransfer.refreshProgress();
+    _onOnlineProgress();
+  }
+
+  @override
+  void dispose() {
+    OnlineDataTransfer.progress.removeListener(_onOnlineProgress);
+    _onlinePoll?.cancel();
+    _lanProgress.dispose();
+    super.dispose();
+  }
+
+  void _onOnlineProgress() {
+    final active = OnlineDataTransfer.progress.value?.isFinished == false;
+    if (active && _onlinePoll == null) {
+      _onlinePoll = Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => OnlineDataTransfer.refreshProgress(),
+      );
+    } else if (!active) {
+      _onlinePoll?.cancel();
+      _onlinePoll = null;
+    }
+    if (mounted) setState(() {});
   }
 
   Future<void> _loadOnline() async {
@@ -102,8 +138,8 @@ class _LanDataSharePageState extends State<LanDataSharePage> {
         await showSuccessDialog(
           context,
           text: 'Request sent to $deviceName. $label will be added '
-              'automatically when it answers; a notification will tell you '
-              'how many were added.',
+              'automatically when it answers. You can follow the progress '
+              'here and in the notification, even if you leave this page.',
         );
       } else {
         showErrorDialog(
@@ -156,7 +192,12 @@ class _LanDataSharePageState extends State<LanDataSharePage> {
     }
     final label = lanDataSetLabel(_dataset);
     setState(() => _busy = true);
-    showLoadingDialog(context, text: 'Downloading $label...');
+    _lanProgress.value = DataTransferProgress(
+      dataset: _dataset,
+      deviceName: deviceName,
+      stage: DataTransferStage.requesting,
+    );
+    showDataTransferProgressDialog(context, _lanProgress);
     try {
       await refreshLanForwarding();
       final result = await downloadDataOverLan(
@@ -164,6 +205,7 @@ class _LanDataSharePageState extends State<LanDataSharePage> {
         ownDeviceName: (await forwardingDeviceName() ?? '').trim(),
         deviceName: deviceName,
         dataset: _dataset,
+        onProgress: (progress) => _lanProgress.value = progress,
       );
       if (!mounted) return;
       Navigator.of(context).pop();
@@ -253,12 +295,43 @@ class _LanDataSharePageState extends State<LanDataSharePage> {
           }),
         const SizedBox(height: kPagePadding),
         ElevatedButton.icon(
-          onPressed: _busy || _onlineDevices.isEmpty ? null : _requestOnline,
+          onPressed: _busy || _onlineDevices.isEmpty || _onlineActive
+              ? null
+              : _requestOnline,
           icon: const Icon(CupertinoIcons.cloud_download),
           label: Text('Request ${lanDataSetLabel(_dataset)}'),
           style: _buttonStyle,
         ),
+        if (OnlineDataTransfer.progress.value case final progress?) ...[
+          const SizedBox(height: kPagePadding),
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
+            decoration: BoxDecoration(
+              color: kPrimaryColor.withValues(alpha: 0.06),
+              borderRadius: BorderRadius.circular(kBorderRadius),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: DataTransferProgressView(progress: progress)),
+                if (progress.isFinished)
+                  IconButton(
+                    tooltip: 'Dismiss',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: OnlineDataTransfer.clearFinished,
+                  )
+                else
+                  const SizedBox(width: 8),
+              ],
+            ),
+          ),
+        ],
       ];
+
+  /// An Online download is still waiting or running: one at a time.
+  bool get _onlineActive =>
+      OnlineDataTransfer.progress.value?.isFinished == false;
 
   List<Widget> _lanSection(TextStyle hint) => [
         Text(
