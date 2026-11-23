@@ -51,8 +51,17 @@ class UssdRequest(
  */
 object UssdRunner {
     private const val TAG = "UssdSession"
-    private const val MAX_WAIT_CHECKS = 20
     private const val WAIT_CHECK_MILLIS = 1000L
+
+    /**
+     * Seconds a step may wait for the next screen. Measured on Safaricom: the
+     * first reply ~2 s, later steps ~0.7–1 s. Restarts after every answered
+     * screen, so a stall is cancelled soon after the last good step.
+     */
+    private const val STEP_WAIT_CHECKS = 8
+
+    /** Cap on a whole normal session; below the Dart backstop of 90 s. */
+    private const val SESSION_WAIT_CHECKS = 60
 
     /** Longer than any session is expected to take; a recording can be long. */
     private const val MAX_SCREEN_ON_MILLIS = 3 * 60 * 1000L
@@ -130,7 +139,7 @@ object UssdRunner {
             fail(result, "USSD_START_FAILED", error.message ?: "Could not start USSD.")
             return
         }
-        waitForResponse(result, 1, UssdSession.currentStepIndex)
+        waitForResponse(result, 1, 1, UssdSession.screensHandled)
     }
 
     /**
@@ -211,12 +220,18 @@ object UssdRunner {
         }
     }
 
-    private fun waitForResponse(result: MethodChannel.Result, check: Int, lastStepIndex: Int) {
+    /**
+     * [check] counts seconds since the last answered screen, [total] since the
+     * dial. A recording walks every step of the code, so only a normal
+     * session has a total cap.
+     */
+    private fun waitForResponse(result: MethodChannel.Result, check: Int, total: Int, lastScreens: Int) {
         if (UssdSession.finalResponse.isNotEmpty()) {
             finish { result.success(response()) }
             return
         }
-        if (check >= MAX_WAIT_CHECKS) {
+        val overTotal = !UssdSession.isGettingSignature && total >= SESSION_WAIT_CHECKS
+        if (check >= STEP_WAIT_CHECKS || overTotal) {
             // Timeout: the session hung mid-way (a screen that never got an
             // answer, or a reply the service could not read). Press Cancel on
             // the USSD dialog so it does not stay open and block the next
@@ -231,11 +246,11 @@ object UssdRunner {
             return
         }
 
-        // A recording walks every step of the code, so it only times out when
-        // a step stops progressing, not on the length of the code.
-        val progressed = UssdSession.isGettingSignature && UssdSession.currentStepIndex != lastStepIndex
+        // Counts screens, not step index: a "next page" answer keeps the index.
+        val screens = UssdSession.screensHandled
+        val progressed = screens != lastScreens
         mainHandler.postDelayed({
-            waitForResponse(result, if (progressed) 1 else check + 1, UssdSession.currentStepIndex)
+            waitForResponse(result, if (progressed) 1 else check + 1, total + 1, screens)
         }, WAIT_CHECK_MILLIS)
     }
 
@@ -291,5 +306,8 @@ object UssdRunner {
         UssdSession.signatureComplete = false
         UssdSession.offerChanged = false
         UssdSession.pagesTakenOnStep = 0
+        UssdSession.screensHandled = 0
+        UssdSession.lastScreenWindowId = -1
+        UssdSession.lastScreenText = ""
     }
 }

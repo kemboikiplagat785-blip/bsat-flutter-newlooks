@@ -9,12 +9,19 @@ import com.bsat.ussd.UssdSession
 import com.bsat.app.UssdResponseHandler
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.EditText
 import android.content.Context
 
 import com.bsat.ussd.NativeLogger
 
 class USSDResponderService : AccessibilityService() {
+
+    private companion object {
+        /** Wait after the last event before re-reading the dialog. */
+        const val RECHECK_MILLIS = 1500L
+    }
 
     val allowedClasses = listOf(
         "androidx.appcompat.app.AlertDialog",
@@ -42,198 +49,234 @@ class USSDResponderService : AccessibilityService() {
         "com.google.android.apps.tachyon"
     )
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val recheck = Runnable { recheckOpenDialog() }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val packageName = event?.packageName?.toString()
         val className = event?.className?.toString()
+        val eventType = event?.eventType ?: return
 
-        NativeLogger.sendLog(
-            "debug",
-            "USSDResponderService",
-            "Received event: package=$packageName, class=$className, eventType=${event?.eventType}, device=${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
-        )
+        // Some phones (seen on a Samsung A12) show the next screen of a
+        // session without a window-state event, so content changes count too.
+        val isNewWindow = eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && isUssdDialogClass(className)
+        val isContentChange = eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        if ((!isNewWindow && !isContentChange) || packageName !in allowedPackages) return
 
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-            && isUssdDialogClass(className)
-            && packageName in allowedPackages
-        ) {
-            if (UssdSession.ussdSteps.isEmpty()) {
+        // Content changes come often (every keystroke); they are logged only when answered.
+        if (isNewWindow) {
+            NativeLogger.sendLog(
+                "debug",
+                "USSDResponderService",
+                "Received event: package=$packageName, class=$className, eventType=$eventType, device=${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
+            )
+        }
+
+        if (UssdSession.ussdSteps.isEmpty()) {
+            if (isNewWindow) {
+                NativeLogger.sendLog("debug", "UssdSession", "No active USSD session, ignoring event.")
+            }
+            return
+        }
+
+        // If no event at all arrives for the next screen, look for it anyway.
+        scheduleRecheck()
+
+        val root = rootInActiveWindow ?: return
+        answerScreen(root, if (isNewWindow) "window event" else "content change")
+    }
+
+    /** Re-reads the open dialog while a session runs, in case its screen raised no event. */
+    private fun recheckOpenDialog() {
+        if (UssdSession.ussdSteps.isEmpty()) return
+        rootInActiveWindow?.let { answerScreen(it, "recheck") }
+        if (UssdSession.ussdSteps.isNotEmpty()) scheduleRecheck()
+    }
+
+    private fun scheduleRecheck() {
+        mainHandler.removeCallbacks(recheck)
+        mainHandler.postDelayed(recheck, RECHECK_MILLIS)
+    }
+
+    private fun answerScreen(root: AccessibilityNodeInfo, source: String) {
+        val rootPackageName = root.packageName?.toString()
+        if (rootPackageName !in allowedPackages) {
+            return
+        }
+
+        val sendBtn = findButtonByText(root, "Send")
+            ?: findButtonByText(root, "OK")
+            ?: findButtonByText(root, "Done")
+            ?: findButtonByText(root, "Got it")
+
+        if (sendBtn == null) return
+
+        // The same dialog showing the same text has been answered already:
+        // it raises events while the answer is typed and until Safaricom
+        // replies. A new dialog, or new text in it, is the next screen.
+        val screenText = extractAllTextNodes(root, skipInput = true)
+        if (root.windowId == UssdSession.lastScreenWindowId && screenText == UssdSession.lastScreenText) return
+        UssdSession.lastScreenWindowId = root.windowId
+        UssdSession.lastScreenText = screenText
+        UssdSession.screensHandled++
+        if (source != "window event") {
+            NativeLogger.sendLog("debug", "UssdSession", "Screen found by $source (no window event for it).")
+        }
+
+        logNodeTree(root)
+
+        val responseText = extractAllTextNodes(root)
+
+        if (responseText.contains("connection problem", ignoreCase = true)  || responseText.contains("connection code", ignoreCase = true) || responseText.contains("technical difficulties", ignoreCase = true) || responseText.contains("application23", ignoreCase = true) ||responseText.contains("Error from application", ignoreCase = true) || responseText.contains("invalid mmi code", ignoreCase = true)) {
+            val okBtn = findButtonByText(root, "OK")
+            if (okBtn != null) {
+                // These cannot continue; report it instead of waiting for the timeout.
+                if (UssdSession.isGettingSignature || UssdSession.isOneCall) {
+                    UssdSession.finalResponse = responseText
+                }
+                okBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 NativeLogger.sendLog(
                     "debug",
-                    "UssdSession",
-                    "No active USSD session, ignoring event."
+                    "USSDResponderService",
+                    "Connection code problem dialog detected. Pressing OK button."
                 )
                 return
             }
+        }
 
-            val root = rootInActiveWindow ?: return
+        if (UssdSession.currentStepIndex < UssdSession.ussdSteps.size) {
+            var nextInput = UssdSession.ussdSteps[UssdSession.currentStepIndex++]
 
-            val rootPackageName = root.packageName?.toString()
-            if (rootPackageName !in allowedPackages) {
-                return
-            }
+            // ---------------------------------------------------------
+            // 1. DYNAMIC INPUT INTERCEPTOR (Runs BEFORE Menu Logic)
+            // ---------------------------------------------------------
+            val isPhoneNumberPrompt = responseText.contains("number", ignoreCase = true)
+            val isLikelyMenu = Regex("\\b[1-9][\\.\\-\\) :]+[A-Za-z]").findAll(responseText).count() >= 2
 
-            logNodeTree(root)
+            if (isPhoneNumberPrompt && !isLikelyMenu) {
+                val isCurrentInputPhone = nextInput.matches(Regex("^[0-9]{9,12}$"))
 
-            val sendBtn = findButtonByText(root, "Send")
-                ?: findButtonByText(root, "OK")
-                ?: findButtonByText(root, "Done")
-                ?: findButtonByText(root, "Got it")
+                if (!isCurrentInputPhone) {
+                    val upcomingPhoneNumber = UssdSession.ussdSteps.find { it.matches(Regex("^[0-9]{9,12}$")) }
+                    if (upcomingPhoneNumber != null) {
+                        NativeLogger.sendLog(
+                            "debug",
+                            "UssdSession",
+                            "Phone number prompt detected. Resyncing nextInput from '$nextInput' to '$upcomingPhoneNumber'"
+                        )
+                        nextInput = upcomingPhoneNumber
 
-            if (sendBtn == null) return
 
-            val responseText = extractAllTextNodes(root)
+                        // if response text contains "Invalid choice. Try again."
+                        if (responseText.contains("Invalid choice. Try again.")) {
 
-            if (responseText.contains("connection problem", ignoreCase = true)  || responseText.contains("connection code", ignoreCase = true) || responseText.contains("technical difficulties", ignoreCase = true) || responseText.contains("application23", ignoreCase = true) ||responseText.contains("Error from application", ignoreCase = true) || responseText.contains("invalid mmi code", ignoreCase = true)) {
-                val okBtn = findButtonByText(root, "OK")
-                if (okBtn != null) {
-                    // These cannot continue; report it instead of waiting for the timeout.
-                    if (UssdSession.isGettingSignature || UssdSession.isOneCall) {
-                        UssdSession.finalResponse = responseText
-                    }
-                    okBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                    NativeLogger.sendLog(
-                        "debug",
-                        "USSDResponderService",
-                        "Connection code problem dialog detected. Pressing OK button."
-                    )
-                    return
-                }
-            }
-
-            if (UssdSession.currentStepIndex < UssdSession.ussdSteps.size) {
-                var nextInput = UssdSession.ussdSteps[UssdSession.currentStepIndex++]
-
-                // ---------------------------------------------------------
-                // 1. DYNAMIC INPUT INTERCEPTOR (Runs BEFORE Menu Logic)
-                // ---------------------------------------------------------
-                val isPhoneNumberPrompt = responseText.contains("number", ignoreCase = true)
-                val isLikelyMenu = Regex("\\b[1-9][\\.\\-\\) :]+[A-Za-z]").findAll(responseText).count() >= 2
-
-                if (isPhoneNumberPrompt && !isLikelyMenu) {
-                    val isCurrentInputPhone = nextInput.matches(Regex("^[0-9]{9,12}$"))
-
-                    if (!isCurrentInputPhone) {
-                        val upcomingPhoneNumber = UssdSession.ussdSteps.find { it.matches(Regex("^[0-9]{9,12}$")) }
-                        if (upcomingPhoneNumber != null) {
+                            val splitNumb = splitNumber(upcomingPhoneNumber)
+                            nextInput = splitNumb
+                            UssdSession.currentStepIndex = UssdSession.currentStepIndex - 1
                             NativeLogger.sendLog(
                                 "debug",
                                 "UssdSession",
-                                "Phone number prompt detected. Resyncing nextInput from '$nextInput' to '$upcomingPhoneNumber'"
+                                "Sending split number $splitNumb"
                             )
-                            nextInput = upcomingPhoneNumber
+                        }
 
-
-                            // if response text contains "Invalid choice. Try again."
-                            if (responseText.contains("Invalid choice. Try again.")) {
-
-                                val splitNumb = splitNumber(upcomingPhoneNumber)
-                                nextInput = splitNumb
-                                UssdSession.currentStepIndex = UssdSession.currentStepIndex - 1
-                                NativeLogger.sendLog(
-                                    "debug",
-                                    "UssdSession",
-                                    "Sending split number $splitNumb"
-                                )
-                            }
-
-                            // Re-sync the index so we stay aligned on the next loops
-                            val phoneIndex = UssdSession.ussdSteps.indexOf(upcomingPhoneNumber)
-                            if (phoneIndex >= UssdSession.currentStepIndex - 1) {
-                                UssdSession.currentStepIndex = phoneIndex + 1
-                            }
+                        // Re-sync the index so we stay aligned on the next loops
+                        val phoneIndex = UssdSession.ussdSteps.indexOf(upcomingPhoneNumber)
+                        if (phoneIndex >= UssdSession.currentStepIndex - 1) {
+                            UssdSession.currentStepIndex = phoneIndex + 1
                         }
                     }
                 }
+            }
 
-                val inputNode = findNodeByClass(root, EditText::class.java.name)
+            val inputNode = findNodeByClass(root, EditText::class.java.name)
 
-                // No input field: Safaricom ended the session with a message.
-                if (inputNode == null) {
-                    UssdSession.finalResponse = responseText
-                    NativeLogger.sendLog("debug", "UssdSession", "Input node is null, returning early.")
-                    UssdResponseHandler.sendSuccess(responseText)
-                    sendBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            // No input field: Safaricom ended the session with a message.
+            if (inputNode == null) {
+                UssdSession.finalResponse = responseText
+                NativeLogger.sendLog("debug", "UssdSession", "Input node is null, returning early.")
+                UssdResponseHandler.sendSuccess(responseText)
+                sendBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                return
+            }
+
+            val stepIndex = UssdSession.currentStepIndex - 2
+
+            if (UssdSession.isGettingSignature) {
+                UssdSession.recordStep(stepIndex, responseText, nextInput)
+
+                // The last input is what buys the bundle: record it, never send it.
+                if (UssdSession.currentStepIndex == UssdSession.ussdSteps.size) {
+                    NativeLogger.sendLog("debug", "UssdSession", "Signature recorded: ${UssdSession.conversation.size} steps.")
+                    UssdSession.signatureComplete = true
+                    cancelSession(root, responseText)
                     return
                 }
+            } else {
+                val decision = SignatureMatcher.decide(
+                    screen = responseText,
+                    plannedInput = nextInput,
+                    procedure = UssdSession.procedure,
+                    stepIndex = stepIndex,
+                    autoSwitch = UssdSession.autoSwitch,
+                    pagesTaken = UssdSession.pagesTakenOnStep
+                )
+                NativeLogger.sendLog("debug", "UssdSession", "Step ${stepIndex + 1}: planned $nextInput, decision $decision")
 
-                val stepIndex = UssdSession.currentStepIndex - 2
-
-                if (UssdSession.isGettingSignature) {
-                    UssdSession.recordStep(stepIndex, responseText, nextInput)
-
-                    // The last input is what buys the bundle: record it, never send it.
-                    if (UssdSession.currentStepIndex == UssdSession.ussdSteps.size) {
-                        NativeLogger.sendLog("debug", "UssdSession", "Signature recorded: ${UssdSession.conversation.size} steps.")
-                        UssdSession.signatureComplete = true
-                        cancelSession(root, responseText)
+                when (decision) {
+                    is SignatureMatcher.Decision.Send -> {
+                        nextInput = decision.input
+                        UssdSession.currentStepIndex += decision.stepsSkipped
+                        UssdSession.pagesTakenOnStep = 0
+                    }
+                    is SignatureMatcher.Decision.NextPage -> {
+                        nextInput = decision.input
+                        UssdSession.currentStepIndex -= 1
+                        UssdSession.pagesTakenOnStep += 1
+                    }
+                    is SignatureMatcher.Decision.Stop -> {
+                        UssdSession.offerChanged = true
+                        cancelSession(root, decision.reason)
                         return
                     }
-                } else {
-                    val decision = SignatureMatcher.decide(
-                        screen = responseText,
-                        plannedInput = nextInput,
-                        procedure = UssdSession.procedure,
-                        stepIndex = stepIndex,
-                        autoSwitch = UssdSession.autoSwitch,
-                        pagesTaken = UssdSession.pagesTakenOnStep
-                    )
-                    NativeLogger.sendLog("debug", "UssdSession", "Step ${stepIndex + 1}: planned $nextInput, decision $decision")
-
-                    when (decision) {
-                        is SignatureMatcher.Decision.Send -> {
-                            nextInput = decision.input
-                            UssdSession.currentStepIndex += decision.stepsSkipped
-                            UssdSession.pagesTakenOnStep = 0
-                        }
-                        is SignatureMatcher.Decision.NextPage -> {
-                            nextInput = decision.input
-                            UssdSession.currentStepIndex -= 1
-                            UssdSession.pagesTakenOnStep += 1
-                        }
-                        is SignatureMatcher.Decision.Stop -> {
-                            UssdSession.offerChanged = true
-                            cancelSession(root, decision.reason)
-                            return
-                        }
-                    }
-                    UssdSession.recordStep(stepIndex, responseText, nextInput)
                 }
-
-                NativeLogger.sendLog(
-                    "debug",
-                    "UssdSession",
-                    "Next input: $nextInput, Response text: $responseText"
-                )
-
-                inputNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-                    putCharSequence(
-                        AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                        nextInput
-                    )
-                })
-
-                sendBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            } else {
-                // A recording never sends anything past the steps of the code.
-                if (UssdSession.isGettingSignature) {
-                    cancelSession(root, responseText)
-                    return
-                }
-
-                // A menu after a one-call code: nothing more will be sent, so
-                // it must not stay open and block the next session.
-                if (UssdSession.isOneCall && findNodeByClass(root, EditText::class.java.name) != null) {
-                    cancelSession(root, responseText)
-                    return
-                }
-
-                NativeLogger.sendLog("debug", "UssdSession", "Final response: $responseText")
-                NativeLogger.sendLog("debug", "UssdSession", "Whole conversation: ${UssdSession.conversation}")
-                UssdSession.finalResponse = responseText
-                UssdResponseHandler.sendSuccess(responseText)
-
-                sendBtn?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                UssdSession.recordStep(stepIndex, responseText, nextInput)
             }
+
+            NativeLogger.sendLog(
+                "debug",
+                "UssdSession",
+                "Next input: $nextInput, Response text: $responseText"
+            )
+
+            inputNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(
+                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                    nextInput
+                )
+            })
+
+            sendBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        } else {
+            // A recording never sends anything past the steps of the code.
+            if (UssdSession.isGettingSignature) {
+                cancelSession(root, responseText)
+                return
+            }
+
+            // A menu after a one-call code: nothing more will be sent, so
+            // it must not stay open and block the next session.
+            if (UssdSession.isOneCall && findNodeByClass(root, EditText::class.java.name) != null) {
+                cancelSession(root, responseText)
+                return
+            }
+
+            NativeLogger.sendLog("debug", "UssdSession", "Final response: $responseText")
+            NativeLogger.sendLog("debug", "UssdSession", "Whole conversation: ${UssdSession.conversation}")
+            UssdSession.finalResponse = responseText
+            UssdResponseHandler.sendSuccess(responseText)
+
+            sendBtn?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         }
     }
 
@@ -263,6 +306,7 @@ class USSDResponderService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(recheck)
         UssdSession.cancelOpenDialog = null
         super.onDestroy()
     }
@@ -336,12 +380,14 @@ class USSDResponderService : AccessibilityService() {
         return null
     }
 
-    fun extractAllTextNodes(root: AccessibilityNodeInfo?): String {
+    /** [skipInput] leaves out the input box, so typing an answer does not change the result. */
+    fun extractAllTextNodes(root: AccessibilityNodeInfo?, skipInput: Boolean = false): String {
         if (root == null) return ""
 
         val texts = mutableListOf<String>()
 
         fun recurse(node: AccessibilityNodeInfo) {
+            if (skipInput && node.className == EditText::class.java.name) return
             node.text?.toString()?.let {
                 if (it.isNotBlank() && node.className != "android.widget.Button" && node.parent?.className != "android.widget.Button") texts.add(
                     it

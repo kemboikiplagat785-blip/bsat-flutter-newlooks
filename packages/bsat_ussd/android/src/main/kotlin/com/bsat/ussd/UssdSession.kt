@@ -32,6 +32,14 @@ object UssdSession {
     var autoSwitch: Boolean = false
     var pagesTakenOnStep = 0
 
+    /** Screens the service has answered this session: how UssdRunner sees progress. */
+    @Volatile
+    var screensHandled = 0
+
+    // The last screen answered, so a repeated event for it is not answered twice.
+    var lastScreenWindowId = -1
+    var lastScreenText = ""
+
     // Screens in step order. A list, because two steps can show the same text.
     val conversation: MutableList<Map<String, String>> = mutableListOf()
 

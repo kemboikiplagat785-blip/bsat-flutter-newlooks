@@ -353,8 +353,8 @@ class PhoneService {
           "isOneCall": isOneCall,
         },
       );
-      // The native side cancels a stalled dialog and answers within ~20 s of
-      // the last progress. This is only a backstop so a lost answer can never
+      // The native side cancels a stalled dialog and answers within ~8 s of
+      // the last answered screen, and within 60 s overall. This is only a backstop so a lost answer can never
       // hang the transaction (and the queue behind it) forever. A recording
       // walks every step, so it gets longer.
       final result = await call.timeout(
