@@ -85,6 +85,7 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage> {
         });
       }
     } catch (e) {
+      debugPrint("Update check failed: $e");
       if (mounted) {
         setState(() {
           _installedVersion = installed;
@@ -154,20 +155,9 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage> {
       Directory tempDir = await getTemporaryDirectory();
       _savePath = '${tempDir.path}/update.apk';
 
-      // print("Downloading APK to: $_savePath from $apkUrl");
-
-      // 3. Download the APK using Dio
-      Dio dio = Dio();
-      await dio.download(
-        apkUrl,
-        _savePath,
-        onReceiveProgress: (received, total) {
-          setState(() {
-            _received = received;
-            _total = total;
-          });
-        },
-      );
+      // 3. Download, resuming where a dropped connection stopped
+      await _downloadResumable(apkUrl, _savePath);
+      if (!mounted) return;
 
       // 4. Update UI state once downloaded
       setState(() {
@@ -178,13 +168,90 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage> {
       // 5. Automatically trigger the installation
       _installApk();
     } catch (e) {
+      debugPrint("Update download failed: $e");
+      if (!mounted) return;
       setState(() {
         _isDownloading = false;
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error downloading APK: $e')),
+        SnackBar(
+            content: Text('Could not download the update. Check the '
+                'connection and tap Download Update to try again. ($e)')),
       );
     }
+  }
+
+  static const int _maxDownloadAttempts = 12;
+
+  /// Downloads [url] to [savePath]. On a weak connection the server often
+  /// closes it part-way (seen at 18 of 32 MB), so each retry asks only for
+  /// the bytes still missing (the server supports Range) instead of starting
+  /// over. A retry that receives data resets the attempt count.
+  Future<void> _downloadResumable(String url, String savePath) async {
+    final part = File('$savePath.part');
+    final done = File(savePath);
+    if (await part.exists()) await part.delete();
+    if (await done.exists()) await done.delete();
+
+    final dio = Dio(BaseOptions(
+      connectTimeout: const Duration(seconds: 20),
+      // No data for this long counts as a dropped connection.
+      receiveTimeout: const Duration(seconds: 30),
+      responseType: ResponseType.stream,
+      // Range answers must not be decompressed or re-encoded on the way.
+      headers: {'Accept-Encoding': 'identity'},
+    ));
+
+    int total = -1;
+    int attempt = 0;
+    while (true) {
+      final have = await part.exists() ? await part.length() : 0;
+      if (total > 0 && have >= total) break;
+
+      IOSink? sink;
+      final before = have;
+      try {
+        final response = await dio.get<ResponseBody>(
+          url,
+          options: Options(headers: {if (have > 0) 'Range': 'bytes=$have-'}),
+        );
+        final resumed = response.statusCode == 206;
+        final contentRange = response.headers.value('content-range');
+        final rangeTotal = int.tryParse(contentRange?.split('/').last ?? '');
+        final length =
+            int.tryParse(response.headers.value('content-length') ?? '');
+        // A 200 is the whole file again: start the part file over.
+        int received = resumed ? have : 0;
+        total = rangeTotal ?? (length != null ? received + length : -1);
+
+        sink = part.openWrite(mode: resumed ? FileMode.append : FileMode.write);
+        await for (final chunk in response.data!.stream) {
+          sink.add(chunk);
+          received += chunk.length;
+          if (mounted) {
+            setState(() {
+              _received = received;
+              _total = total;
+            });
+          }
+        }
+        await sink.close();
+        sink = null;
+
+        if (total <= 0 || received >= total) break;
+        throw const HttpException('Connection closed before the whole file');
+      } catch (e) {
+        await sink?.close();
+        final now = await part.exists() ? await part.length() : 0;
+        attempt = now > before ? 1 : attempt + 1;
+        debugPrint("Update download interrupted at $now/$total bytes "
+            "(attempt $attempt): $e");
+        if (attempt >= _maxDownloadAttempts || !mounted) rethrow;
+        await Future.delayed(Duration(seconds: 2 * attempt.clamp(1, 5)));
+      }
+    }
+
+    await part.rename(savePath);
   }
 
   Future<void> _installApk() async {
@@ -193,6 +260,7 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage> {
     // OpenFilex automatically uses the correct Android Intent based on the .apk extension
     final result = await OpenFilex.open(_savePath);
 
+    if (!mounted) return;
     if (result.type != ResultType.done) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
