@@ -1,3 +1,5 @@
+import 'package:permission_handler/permission_handler.dart';
+import 'package:bsat/utils/permission_request.dart';
 import 'package:bsat/components/dialogs/show_confirm_dialog.dart';
 import 'package:bsat/components/dialogs/show_error_dialog.dart';
 import 'package:bsat/controllers/transaction_controller.dart';
@@ -46,6 +48,12 @@ class LanManagementDependencies {
   /// Sends the jobs held while the rule for [deviceName] was disabled.
   final Future<void> Function(String deviceName) resumePausedJobs;
 
+  /// Whether BSAT runs without battery optimisation; null when unknown.
+  final Future<bool?> Function() batteryUnrestricted;
+
+  /// Asks Android to let BSAT run without battery optimisation.
+  final Future<void> Function() requestBatteryUnrestricted;
+
   const LanManagementDependencies({
     required this.peers,
     required this.rules,
@@ -58,9 +66,21 @@ class LanManagementDependencies {
     required this.unconfirmedJobs,
     required this.openPairing,
     this.resumePausedJobs = _noPausedJobs,
+    this.batteryUnrestricted = _batteryUnknown,
+    this.requestBatteryUnrestricted = _noBatteryRequest,
   });
 
   static Future<void> _noPausedJobs(String deviceName) async {}
+  static Future<bool?> _batteryUnknown() async => null;
+  static Future<void> _noBatteryRequest() async {}
+
+  static Future<bool?> _androidBatteryUnrestricted() async {
+    try {
+      return await Permission.ignoreBatteryOptimizations.isGranted;
+    } catch (_) {
+      return null;
+    }
+  }
 
   factory LanManagementDependencies.production() {
     final peers = LanPeerStore();
@@ -92,6 +112,10 @@ class LanManagementDependencies {
       ),
       resumePausedJobs: (deviceName) => TransactionController()
           .resumePausedForwardingTransactions(deviceName),
+      batteryUnrestricted: _androidBatteryUnrestricted,
+      requestBatteryUnrestricted: () async {
+        await Permission.ignoreBatteryOptimizations.requestSafely();
+      },
     );
   }
 
@@ -143,6 +167,10 @@ class _LanManagementScreenState extends State<LanManagementScreen> {
   /// Latest authenticated probe per device name; absent while checking.
   final Map<String, LanReachability> _reachability = {};
 
+  /// Whether Android lets BSAT run without battery optimisation; null when
+  /// unknown (not Android).
+  bool? _batteryUnrestricted;
+
   @override
   void initState() {
     super.initState();
@@ -156,8 +184,10 @@ class _LanManagementScreenState extends State<LanManagementScreen> {
       final peers = await _deps.peers.all();
       final rules = await _deps.rules.all();
       final unconfirmed = await _deps.unconfirmedJobs();
+      final battery = await _batteryStatus();
       if (!mounted) return;
       setState(() {
+        _batteryUnrestricted = battery;
         _deviceName = name;
         _onlineName = online;
         _peers = peers;
@@ -176,6 +206,60 @@ class _LanManagementScreenState extends State<LanManagementScreen> {
     }
   }
 
+  Future<bool?> _batteryStatus() => _deps.batteryUnrestricted();
+
+  Future<void> _allowBackground() async {
+    await _deps.requestBatteryUnrestricted();
+    final battery = await _batteryStatus();
+    if (mounted) setState(() => _batteryUnrestricted = battery);
+  }
+
+  /// With battery optimisation on, Android cuts BSAT's network soon after
+  /// the screen goes off: a payment forwarded then waits in Forwarded
+  /// (Pending) until the screen comes on.
+  Widget _batteryWarning(ThemeData theme) => _card(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.battery_alert_rounded, color: kWarningColor),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Forwarding stops when the screen is off',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Android limits BSAT to save battery, so with the screen off it '
+              'cannot reach your other phones and payments wait in Forwarded '
+              '(Pending). Allow BSAT to run without battery limits on every '
+              'paired phone. Some phones also need BSAT set to "No '
+              'restrictions" or "Allow background activity" in their battery '
+              'settings.',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                TextButton(
+                  onPressed: _allowBackground,
+                  child: const Text('Allow'),
+                ),
+                TextButton(
+                  onPressed: () => openAppSettings(),
+                  child: const Text('App settings'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+
   void _probeAll() {
     for (final peer in _peers.where((peer) => peer.isTrusted)) {
       final name = peer.deviceName;
@@ -191,12 +275,14 @@ class _LanManagementScreenState extends State<LanManagementScreen> {
       // Rules switched over from Online management keep the Online name,
       // which may carry stray whitespace; LAN peers are stored trimmed.
       _peers
-          .where((peer) =>
-              peer.deviceName.trim() == name.trim() && peer.isTrusted)
+          .where(
+              (peer) => peer.deviceName.trim() == name.trim() && peer.isTrusted)
           .firstOrNull;
 
-  List<String> get _trustedNames =>
-      [for (final peer in _peers) if (peer.isTrusted) peer.deviceName];
+  List<String> get _trustedNames => [
+        for (final peer in _peers)
+          if (peer.isTrusted) peer.deviceName
+      ];
 
   // ------------------------------------------------------------- actions
 
@@ -228,13 +314,17 @@ class _LanManagementScreenState extends State<LanManagementScreen> {
 
   Future<void> _pair([String? deviceName]) async {
     if (_deviceName.isEmpty) {
-      showErrorDialog(context, 'Name this phone first',
+      showErrorDialog(
+          context,
+          'Name this phone first',
           'Set this phone\'s LAN name before pairing, so the other phone '
               'can recognise it.');
       return;
     }
     if (!_deps.lanAvailable()) {
-      showErrorDialog(context, 'LAN unavailable',
+      showErrorDialog(
+          context,
+          'LAN unavailable',
           'LAN forwarding is not available on this phone right now. Reopen '
               'BSAT and try again.');
       return;
@@ -259,7 +349,8 @@ class _LanManagementScreenState extends State<LanManagementScreen> {
     try {
       await _deps.unpair(peer.fingerprint, revoke: revoke);
     } catch (error) {
-      if (mounted) showErrorDialog(context, 'Error', 'Could not update: $error');
+      if (mounted)
+        showErrorDialog(context, 'Error', 'Could not update: $error');
       return;
     }
     await _load();
@@ -384,6 +475,10 @@ class _LanManagementScreenState extends State<LanManagementScreen> {
           style: theme.textTheme.bodySmall?.copyWith(color: Colors.grey),
         ),
         const SizedBox(height: kPagePadding),
+        if (_peers.isNotEmpty && _batteryUnrestricted == false) ...[
+          _batteryWarning(theme),
+          const SizedBox(height: kPagePadding),
+        ],
         _sectionHeader('This Phone', Icons.smartphone_rounded),
         _thisPhoneCard(),
         const SizedBox(height: kPagePadding * 1.5),
@@ -541,8 +636,8 @@ class _LanManagementScreenState extends State<LanManagementScreen> {
             children: [
               CircleAvatar(
                 backgroundColor: kPrimaryColor.withValues(alpha: 0.1),
-                child: const Icon(Icons.alt_route_rounded,
-                    color: kPrimaryColor),
+                child:
+                    const Icon(Icons.alt_route_rounded, color: kPrimaryColor),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -680,8 +775,8 @@ class _LanManagementScreenState extends State<LanManagementScreen> {
             Icon(icon, size: 18, color: kPrimaryColor),
             const SizedBox(width: 8),
             Text(title,
-                style: const TextStyle(
-                    fontWeight: FontWeight.bold, fontSize: 16)),
+                style:
+                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
           ],
         ),
       );

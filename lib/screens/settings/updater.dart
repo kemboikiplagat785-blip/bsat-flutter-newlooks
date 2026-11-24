@@ -476,164 +476,171 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage>
     final showNotes = _updateAvailable == true && notes.isNotEmpty;
 
     return Scaffold(
-      body: SingleChildScrollView(
-        child: Column(
-          children: [
-            header(context, 'App Update'),
-            Padding(
-              padding: const EdgeInsets.all(kPagePadding),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: theme.cardColor,
-                  borderRadius: BorderRadius.circular(kBorderRadius),
-                ),
-                padding: const EdgeInsets.all(24.0),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.system_update,
-                        size: 80, color: theme.primaryColor),
-                    const SizedBox(height: 24),
+      // Pull down to check the server again; not while downloading.
+      body: RefreshIndicator(
+        onRefresh: _isDownloading ? () async {} : _fetchAppConfig,
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          child: Column(
+            children: [
+              header(context, 'App Update'),
+              Padding(
+                padding: const EdgeInsets.all(kPagePadding),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: theme.cardColor,
+                    borderRadius: BorderRadius.circular(kBorderRadius),
+                  ),
+                  padding: const EdgeInsets.all(24.0),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.system_update,
+                          size: 80, color: theme.primaryColor),
+                      const SizedBox(height: 24),
 
-                    if (_isLoadingConfig)
-                      const CircularProgressIndicator()
-                    else ...[
-                      Text(
-                        _headline,
-                        style: theme.textTheme.titleLarge
-                            ?.copyWith(fontWeight: FontWeight.bold),
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 12),
-                      if (_installedVersion != null)
+                      if (_isLoadingConfig)
+                        const CircularProgressIndicator()
+                      else ...[
                         Text(
-                          "Installed: $_installedVersion"
-                          "${_latestVersion != null ? "  ·  Latest: $_latestVersion" : ""}",
-                          style: theme.textTheme.bodyMedium,
+                          _headline,
+                          style: theme.textTheme.titleLarge
+                              ?.copyWith(fontWeight: FontWeight.bold),
                           textAlign: TextAlign.center,
                         ),
-                      if (_updateAvailable == true) ...[
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 12),
+                        if (_installedVersion != null)
+                          Text(
+                            "Installed: $_installedVersion"
+                            "${_latestVersion != null ? "  ·  Latest: $_latestVersion" : ""}",
+                            style: theme.textTheme.bodyMedium,
+                            textAlign: TextAlign.center,
+                          ),
+                        if (_updateAvailable == true) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            "Your offers, clients and history are kept.",
+                            style: muted,
+                            textAlign: TextAlign.center,
+                          ),
+                        ],
+                        if (showNotes) ...[
+                          const SizedBox(height: 18),
+                          _WhatsNew(notes: notes),
+                        ],
+                        if (_configError != null) ...[
+                          const SizedBox(height: 12),
+                          Text(
+                            _configError!,
+                            style: theme.textTheme.bodyMedium,
+                            textAlign: TextAlign.center,
+                          ),
+                          TextButton.icon(
+                            onPressed: _fetchAppConfig,
+                            icon: const Icon(CupertinoIcons.refresh, size: 18),
+                            label: const Text("Check again"),
+                          ),
+                        ],
+                        const SizedBox(height: 8),
                         Text(
-                          "Your offers, clients and history are kept.",
+                          "Downloads from $kBaseAppUrl · Pull down to check again",
+                          style: theme.textTheme.bodySmall
+                              ?.copyWith(color: Colors.grey),
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                      const SizedBox(height: 32),
+
+                      // Progress Bar
+                      if (_isDownloading) ...[
+                        if (_total != -1)
+                          LinearProgressIndicator(value: progressValue)
+                        else
+                          const LinearProgressIndicator(),
+                        const SizedBox(height: 12),
+                        if (_total != -1)
+                          Text(
+                              "${receivedMB.toStringAsFixed(2)} MB / ${totalMB.toStringAsFixed(2)} MB (${(progressValue * 100).toStringAsFixed(1)}%)")
+                        else
+                          Text(
+                              "${receivedMB.toStringAsFixed(2)} MB Downloaded"),
+                        const SizedBox(height: 6),
+                        Text("About 30 MB. Wi-Fi is best if you have it.",
+                            style: muted, textAlign: TextAlign.center),
+                      ],
+
+                      if (!_isDownloading && _needsInstallPermission) ...[
+                        const _InstallPermissionHelp(),
+                        const SizedBox(height: 16),
+                      ] else if (!_isDownloading && _installerOpened) ...[
+                        Text(
+                          'Tap "Update" or "Install" on the next screen. '
+                          'If it closed, tap Install Now again.',
                           style: muted,
                           textAlign: TextAlign.center,
                         ),
+                        const SizedBox(height: 16),
                       ],
-                      if (showNotes) ...[
-                        const SizedBox(height: 18),
-                        _WhatsNew(notes: notes),
-                      ],
-                      if (_configError != null) ...[
-                        const SizedBox(height: 12),
+
+                      if (!_isDownloading && _downloadError != null) ...[
                         Text(
-                          _configError!,
-                          style: theme.textTheme.bodyMedium,
+                          _downloadError!,
+                          style: theme.textTheme.bodyMedium
+                              ?.copyWith(color: kErrorColor),
                           textAlign: TextAlign.center,
                         ),
                         TextButton.icon(
-                          onPressed: _fetchAppConfig,
-                          icon: const Icon(CupertinoIcons.refresh, size: 18),
-                          label: const Text("Check again"),
+                          onPressed: _openDownloadPage,
+                          icon: const Icon(CupertinoIcons.globe, size: 18),
+                          label: const Text("Open $kBaseAppUrl"),
                         ),
+                        const SizedBox(height: 16),
                       ],
-                      const SizedBox(height: 8),
-                      Text(
-                        "Downloads from $kBaseAppUrl",
-                        style: theme.textTheme.bodySmall
-                            ?.copyWith(color: Colors.grey),
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                    const SizedBox(height: 32),
 
-                    // Progress Bar
-                    if (_isDownloading) ...[
-                      if (_total != -1)
-                        LinearProgressIndicator(value: progressValue)
-                      else
-                        const LinearProgressIndicator(),
-                      const SizedBox(height: 12),
-                      if (_total != -1)
-                        Text(
-                            "${receivedMB.toStringAsFixed(2)} MB / ${totalMB.toStringAsFixed(2)} MB (${(progressValue * 100).toStringAsFixed(1)}%)")
-                      else
-                        Text("${receivedMB.toStringAsFixed(2)} MB Downloaded"),
-                      const SizedBox(height: 6),
-                      Text("About 30 MB. Wi-Fi is best if you have it.",
-                          style: muted, textAlign: TextAlign.center),
-                    ],
-
-                    if (!_isDownloading && _needsInstallPermission) ...[
-                      const _InstallPermissionHelp(),
-                      const SizedBox(height: 16),
-                    ] else if (!_isDownloading && _installerOpened) ...[
-                      Text(
-                        'Tap "Update" or "Install" on the next screen. '
-                        'If it closed, tap Install Now again.',
-                        style: muted,
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 16),
-                    ],
-
-                    if (!_isDownloading && _downloadError != null) ...[
-                      Text(
-                        _downloadError!,
-                        style: theme.textTheme.bodyMedium
-                            ?.copyWith(color: kErrorColor),
-                        textAlign: TextAlign.center,
-                      ),
-                      TextButton.icon(
-                        onPressed: _openDownloadPage,
-                        icon: const Icon(CupertinoIcons.globe, size: 18),
-                        label: const Text("Open $kBaseAppUrl"),
-                      ),
-                      const SizedBox(height: 16),
-                    ],
-
-                    // Action Buttons
-                    if (!_isDownloading && !_isLoadingConfig)
-                      ElevatedButton.icon(
-                        onPressed: _onButton,
-                        icon: Icon(_buttonIcon),
-                        label: Text(_buttonLabel),
-                        style: ElevatedButton.styleFrom(
-                          minimumSize: const Size(double.infinity, 50),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(kBorderRadius),
+                      // Action Buttons
+                      if (!_isDownloading && !_isLoadingConfig)
+                        ElevatedButton.icon(
+                          onPressed: _onButton,
+                          icon: Icon(_buttonIcon),
+                          label: Text(_buttonLabel),
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(double.infinity, 50),
+                            shape: RoundedRectangleBorder(
+                              borderRadius:
+                                  BorderRadius.circular(kBorderRadius),
+                            ),
                           ),
                         ),
-                      ),
 
-                    if (!_isDownloading &&
-                        !_isLoadingConfig &&
-                        _olderVersions.isNotEmpty) ...[
-                      const SizedBox(height: 16),
-                      ExpansionTile(
-                        tilePadding: EdgeInsets.zero,
-                        leading: const Icon(CupertinoIcons.clock),
-                        title: const Text('Install an older version'),
-                        subtitle: Text(
-                          'If this version gives you trouble',
-                          style: muted,
+                      if (!_isDownloading &&
+                          !_isLoadingConfig &&
+                          _olderVersions.isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        ExpansionTile(
+                          tilePadding: EdgeInsets.zero,
+                          leading: const Icon(CupertinoIcons.clock),
+                          title: const Text('Install an older version'),
+                          subtitle: Text(
+                            'If this version gives you trouble',
+                            style: muted,
+                          ),
+                          children: [
+                            for (final version in _olderVersions)
+                              ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: Text('Version $version'),
+                                trailing: const Icon(Icons.download, size: 20),
+                                onTap: () => _confirmOlderVersion(version),
+                              ),
+                          ],
                         ),
-                        children: [
-                          for (final version in _olderVersions)
-                            ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              title: Text('Version $version'),
-                              trailing: const Icon(Icons.download, size: 20),
-                              onTap: () => _confirmOlderVersion(version),
-                            ),
-                        ],
-                      ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

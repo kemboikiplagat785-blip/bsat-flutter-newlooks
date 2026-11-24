@@ -279,12 +279,25 @@ class UnprocessedSmsRetry {
         ),
     ];
 
+    // Deleted by the user: not shown, so never auto-retried either.
+    final dismissed = await _db.dismissedSmsKeys(mapped.map((e) => e.key));
+    mapped.removeWhere((item) => dismissed.contains(item.key));
+
     mapped.sort((a, b) {
       if (a.unmatched != b.unmatched) return a.unmatched ? -1 : 1;
       return (b.sms.date ?? 0).compareTo(a.sms.date ?? 0);
     });
     return mapped;
   }
+
+  /// Removes [items] from Check transactions for good. Their SMS stay in the
+  /// inbox; they are not processed or auto-retried from here.
+  Future<void> dismiss(Iterable<UnprocessedSmsItem> items) =>
+      _db.dismissSms(items.map((item) => item.key));
+
+  /// Undoes [dismiss].
+  Future<void> restore(Iterable<UnprocessedSmsItem> items) =>
+      _db.restoreSms(items.map((item) => item.key));
 
   /// When each of [items] was auto-retried, by [UnprocessedSmsItem.key].
   Future<Map<String, DateTime>> autoRetryTimes(

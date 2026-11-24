@@ -2813,6 +2813,64 @@ class SQLiteService {
     return result;
   }
 
+  /// Payment SMS the user deleted from Check transactions: hidden there and
+  /// never processed or auto-retried from it. The SMS stays in the inbox.
+  Future<void> _ensureDismissedSmsTable(DatabaseExecutor db) => db.execute('''
+        CREATE TABLE IF NOT EXISTS dismissedSms (
+          messageKey TEXT PRIMARY KEY,
+          dismissedAt INTEGER NOT NULL
+        )
+      ''');
+
+  Future<void> dismissSms(Iterable<String> messageKeys) async {
+    final db = await database;
+    await _ensureDismissedSmsTable(db);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final batch = db.batch();
+    for (final key in messageKeys.toSet()) {
+      batch.rawInsert(
+        'INSERT OR REPLACE INTO dismissedSms (messageKey, dismissedAt) '
+        'VALUES (?, ?)',
+        [key, now],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  /// Undoes [dismissSms].
+  Future<void> restoreSms(Iterable<String> messageKeys) async {
+    final keys = messageKeys.toSet().toList();
+    if (keys.isEmpty) return;
+    final db = await database;
+    await _ensureDismissedSmsTable(db);
+    await db.delete(
+      'dismissedSms',
+      where: 'messageKey IN (${List.filled(keys.length, '?').join(',')})',
+      whereArgs: keys,
+    );
+  }
+
+  /// Which of [messageKeys] the user deleted from Check transactions.
+  Future<Set<String>> dismissedSmsKeys(Iterable<String> messageKeys) async {
+    final keys = messageKeys.toSet().toList();
+    final result = <String>{};
+    if (keys.isEmpty) return result;
+    final db = await database;
+    await _ensureDismissedSmsTable(db);
+    for (var i = 0; i < keys.length; i += 500) {
+      final chunk =
+          keys.sublist(i, i + 500 < keys.length ? i + 500 : keys.length);
+      final rows = await db.query(
+        'dismissedSms',
+        columns: ['messageKey'],
+        where: 'messageKey IN (${List.filled(chunk.length, '?').join(',')})',
+        whereArgs: chunk,
+      );
+      result.addAll(rows.map((row) => row['messageKey'].toString()));
+    }
+    return result;
+  }
+
   Future<void> _ensureDeletedTransactionsTable(DatabaseExecutor db) =>
       db.execute('''
         CREATE TABLE IF NOT EXISTS deletedTransactions (

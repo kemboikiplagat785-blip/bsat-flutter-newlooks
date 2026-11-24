@@ -244,6 +244,47 @@ class _ConfirmTransactionsPageState extends State<ConfirmTransactionsPage> {
       ..showSnackBar(SnackBar(content: Text(text)));
   }
 
+  /// Deletes [item] from this list after asking. Undo is offered.
+  Future<void> _deleteOne(UnprocessedSmsItem item) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete this message?'),
+        content: Text(
+          '${item.unmatched ? 'It will not be processed or auto-retried. ' : ''}'
+          'It is removed from Check transactions only: the SMS stays in your '
+          'inbox and History is not changed.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete', style: TextStyle(color: kErrorColor)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await _service.dismiss([item]);
+    if (!mounted) return;
+    setState(() => _items.removeWhere((e) => e.key == item.key));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: const Text('Message deleted'),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () async {
+            await _service.restore([item]);
+            if (mounted) await _reload(silent: true);
+          },
+        ),
+      ));
+  }
+
   Future<void> _retryOne(UnprocessedSmsItem item) async {
     if (_retrying.contains(item.key) || _retryingAll) return;
     setState(() {}); // show the item as busy
@@ -518,10 +559,13 @@ class _ConfirmTransactionsPageState extends State<ConfirmTransactionsPage> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(
-                                'Code: ${item.code.isEmpty ? "N/A" : item.code}',
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.bold)),
+                            Flexible(
+                              child: Text(
+                                  'Code: ${item.code.isEmpty ? "N/A" : item.code}',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold)),
+                            ),
                             Row(
                               children: [
                                 // Only unprocessed messages can be retried;
@@ -565,6 +609,14 @@ class _ConfirmTransactionsPageState extends State<ConfirmTransactionsPage> {
                                     _showSnack('Copied message to clipboard');
                                   },
                                   icon: const Icon(CupertinoIcons.doc),
+                                ),
+                                IconButton(
+                                  tooltip: 'Delete message',
+                                  onPressed: busy || _retryingAll
+                                      ? null
+                                      : () => _deleteOne(item),
+                                  icon: const Icon(CupertinoIcons.delete,
+                                      color: kErrorColor),
                                 ),
                               ],
                             ),

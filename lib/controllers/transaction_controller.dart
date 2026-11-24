@@ -1442,7 +1442,8 @@ class TransactionController {
         if (name.trim().isEmpty) {
           name = '${reading.firstName} ${reading.lastName}'.trim();
         }
-        debugPrint('AI SMS: read Ksh $amount (code ${mpesaCode.isEmpty ? '-' : mpesaCode})');
+        debugPrint(
+            'AI SMS: read Ksh $amount (code ${mpesaCode.isEmpty ? '-' : mpesaCode})');
       }
     }
 
@@ -2300,7 +2301,11 @@ class TransactionController {
         codeSignature: signature,
       );
 
-      requestResponse[1] = await transactionStatus(requestResponse);
+      requestResponse[1] = await transactionStatus(
+        requestResponse,
+        dialedNumber: getNumberFromCode(
+            ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[0]),
+      );
 
       if (requestResponse[1] == TransactionStatuses.error) {
         ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[2] = true;
@@ -2331,7 +2336,11 @@ class TransactionController {
         ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[1],
         amount,
       );
-      requestResponse[1] = await transactionStatus(requestResponse);
+      requestResponse[1] = await transactionStatus(
+        requestResponse,
+        dialedNumber: getNumberFromCode(
+            ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[0]),
+      );
     }
 
     debugPrint("Rechecking status after USSD execution: ${requestResponse[1]}");
@@ -3866,7 +3875,8 @@ class TransactionController {
 
     final options = <List<Map<String, dynamic>>>[
       rawStuff,
-      if (rawStuff.length > 1) for (final row in rawStuff) [row],
+      if (rawStuff.length > 1)
+        for (final row in rawStuff) [row],
     ];
     List<dynamic>? firstAttempt;
     for (final rows in options) {
@@ -4208,7 +4218,10 @@ class TransactionController {
         'tasks',
       );
 
-      value[1] = await transactionStatus(value);
+      value[1] = await transactionStatus(
+        value,
+        dialedNumber: getNumberFromCode(scheduledCode),
+      );
 
       if (value[1] == TransactionStatuses.done) {
         if (isUsingToken) {
@@ -4757,7 +4770,10 @@ class TransactionController {
         codeSignature: codeSignature,
       );
 
-      response[1] = await transactionStatus(response);
+      response[1] = await transactionStatus(
+        response,
+        dialedNumber: getNumberFromCode(ussdCode),
+      );
 
       if ((response[0]).toString().contains("MissingPluginException")) {
         if (kDebugMode) {
@@ -4853,7 +4869,10 @@ class TransactionController {
         simSubId,
         transaction.amount,
       );
-      response[1] = await transactionStatus(response);
+      response[1] = await transactionStatus(
+        response,
+        dialedNumber: getNumberFromCode(ussdCode),
+      );
     }
 
     final stateAfterDispatch = await _sqliteService.queryCustom(
@@ -5792,7 +5811,10 @@ class TransactionController {
                 executionStatus == TransactionStatuses.advancedUssd)) {
           await _paymentOps.deductSingleToken();
         }
-        final classifiedStatus = await transactionStatus(altResponse);
+        final classifiedStatus = await transactionStatus(
+          altResponse,
+          dialedNumber: getNumberFromCode(processedCode),
+        );
         if (classifiedStatus == TransactionStatuses.hasOkoa) {
           altResponse[1] = TransactionStatuses.hasOkoa;
         } else if (executionStatus == 'alternative-failed' ||
@@ -7102,7 +7124,10 @@ class TransactionController {
 
   static const _untrackedReplyDedupeWindow = Duration(minutes: 10);
 
-  Future<String> transactionStatus(List response) async {
+  /// [dialedNumber] is the customer number in the dialed code: a reply that
+  /// names only other numbers is another transaction's reply, so it never
+  /// decides this one.
+  Future<String> transactionStatus(List response, {int? dialedNumber}) async {
     debugPrint("Response: ${response[0]}");
 
     final String responseText =
@@ -7112,6 +7137,21 @@ class TransactionController {
     if (response.length > 1 &&
         response[1] == TransactionStatuses.offerChanged) {
       return TransactionStatuses.offerChanged;
+    }
+
+    // Another customer's reply (a screen left from another session): this
+    // dial's outcome is unknown, as with no reply. Never a success, and the
+    // reply is kept, marked, so it is not read as this customer's.
+    if (dialedNumber != null &&
+        replyIsForAnotherNumber(responseText, dialedNumber)) {
+      final named = mobileNumbersIn(responseText).map((n) => '0$n').join(', ');
+      debugPrint('REPLY FOR ANOTHER NUMBER: dialed 0$dialedNumber, '
+          'reply names $named; not used for this transaction');
+      if (response.isNotEmpty) {
+        response[0] = 'No reply for this number (0$dialedNumber): the reply '
+            'received was for $named. $responseText';
+      }
+      return TransactionStatuses.error;
     }
 
     // The operator says the customer's line is inactive. A broad custom code
@@ -7323,7 +7363,10 @@ class TransactionController {
       await _paymentOps.deductSingleToken();
     }
 
-    response[1] = await transactionStatus(response);
+    response[1] = await transactionStatus(
+      response,
+      dialedNumber: getNumberFromCode(ussdCode),
+    );
 
     final insertedId = await _sqliteService.insertStuff(
       {
@@ -8043,9 +8086,9 @@ class TransactionController {
       message: body,
       smsTimestamp: smsTimestamp,
       simSubId: smsMessage.subscriptionId,
-      allowConfirmedFallback: DateTime.now().millisecondsSinceEpoch -
-              smsTimestamp >
-          confirmationWindowMs,
+      allowConfirmedFallback:
+          DateTime.now().millisecondsSinceEpoch - smsTimestamp >
+              confirmationWindowMs,
     );
     debugPrint(
       'SAFARICOM CONFIRMATION: candidates=${candidates.length} '
@@ -8303,7 +8346,13 @@ class TransactionController {
       'transactions',
       'status = ? AND (timeStamp >= ? OR retryStartedAt >= ?)',
       [TransactionStatuses.successfulPending, earliest, earliest],
-      columns: ['id', 'timeStamp', 'retryStartedAt', 'simSubId', 'forwardingJobId'],
+      columns: [
+        'id',
+        'timeStamp',
+        'retryStartedAt',
+        'simSubId',
+        'forwardingJobId'
+      ],
     );
     final rowsById = {for (final row in pendingRows) row['id'] as int: row};
     final pending = [

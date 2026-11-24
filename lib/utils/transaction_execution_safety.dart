@@ -135,6 +135,25 @@ String normalizeSafaricomRecipient(String digits) {
   return normalized.length == 9 ? '0$normalized' : '';
 }
 
+/// The Kenyan mobile numbers [text] names, as 9 digits (712345678). Only
+/// numbers written with 0 or 254 in front count, so a reference or amount
+/// is never taken for a number.
+Set<int> mobileNumbersIn(String text) => {
+      for (final match in RegExp(r'(?<!\d)(?:\+?254|0)([17]\d{8})(?!\d)')
+          .allMatches(text.replaceAll(RegExp(r'(?<=\d)[\s-](?=\d)'), '')))
+        int.parse(match.group(1)!),
+    };
+
+/// True when [reply] names one or more mobile numbers and none of them is
+/// [dialedNumber] (9 digits): the reply belongs to another customer's
+/// transaction (a screen left from another session) and says nothing about
+/// this one. False when the reply names no number, or [dialedNumber] is 0.
+bool replyIsForAnotherNumber(String reply, int dialedNumber) {
+  if (dialedNumber <= 0) return false;
+  final named = mobileNumbersIn(reply);
+  return named.isNotEmpty && !named.contains(dialedNumber % 1000000000);
+}
+
 bool isAmbiguousTransactionOutcome({
   required String status,
   required String reply,
@@ -259,8 +278,9 @@ Map<String, dynamic>? pickSafaricomTransactionCandidate(
   final groups = <String, List<Map<String, dynamic>>>{};
   for (final row in pool) {
     final code = row['transactionId']?.toString().trim() ?? '';
-    groups.putIfAbsent(code.isEmpty ? 'row:${idOf(row)}' : 'code:$code',
-        () => []).add(row);
+    groups
+        .putIfAbsent(code.isEmpty ? 'row:${idOf(row)}' : 'code:$code', () => [])
+        .add(row);
   }
 
   final kind = safaricomMessageKindOf(trimmed);

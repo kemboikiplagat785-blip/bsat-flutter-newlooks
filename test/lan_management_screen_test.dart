@@ -113,6 +113,8 @@ class _Env {
   final pairingOpened = <String?>[];
   final resumed = <String>[];
   LanReachability reachability = LanReachability.reachable;
+  bool? batteryUnrestricted;
+  int batteryRequests = 0;
 
   _Env({
     this.localName,
@@ -143,6 +145,11 @@ class _Env {
         openPairing: (context, deviceName) async =>
             pairingOpened.add(deviceName),
         resumePausedJobs: (deviceName) async => resumed.add(deviceName),
+        batteryUnrestricted: () async => batteryUnrestricted,
+        requestBatteryUnrestricted: () async {
+          batteryRequests++;
+          batteryUnrestricted = true;
+        },
       );
 }
 
@@ -197,6 +204,33 @@ void main() {
     expect(find.text('Your Online device name'), findsOneWidget);
     expect(find.text('Rename'), findsNothing);
     expect(find.text('Set name'), findsNothing);
+  });
+
+  testWidgets(
+      'with battery optimisation on, a paired phone is warned that '
+      'forwarding stops when the screen is off, and can allow it',
+      (tester) async {
+    final env = _Env(localName: 'Till 1', peers: [_peer('Shop Phone', 1)])
+      ..batteryUnrestricted = false;
+    await _show(tester, env);
+
+    expect(find.text('Forwarding stops when the screen is off'),
+        findsOneWidget);
+    await tester.tap(find.text('Allow'));
+    await tester.pumpAndSettle();
+    expect(env.batteryRequests, 1);
+    expect(find.text('Forwarding stops when the screen is off'), findsNothing);
+  });
+
+  testWidgets('no warning without a pairing, or when allowed', (tester) async {
+    final unpaired = _Env(localName: 'Till 1')..batteryUnrestricted = false;
+    await _show(tester, unpaired);
+    expect(find.text('Forwarding stops when the screen is off'), findsNothing);
+
+    final allowed = _Env(localName: 'Till 1', peers: [_peer('Shop Phone', 1)])
+      ..batteryUnrestricted = true;
+    await _show(tester, allowed);
+    expect(find.text('Forwarding stops when the screen is off'), findsNothing);
   });
 
   testWidgets('trusted devices show their checked LAN status; unreachable '
