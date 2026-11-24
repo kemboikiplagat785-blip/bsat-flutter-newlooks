@@ -15,16 +15,12 @@ class FileService {
   // ---------------------------------------------------------------------------
 
   Future<String?> _pickOfferFile() async {
-    final FilePickerResult? result = await FilePicker.platform.pickFiles(
+    final PlatformFile? picked = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: ['csv', 'vcf'],
     );
 
-    if (result == null || result.files.single.path == null) {
-      return null;
-    }
-
-    return result.files.single.path;
+    return picked?.path;
   }
 
   Future<List> getOffersFromCsv() async {
@@ -667,13 +663,15 @@ class FileService {
         utf8.encode(content),
       );
 
-      final String? outputPath = await FilePicker.platform.saveFile(
+      final Uri? savedUri = await FilePicker.saveFile(
         dialogTitle: 'Save your file',
         fileName: fileName,
         bytes: bytes,
       );
 
-      if (outputPath == null) return "";
+      if (savedUri == null) return "";
+      final String outputPath =
+          savedUri.scheme == 'file' ? savedUri.toFilePath() : savedUri.toString();
 
       if (!Platform.isAndroid && !Platform.isIOS) {
         final File file = File(outputPath);

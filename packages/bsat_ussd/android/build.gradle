@@ -1,8 +1,9 @@
 group 'com.bsat.ussd'
 version '1.0'
 
+// Kotlin is compiled by the Android Gradle Plugin itself (Built-in Kotlin,
+// android.builtInKotlin=true), so the Kotlin Gradle plugin is not applied.
 apply plugin: 'com.android.library'
-apply plugin: 'org.jetbrains.kotlin.android'
 
 android {
     namespace 'com.bsat.ussd'
@@ -13,15 +14,17 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = '17'
-    }
-
     sourceSets {
         main.java.srcDirs += 'src/main/kotlin'
     }
 
     defaultConfig {
         minSdk 26
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
 }

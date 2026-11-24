@@ -1,0 +1,39 @@
+group 'com.shounakmulay.telephony'
+version '1.0-SNAPSHOT'
+
+// BSAT: local copy of another_telephony 0.5.0-pre.1. The published version
+// applies the Kotlin Gradle plugin, which Built-in Kotlin (AGP 9,
+// android.builtInKotlin=true) refuses. Here AGP compiles the Kotlin itself.
+// Drop this copy once a version that does the same is published.
+
+apply plugin: 'com.android.library'
+
+android {
+    namespace "com.shounakmulay.telephony"
+    compileSdk 34
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main.java.srcDirs += 'src/main/kotlin'
+    }
+    defaultConfig {
+        minSdkVersion 23
+    }
+    lint {
+        disable 'InvalidPackage'
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.annotation:annotation:1.7.1'
+}

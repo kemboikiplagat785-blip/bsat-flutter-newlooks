@@ -38,15 +38,16 @@ class _ImportFromFilePageState extends State<ImportFromFilePage> {
   int totalToProcess = 0;
 
   void _pickFile() async {
-    FilePickerResult? result = await FilePicker.platform.pickFiles(
+    final PlatformFile? picked = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: ['csv', 'vcf'],
     );
+    final String? path = picked?.path;
 
-    if (result != null && result.files.single.path != null) {
-      String ext = result.files.single.extension?.toLowerCase() ?? '';
+    if (picked != null && path != null) {
+      String ext = picked.extension?.toLowerCase() ?? '';
       setState(() {
-        filePath = result.files.single.path!;
+        filePath = path;
         selectedType = ext == 'csv'
             ? FileTypeStatus.csv
             : (ext == 'vcf' ? FileTypeStatus.vcf : FileTypeStatus.unknown);
