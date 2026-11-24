@@ -4,6 +4,7 @@ import 'package:pub_semver/pub_semver.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:http/http.dart' as http;
+import 'package:bsat/services/update_service.dart';
 import 'package:bsat/utils/constants.dart';
 
 enum KillswitchEnforcement { safe, softKill, hardKill, offlineLockout }
@@ -49,7 +50,18 @@ class AdminManagementService {
     await prefs.setStringList(phoneNumbersKey, numbers);
   }
 
-  static Future<KillswitchConfig> evaluateKillswitch() async {
+  /// How often the server's app-config is fetched again. The dashboard
+  /// evaluates the kill switch every 3 seconds; in between, the values saved
+  /// from the last fetch are used.
+  static const Duration _fetchEvery = Duration(minutes: 15);
+
+  /// Until the first successful fetch, try again sooner than [_fetchEvery].
+  static const Duration _retryUnfetched = Duration(minutes: 1);
+
+  /// Evaluates the kill switch from the server's app-config, fetching it at
+  /// most every [_fetchEvery] unless [force] (app start).
+  static Future<KillswitchConfig> evaluateKillswitch(
+      {bool force = false}) async {
     final prefs = await SharedPreferences.getInstance();
 
     // 1. Load cached values
@@ -62,47 +74,65 @@ class AdminManagementService {
 
     bool fetchSuccess = false;
 
-    // 2. Try to fetch fresh data from server with a Timeout
-    try {
-      final response = await http
-          .get(Uri.parse(_configUrl))
-          .timeout(const Duration(seconds: 5));
+    // 2. Try to fetch fresh data from server with a Timeout, unless it was
+    // tried recently (successful or not).
+    final lastAttempt =
+        DateTime.tryParse(prefs.getString('ks_last_attempt') ?? '');
+    final wait = lastCheckedStr.isEmpty ? _retryUnfetched : _fetchEvery;
+    final due = force ||
+        lastAttempt == null ||
+        DateTime.now().difference(lastAttempt) >= wait ||
+        DateTime.now().isBefore(lastAttempt); // clock moved back
+    if (due) {
+      await prefs.setString(
+          'ks_last_attempt', DateTime.now().toIso8601String());
+      try {
+        final response = await http
+            .get(Uri.parse(_configUrl))
+            .timeout(const Duration(seconds: 5));
 
-      if (response.statusCode == 200) {
-        var data = json.decode(response.body);
-        data = data['appConfig'] ?? {};
+        if (response.statusCode == 200) {
+          var data = json.decode(response.body);
+          data = data['appConfig'] ?? {};
 
-        minVersionStr = data['min_supported_version'] ?? minVersionStr;
-        deadlineStr = data['last_supported_date'] ?? deadlineStr;
-        killMessage = data['kill_message'] ?? killMessage;
+          minVersionStr = data['min_supported_version'] ?? minVersionStr;
+          deadlineStr = data['last_supported_date'] ?? deadlineStr;
+          killMessage = data['kill_message'] ?? killMessage;
 
-        if (Platform.isIOS) {
-          updateUrl = data['ios_store_url'] ?? updateUrl;
-        } else if (Platform.isAndroid) {
-          updateUrl = data['android_store_url'] ?? updateUrl;
+          if (Platform.isIOS) {
+            updateUrl = data['ios_store_url'] ?? updateUrl;
+          } else if (Platform.isAndroid) {
+            updateUrl = data['android_store_url'] ?? updateUrl;
+          }
+
+          // --- NEW: Parse and Save Phone Numbers ---
+          // Replace 'admin_phone_numbers' with the actual JSON key your API returns
+          if (data['admin_phone_numbers'] != null) {
+            // Safely convert the dynamic JSON list to a List<String>
+            List<String> fetchedNumbers =
+                List<String>.from(data['admin_phone_numbers']);
+            await setPhoneNumbers(fetchedNumbers);
+          }
+
+          // Cache the new data AND the current time
+          await prefs.setString('ks_min_version', minVersionStr);
+          await prefs.setString('ks_deadline', deadlineStr);
+          await prefs.setString('ks_message', killMessage);
+          await prefs.setString('ks_url', updateUrl);
+          await prefs.setString(
+              'ks_last_checked', DateTime.now().toIso8601String());
+
+          fetchSuccess = true;
+
+          // Latest version and "what's new", for the Home update notice.
+          // After the kill switch values, so a problem here cannot stop them.
+          try {
+            await UpdateService.saveFromConfig(data as Map);
+          } catch (_) {}
         }
-
-        // --- NEW: Parse and Save Phone Numbers ---
-        // Replace 'admin_phone_numbers' with the actual JSON key your API returns
-        if (data['admin_phone_numbers'] != null) {
-          // Safely convert the dynamic JSON list to a List<String>
-          List<String> fetchedNumbers =
-              List<String>.from(data['admin_phone_numbers']);
-          await setPhoneNumbers(fetchedNumbers);
-        }
-
-        // Cache the new data AND the current time
-        await prefs.setString('ks_min_version', minVersionStr);
-        await prefs.setString('ks_deadline', deadlineStr);
-        await prefs.setString('ks_message', killMessage);
-        await prefs.setString('ks_url', updateUrl);
-        await prefs.setString(
-            'ks_last_checked', DateTime.now().toIso8601String());
-
-        fetchSuccess = true;
+      } catch (e) {
+        // Catching FormatExceptions, SocketExceptions, and TimeoutExceptions
       }
-    } catch (e) {
-      // Catching FormatExceptions, SocketExceptions, and TimeoutExceptions
     }
 
     // 3. Check the 14-Day Offline Limit

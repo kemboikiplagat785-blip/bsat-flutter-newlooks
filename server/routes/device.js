@@ -779,7 +779,15 @@ module.exports = (db, JWT_SECRET) => {
         "min_supported_version": "4.2.30",
         // Set to the version of the APK served by /api/general/download-app
         // on every release: the app's "Check for updates" compares to it.
-        "latest_version": "4.2.34",
+        "latest_version": "4.2.39",
+        // "What's new" for latest_version, one line per change, in the words
+        // agents use. Shown on the app's update screen and announced on Home.
+        // Change it together with latest_version; [] shows no list.
+        "release_notes": [
+          "USSD no longer gets stuck when a menu screen does not respond",
+          "Updates continue where they stopped if the internet drops",
+          "Faster, more reliable app built on the latest Android tools"
+        ],
         // Kill switch. Versions below min_supported_version:
         //  - before this date: warning with countdown, can skip;
         //  - after it (or if it is not a valid date): blocked until updated.

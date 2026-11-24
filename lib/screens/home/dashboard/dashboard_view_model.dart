@@ -17,6 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../../services/admin_management_service.dart';
+import '../../../services/update_service.dart';
 
 class DashboardViewModel extends ChangeNotifier {
   final _sqliteService = SQLiteService();
@@ -64,6 +65,9 @@ class DashboardViewModel extends ChangeNotifier {
 
   KillswitchConfig? killswitchConfig;
 
+  /// A newer version the user has not looked at yet (Home notice).
+  UpdateInfo? pendingUpdate;
+
   List<Map<String, dynamic>> recentTransactions = [];
 
   bool _isDisposed = false;
@@ -97,6 +101,7 @@ class DashboardViewModel extends ChangeNotifier {
 
   Future<void> reload() async {
     killswitchConfig = await AdminManagementService.evaluateKillswitch();
+    pendingUpdate = await UpdateService.pendingNotice();
 
     userName = await _sharedPreferencesService.getUserName() ?? 'Bingwa';
 

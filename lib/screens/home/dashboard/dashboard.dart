@@ -5,6 +5,7 @@ import 'package:bsat/components/dialogs/success_dialog.dart';
 import 'package:bsat/components/transaction_list_item.dart';
 import 'package:bsat/screens/home/dashboard/dashboard_tools.dart';
 import 'package:bsat/screens/home/home.dart';
+import 'package:bsat/screens/settings/updater.dart';
 import 'package:bsat/screens/stats/statistics.dart';
 import 'package:bsat/screens/transactions/transaction_history.dart';
 import 'package:bsat/utils/constants.dart';
@@ -137,6 +138,21 @@ class _DashBoardPageState extends State<DashBoardPage>
                         kPagePadding, 18, kPagePadding, 0),
                     child: Column(
                       children: [
+                        if (vm.pendingUpdate != null)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: NoticeBanner(
+                              text: 'Version ${vm.pendingUpdate!.latest} is '
+                                  "ready. See what's new",
+                              color: kPrimaryColor,
+                              icon: CupertinoIcons.arrow_down_circle_fill,
+                              onTap: () async {
+                                await Navigator.of(context).push(
+                                    appRoute(const ApkDownloaderPage()));
+                                vm.reload();
+                              },
+                            ),
+                          ),
                         if (!vm.hasActiveSubscription) noBalanceButton(context),
                         if (vm.offersMightHaveChanged)
                           appPausedButton(

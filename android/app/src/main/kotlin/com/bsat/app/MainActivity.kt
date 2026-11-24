@@ -1,6 +1,9 @@
 package com.bsat.app
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import com.bsat.ussd.NativeLogger
 import com.bsat.ussd.UssdRunner
@@ -11,6 +14,7 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val LOGGER_CHANNEL = "bsat_logger"
+    private val UPDATE_CHANNEL = "bsat_app_update"
     private val REQUEST_CALL = 1
 
     companion object {
@@ -51,6 +55,30 @@ class MainActivity : FlutterActivity() {
         UssdRunner.requestPermissions = { permissions ->
             ActivityCompat.requestPermissions(this, permissions, REQUEST_CALL)
         }
+
+        // In-app updates: Android asks once per app before it installs an APK
+        // the app downloaded ("Install unknown apps").
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "canInstallPackages" ->
+                        result.success(packageManager.canRequestPackageInstalls())
+                    "openInstallPermission" -> {
+                        try {
+                            startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:$packageName")
+                                )
+                            )
+                        } catch (e: Exception) {
+                            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES))
+                        }
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     override fun onDestroy() {

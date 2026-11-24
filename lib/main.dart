@@ -104,7 +104,8 @@ class _MyAppState extends State<MyApp> {
 
   Future<void> _checkKillswitch() async {
     setState(() => _config = null); // Shows loading spinner
-    final config = await AdminManagementService.evaluateKillswitch();
+    // Always fresh at app start; the dashboard then checks every 15 min.
+    final config = await AdminManagementService.evaluateKillswitch(force: true);
     if (!mounted) return;
     setState(() => _config = config);
   }
