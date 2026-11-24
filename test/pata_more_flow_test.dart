@@ -48,6 +48,16 @@ RemoteMessage _pataMoreNotice({String from = 'Phone A'}) =>
       'recipientDeviceName': 'Phone B',
     });
 
+RemoteMessage _categoryNotice(String status) =>
+    RemoteMessage(messageId: 'fcm-category-$status', data: {
+      'type': 'forwarded_sms_pata_more',
+      'status': status,
+      'forwardingJobId': _jobB,
+      'transactionId': 'SJK1ABCD23',
+      'senderDeviceName': 'Phone A',
+      'recipientDeviceName': 'Phone B',
+    });
+
 RemoteMessage _pataMoreReceipt({String from = 'Phone B'}) =>
     RemoteMessage(messageId: 'fcm-pata-more-receipt-$from', data: {
       'type': 'MESSAGE_ACK',
@@ -454,6 +464,74 @@ void main() {
               .where((p) => p.data['type'] == 'forwarded_sms_pata_more'),
           isEmpty);
     });
+
+    group('the user changes the category', () {
+      TransactionController controller() => TransactionController(
+            sharedPreferencesService: SharedPreferencesService(),
+            startConfirmationTimer: false,
+          );
+
+      test(
+          'of a Second Attempt Phone B reported: Phone B is told the new '
+          'category, and Phone A stops waiting for a top-up', () async {
+        final id = await seedOriginal(overrides: {
+          'status': TransactionStatuses.secondAttempt,
+          'awaitingTopUp': 1,
+          'pataMoreJobId': _jobB,
+          'pataMoreDeviceName': 'Phone B',
+          'pataMoreTransport': 'online',
+        });
+
+        await h.capture(() => controller()
+            .changeCategory([id], TransactionStatuses.doneConfirmed));
+
+        final original = await row(id);
+        expect(original['status'], TransactionStatuses.doneConfirmed);
+        expect(original['awaitingTopUp'], 0);
+        expect(original['pataMoreState'], 'pending');
+        final notice = h.backendPosts
+            .where((p) => p.data['type'] == 'forwarded_sms_pata_more')
+            .single;
+        expect(notice.json['recipientDeviceName'], 'Phone B');
+        expect(notice.data['status'], TransactionStatuses.doneConfirmed);
+        expect(notice.data['forwardingJobId'], _jobB);
+
+        await h.capture(() => handleRemoteMessage(_pataMoreReceipt()));
+        expect((await row(id))['pataMoreState'], 'delivered');
+        h.expectNoExternalEffects();
+      });
+
+      test('of a job still on Phone B: Phone B is told too', () async {
+        final id = await seedOriginal();
+
+        await h.capture(
+            () => controller().changeCategory([id], TransactionStatuses.error));
+
+        expect((await row(id))['status'], TransactionStatuses.error);
+        final notice = h.backendPosts
+            .where((p) => p.data['type'] == 'forwarded_sms_pata_more')
+            .single;
+        expect(notice.json['recipientDeviceName'], 'Phone B');
+        expect(notice.data['status'], TransactionStatuses.error);
+      });
+
+      test('of a transaction dialed here: nothing is sent', () async {
+        final id = await (await h.db).insert('transactions', {
+          'transactionId': 'SJK1LOCAL1',
+          'amount': 20,
+          'number': 712345678,
+          'status': TransactionStatuses.secondAttempt,
+          'timeStamp': DateTime.now().millisecondsSinceEpoch,
+        });
+
+        await h.capture(() => controller()
+            .changeCategory([id], TransactionStatuses.doneConfirmed));
+
+        expect((await row(id))['status'], TransactionStatuses.doneConfirmed);
+        expect((await row(id))['pataMoreState'], isNull);
+        expect(h.backendPosts, isEmpty);
+      });
+    });
   });
 
   group('Phone B', () {
@@ -511,6 +589,39 @@ void main() {
 
       expect((await row(id))['status'], TransactionStatuses.secondAttempt);
       expect(h.backendPosts, isEmpty);
+    });
+
+    test(
+        'a category changed on Phone A is applied and receipted, and the '
+        'midnight redo then leaves the row alone', () async {
+      final id = await seedSecondAttempt();
+
+      await h.capture(() => handleRemoteMessage(
+          _categoryNotice(TransactionStatuses.doneConfirmed)));
+
+      expect((await row(id))['status'], TransactionStatuses.doneConfirmed);
+      final receipt = h.backendPosts.single;
+      expect(receipt.data['ackKind'], 'pata_more_received');
+      expect(receipt.json['recipientDeviceName'], 'Phone A');
+
+      await h.capture(() => TransactionController(
+            sharedPreferencesService: SharedPreferencesService(),
+            startConfirmationTimer: false,
+          ).autoScheduleFailedRecommendations());
+      expect((await row(id))['status'], TransactionStatuses.doneConfirmed);
+      expect(h.ussdCalls, isEmpty);
+    });
+
+    test('a category notice waits while the row is being dialed', () async {
+      final id = await seedSecondAttempt();
+      await (await h.db).update('transactions', {'retryState': 'dispatching'},
+          where: 'id = ?', whereArgs: [id]);
+
+      await h.capture(() => handleRemoteMessage(
+          _categoryNotice(TransactionStatuses.doneConfirmed)));
+
+      expect((await row(id))['status'], TransactionStatuses.secondAttempt);
+      expect(h.backendPosts, isEmpty, reason: 'not receipted: sent again');
     });
   });
 
@@ -625,7 +736,7 @@ void main() {
           TransactionStatuses.successfulPending);
     });
 
-    test('after three automatic retries it waits for a manual retry; Phone B '
+    test('after six automatic retries it waits for a manual retry; Phone B '
         'never gets the error', () async {
       Future<void> dial() async {
         await (await h.db).update('alternativeJobs', {'retryAt': 0});
@@ -633,18 +744,18 @@ void main() {
             () => controller.processReservedAlternativeRequest(_jobAlt));
       }
 
-      for (var i = 0; i < 4; i++) {
+      for (var i = 0; i < 7; i++) {
         await dial();
       }
 
-      expect(phone.calls, hasLength(4), reason: 'the first dial and 3 retries');
+      expect(phone.calls, hasLength(7), reason: 'the first dial and 6 retries');
       expect((await job())['state'], 'manual_retry');
       expect(results().map((r) => r['status']),
           everyElement(TransactionStatuses.alternativeRetrying));
 
       // No more automatic dials.
       await dial();
-      expect(phone.calls, hasLength(4));
+      expect(phone.calls, hasLength(7));
 
       // The user can still retry, and a success reaches Phone B.
       final failed = (await jobRows()).single;
@@ -657,7 +768,7 @@ void main() {
           () => controller.manuallyRetryTransaction(failed['id'] as int));
 
       expect(result, ManualRetryResult.executionDispatched);
-      expect(phone.calls, hasLength(5));
+      expect(phone.calls, hasLength(8));
       expect(phone.calls.last, _altCode);
       expect((await jobRows()).single['status'],
           TransactionStatuses.successfulPending);
@@ -665,7 +776,7 @@ void main() {
     });
 
     test('a manual retry that fails again stays on Phone C', () async {
-      await (await h.db).update('alternativeJobs', {'retryAttempt': 3});
+      await (await h.db).update('alternativeJobs', {'retryAttempt': 6});
       await h
           .capture(() => controller.processReservedAlternativeRequest(_jobAlt));
       expect((await job())['state'], 'manual_retry');

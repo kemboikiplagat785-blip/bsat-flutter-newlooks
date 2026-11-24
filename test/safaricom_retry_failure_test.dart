@@ -1,7 +1,7 @@
 // Safaricom's temporary failure SMSes name no customer. Each is held for a
 // minute, then given to the Successful(Pending) transaction it belongs to
 // (same SIM, dialed shortly before), which moves to Error and is auto retried
-// up to three times, a minute apart. Synthetic data only; no SMS, USSD or
+// up to six times, a minute apart. Synthetic data only; no SMS, USSD or
 // network request may happen (asserted).
 import 'package:bsat/controllers/transaction_controller.dart';
 import 'package:bsat/models/transaction_message.dart';
@@ -254,7 +254,7 @@ void main() {
       h.expectNoExternalEffects();
     });
 
-    test('three retries a minute apart, then it stays in Error', () async {
+    test('six retries a minute apart, then it stays in Error', () async {
       await phone();
       final now = DateTime.now().millisecondsSinceEpoch;
       final id = await pending(dialedAt: now - 3 * _minute);

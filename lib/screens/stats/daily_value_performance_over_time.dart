@@ -1,4 +1,5 @@
 import 'package:bsat/utils/constants.dart';
+import 'package:bsat/services/business_stats.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import '../../services/sqlite_service.dart';
@@ -42,27 +43,14 @@ class _ValuePerformanceOverTimeState extends State<ValuePerformanceOverTime> {
   }
 
   Future<List<Map<String, dynamic>>> getSalesPerDay(int days) async {
-    final now = DateTime.now();
-    final startDate = now.subtract(Duration(days: days - 1));
-    final startTimestamp =
-        DateTime(startDate.year, startDate.month, startDate.day)
-            .millisecondsSinceEpoch;
-
-    List<String> dateList = List.generate(
-      days,
-      (i) => getNormalDate(now.subtract(Duration(days: days - 1 - i))),
-    );
+    final dateList = BusinessStats.dates(days);
 
     final result = await SQLiteService().rawQueryInput('''
       SELECT date, amount, COUNT(amount) as total
       FROM transactions
-      WHERE timeStamp >= ?
-        AND (status LIKE '%${TransactionStatuses.done}%' 
-            OR status LIKE '%${TransactionStatuses.doneConfirmed}%'
-            OR status LIKE '%${TransactionStatuses.advancedUssd}%')
+      WHERE timeStamp >= ? AND ${BusinessStats.saleStatusSql}
       GROUP BY date, amount
-      ORDER BY timeStamp ASC
-    ''', [startTimestamp]);
+    ''', [BusinessStats.startOfDays(days)]);
 
     // 1. Collect all unique amounts
     final Set<int> allAmounts = {};

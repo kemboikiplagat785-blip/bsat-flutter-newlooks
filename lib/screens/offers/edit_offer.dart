@@ -1,3 +1,4 @@
+import 'package:bsat/services/business_stats.dart';
 import 'package:bsat/components/dialogs/delete_ussd_dialog.dart';
 import 'package:bsat/components/dialogs/make_offer_tutorial_dialog.dart';
 import 'package:bsat/components/tool_button.dart';
@@ -31,6 +32,11 @@ class EditOfferPage extends StatefulWidget {
 
 class _EditOfferPageState extends State<EditOfferPage> {
   final TextEditingController _amountTextController = TextEditingController();
+
+  /// What the bundle really costs; empty uses [_suggestedBundlePrice].
+  final TextEditingController _bundlePriceController = TextEditingController();
+  int? _suggestedBundlePrice;
+  String _errorBundlePrice = '';
   final TextEditingController _codeTextController = TextEditingController();
   final TextEditingController _fallbackCodeTextController =
       TextEditingController();
@@ -490,6 +496,15 @@ class _EditOfferPageState extends State<EditOfferPage> {
         return false;
       }
     }
+    final bundlePriceText = _bundlePriceController.text.trim();
+    final bundlePrice = int.tryParse(bundlePriceText);
+    if (bundlePriceText.isNotEmpty &&
+        (bundlePrice == null || bundlePrice <= 0)) {
+      setState(
+          () => _errorBundlePrice = 'Enter a whole number, or leave empty');
+      return false;
+    }
+    setState(() => _errorBundlePrice = '');
     await addCodeToDatabase(parsedAmount);
     return true;
   }
@@ -566,6 +581,7 @@ class _EditOfferPageState extends State<EditOfferPage> {
       'balanceCheckCode': _balanceCheckCodeTextController.text,
       'bongaPointsPerTransaction':
           int.tryParse(_bongaPointsPerTransactionTextController.text) ?? 0,
+      'bundlePrice': int.tryParse(_bundlePriceController.text.trim()),
     };
 
     if (widget.ruleId >= 0) {
@@ -637,6 +653,7 @@ class _EditOfferPageState extends State<EditOfferPage> {
 
     _codeTextController.clear();
     _amountTextController.clear();
+    _bundlePriceController.clear();
     _fallbackCodeTextController.clear();
     _balanceCheckCodeTextController.clear();
     _offerNameController.clear();
@@ -662,10 +679,9 @@ class _EditOfferPageState extends State<EditOfferPage> {
             _entryController(entry, 'alternativeUssdCode').text,
         'runAltOn': _entryController(entry, 'runAltOn').text,
         'altIsAdvanced': entry['altIsAdvanced'] == true,
-        'altDelaySeconds':
-            parseAlternativeDelaySeconds(
-              _entryController(entry, 'altDelaySeconds').text,
-            ),
+        'altDelaySeconds': parseAlternativeDelaySeconds(
+          _entryController(entry, 'altDelaySeconds').text,
+        ),
       });
     }
 
@@ -794,6 +810,9 @@ class _EditOfferPageState extends State<EditOfferPage> {
     ))
         .first;
     _amountTextController.text = thisData['amount'].toString();
+    _bundlePriceController.text = thisData['bundlePrice']?.toString() ?? '';
+    _suggestedBundlePrice =
+        await BusinessStats.suggestedPriceFor(widget.ruleId);
     _offerNameController.text =
         thisData['offerName'] ?? 'Ksh ${thisData['amount']}';
     // load variants for this ussd code row
@@ -930,6 +949,8 @@ class _EditOfferPageState extends State<EditOfferPage> {
 
   void _addChangeListeners() {
     _amountTextController.addListener(() => setState(() => _hasChanges = true));
+    _bundlePriceController
+        .addListener(() => setState(() => _hasChanges = true));
     _codeTextController.addListener(() => setState(() => _hasChanges = true));
     _fallbackCodeTextController
         .addListener(() => setState(() => _hasChanges = true));
@@ -949,6 +970,7 @@ class _EditOfferPageState extends State<EditOfferPage> {
   @override
   void dispose() {
     _amountTextController.dispose();
+    _bundlePriceController.dispose();
     _codeTextController.dispose();
     _fallbackCodeTextController.dispose();
     _balanceCheckCodeTextController.dispose();
@@ -1070,6 +1092,20 @@ class _EditOfferPageState extends State<EditOfferPage> {
                   keyboardType: TextInputType.number,
                   errorText: _errorAmount.isEmpty ? null : _errorAmount,
                   icon: CupertinoIcons.money_dollar,
+                ),
+                _buildInputTile(
+                  label: 'Bundle price (Ksh)',
+                  controller: _bundlePriceController,
+                  keyboardType: TextInputType.number,
+                  hint: _suggestedBundlePrice?.toString(),
+                  helperText: 'What Safaricom charges for the bundle. Selling '
+                      'above it adds the difference to your profit in '
+                      'Business insights. Empty: '
+                      '${_suggestedBundlePrice != null ? 'Ksh $_suggestedBundlePrice, ' : ''}'
+                      'the cheapest offer dialing the same code.',
+                  errorText:
+                      _errorBundlePrice.isEmpty ? null : _errorBundlePrice,
+                  icon: CupertinoIcons.tag_circle,
                 ),
                 _buildInputTile(
                   label: 'Offer Name',
@@ -1496,6 +1532,7 @@ class _EditOfferPageState extends State<EditOfferPage> {
     IconData? icon,
     TextInputType? keyboardType,
     String? errorText,
+    String? helperText,
   }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -1509,6 +1546,8 @@ class _EditOfferPageState extends State<EditOfferPage> {
           labelText: label,
           hintText: hint,
           errorText: errorText,
+          helperText: helperText,
+          helperMaxLines: 4,
           labelStyle: const TextStyle(fontSize: 14),
           border: InputBorder.none,
           floatingLabelBehavior: FloatingLabelBehavior.auto,

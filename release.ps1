@@ -161,16 +161,20 @@ flutter build apk --split-per-abi
 
 # Step 7: Rename all generated APKs
 # Relative to this script, so it works on any computer.
-# Names: bsat-arm64-v8a.apk, bsat-armeabi-v7a.apk, bsat-x86_64.apk
+# Names carry the version (without the build number), e.g.
+# bsat-arm64-v8a-4.2.41.apk, bsat-armeabi-v7a-4.2.41.apk,
+# bsat-x86_64-4.2.41.apk. The server serves the highest version as the
+# latest and keeps older files for "Install an older version".
 $basePath = Join-Path $PSScriptRoot "build\app\outputs\flutter-apk"
 $abis = @("arm64-v8a", "armeabi-v7a", "x86_64")
+$apkVersion = ($newVersion -split "\+")[0]
 
 foreach ($abi in $abis) {
     $apkSource = Join-Path $basePath "app-$abi-release.apk"
-    $newName = "bsat-$abi.apk"
+    $newName = "bsat-$abi-$apkVersion.apk"
 
     if (Test-Path $apkSource) {
-        # Move-Item -Force replaces the APK from the previous release.
+        # Move-Item -Force replaces an APK of this same version built before.
         Move-Item -Path $apkSource -Destination (Join-Path $basePath $newName) -Force
         Write-Host "APK renamed to $newName" -ForegroundColor Cyan
     } else {

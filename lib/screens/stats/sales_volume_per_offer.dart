@@ -3,8 +3,8 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import '../../services/business_stats.dart';
 import '../../services/sqlite_service.dart';
-import '../../utils/date_ops.dart';
 import '../../utils/numbers.dart';
 import '../transactions/transaction_history.dart';
 
@@ -22,122 +22,49 @@ class SalesVolumePerOfferState extends State<SalesVolumePerOffer> {
 
   // Example data: each map contains 'label' and 'value'
   final List<Map<String, dynamic>> offerVolumes = [];
-  final SQLiteService _sqliteService = SQLiteService();
-
-  List salesDay = [];
-  List salesYesterday = [];
-  List salesWeek = [];
-  List salesMonth = [];
-
-  Map<int, List<FlSpot>> amountSpots = {};
 
   Map<int, double> salesDayAmount = {};
   Map<int, double> salesYesterdayAmount = {};
   Map<int, double> salesWeekAmount = {};
   Map<int, double> salesMonthAmount = {};
 
-  double commissionToday = 0;
-  double commissionYesterday = 0;
-  double commissionWeek = 0;
-  double commissionMonth = 0;
-
-  int comission = 0;
-
+  /// Sales per offer amount for today, yesterday, the last 7 and the last 30
+  /// days: only transactions this phone dialed and that went through.
   void getSales() async {
-    String dateToday = getNormalDate(DateTime.now());
-    String dateYesterday =
-        getNormalDate(DateTime.now().subtract(const Duration(days: 1)));
+    final sales = await BusinessStats.sales(30);
+    final today = BusinessStats.dates(1).toSet();
+    final yesterday = {BusinessStats.dates(2).first};
+    final week = BusinessStats.dates(7).toSet();
+    final month = BusinessStats.dates(30).toSet();
 
-    salesDay = await _sqliteService
-        .queryCustom('transactions', 'date = ?', [dateToday]);
-
-    salesYesterday = await _sqliteService
-        .queryCustom('transactions', 'date = ?', [dateYesterday]);
-
-    salesWeek = await _sqliteService.queryCustom(
-        'transactions', 'timeStamp >= ?', [
-      DateTime.now().subtract(const Duration(days: 7)).millisecondsSinceEpoch
-    ]);
-
-    salesMonth = await _sqliteService.queryCustom(
-        'transactions', 'timeStamp >= ?', [
-      DateTime.now().subtract(const Duration(days: 30)).millisecondsSinceEpoch
-    ]);
-
-    seperateAmounts();
-
-    setState(() {});
-  }
-
-  void seperateAmounts() {
-    for (var sale in salesDay) {
-      if (salesDayAmount.containsKey(sale['amount'])) {
-        salesDayAmount[sale['amount']] =
-            (salesDayAmount[sale['amount']] ?? 0) + 1;
-      } else {
-        salesDayAmount[sale['amount']] = 1;
+    Map<int, double> countPerAmount(Set<String> dates) {
+      final counts = <int, double>{};
+      for (final sale in sales.where((s) => dates.contains(s.date))) {
+        counts[sale.amount] = (counts[sale.amount] ?? 0) + 1;
       }
-      if (kInitialCodes.any((e) => e['amount'] == sale['amount'])) {
-        // debugPrint('Sale amount: ${sale['amount']}');
-        // comission += ((sale['amount'] as int) * 0.1) as int;
-
-        commissionToday += (sale['amount'] * 0.1);
-      }
+      return counts;
     }
 
-    for (var sale in salesYesterday) {
-      if (salesYesterdayAmount.containsKey(sale['amount'])) {
-        salesYesterdayAmount[sale['amount']] =
-            (salesYesterdayAmount[sale['amount']] ?? 0) + 1;
-      } else {
-        salesYesterdayAmount[sale['amount']] = 1;
-      }
-      if (kInitialCodes.any((e) => e['amount'] == sale['amount'])) {
-        commissionYesterday += (sale['amount'] * 0.1);
-      }
-    }
-
-    for (var sale in salesWeek) {
-      if (salesWeekAmount.containsKey(sale['amount'])) {
-        salesWeekAmount[sale['amount']] =
-            (salesWeekAmount[sale['amount']] ?? 0) + 1;
-      } else {
-        salesWeekAmount[sale['amount']] = 1;
-      }
-      if (kInitialCodes.any((e) => e['amount'] == sale['amount'])) {
-        commissionWeek += (sale['amount'] * 0.1);
-      }
-    }
-
-    for (var sale in salesMonth) {
-      if (salesMonthAmount.containsKey(sale['amount'])) {
-        salesMonthAmount[sale['amount']] =
-            (salesMonthAmount[sale['amount']] ?? 0) + 1;
-      } else {
-        salesMonthAmount[sale['amount']] = 1;
-      }
-      if (kInitialCodes.any((e) => e['amount'] == sale['amount'])) {
-        commissionMonth += (sale['amount'] * 0.1);
-      }
-    }
+    if (!mounted) return;
+    setState(() {
+      // Replaced, not added to: changing the timeframe loads them again.
+      salesDayAmount = countPerAmount(today);
+      salesYesterdayAmount = countPerAmount(yesterday);
+      salesWeekAmount = countPerAmount(week);
+      salesMonthAmount = countPerAmount(month);
+    });
   }
 
   Future<List<Map<String, dynamic>>> getTotalVolumePerOffer(int days) async {
-    final now = DateTime.now();
-    final startDate = now.subtract(Duration(days: days - 1));
-    final startDateStr = getNormalDate(startDate);
-
-    // Query: sum total per amount for the last `days` days
+    // Count per amount for the last `days` calendar days. By timestamp: the
+    // date column (dd/MM/yyyy) does not sort by date as text.
     final result = await SQLiteService().rawQueryInput('''
       SELECT amount, COUNT(*) as total
       FROM transactions
-      WHERE date >= ?
-        AND (status LIKE '%${TransactionStatuses.done}%' 
-            OR status LIKE '%${TransactionStatuses.doneConfirmed}%'
-            OR status = '${TransactionStatuses.advancedUssd}')
+      WHERE timeStamp >= ? AND ${BusinessStats.saleStatusSql}
       GROUP BY amount
       ORDER BY total DESC
-    ''', [startDateStr]);
+    ''', [BusinessStats.startOfDays(days)]);
 
     return result
         .map((row) => {

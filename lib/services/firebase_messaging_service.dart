@@ -397,6 +397,7 @@ Future<void> handleRemoteMessage(
         recipientDeviceName:
             message.data['recipientDeviceName']?.toString() ?? '',
         transactionId: message.data['transactionId']?.toString() ?? '',
+        status: message.data['status']?.toString(),
         lanSenderDeviceName:
             receivedOverLan ? authenticatedSenderDeviceName : null,
       );

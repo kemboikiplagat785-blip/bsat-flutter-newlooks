@@ -1,7 +1,7 @@
 import 'package:bsat/utils/constants.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
-import '../../services/sqlite_service.dart';
+import '../../services/business_stats.dart';
 import 'package:bsat/utils/date_ops.dart';
 
 import '../../utils/numbers.dart';
@@ -29,6 +29,10 @@ class _CommissionGraphState extends State<CommissionGraph> {
   double commissionWeek = 0;
   double commissionMonth = 0;
 
+  /// The two parts of the profit over the chosen timeframe.
+  double timeframeCommission = 0;
+  double timeframeExtra = 0;
+
   String _selectedTimeframe = 'week';
 
   int get days {
@@ -51,106 +55,37 @@ class _CommissionGraphState extends State<CommissionGraph> {
 
   Future<void> loadCommissionData() async {
     final data = await getCommissionPerDay(days);
+    if (!mounted) return;
     setState(() {
       commissionPerDay = data;
     });
-
-    // debugPrint("COmmission $data");
   }
 
+  /// Profit per day: 10% commission on Bingwa bundles plus whatever the
+  /// customer paid above the bundle price. The tiles always cover today,
+  /// yesterday, the last 7 and the last 30 days, whatever the timeframe.
   Future<List<Map<String, dynamic>>> getCommissionPerDay(int days) async {
-    final now = DateTime.now();
-    final startDate = now.subtract(Duration(days: days - 1));
-    final startTimestamp =
-        DateTime(startDate.year, startDate.month, startDate.day)
-            .millisecondsSinceEpoch;
+    final sales = await BusinessStats.sales(days < 30 ? 30 : days);
+    double profit(Sale s) => s.profit;
 
-    // Prepare the list of allowed amounts for SQL IN clause
-    final allowedAmounts =
-        kInitialCodes.map((e) => e['amount'] as int).toList();
-    final placeholders = List.filled(allowedAmounts.length, '?').join(',');
+    final perDay = BusinessStats.perDay(sales, days, profit);
+    final totals = perDay.map((e) => (e['total'] as num).toDouble()).toList();
+    highestCommission =
+        totals.isEmpty ? 0 : totals.reduce((a, b) => a > b ? a : b);
+    final soldDays = totals.where((t) => t != 0).toList();
+    avgCommission = soldDays.isEmpty
+        ? 0
+        : soldDays.reduce((a, b) => a + b) / soldDays.length;
 
-    final result = await SQLiteService().rawQueryInput('''
-      SELECT date, SUM(amount * 0.1) as total
-      FROM transactions
-      WHERE timeStamp >= ?
-        AND amount IN ($placeholders)
-          AND (status LIKE '%${TransactionStatuses.done}%'
-          OR status LIKE '%${TransactionStatuses.doneConfirmed}%')
-      GROUP BY date
-      ORDER BY timeStamp ASC
-    ''', [startTimestamp, ...allowedAmounts]);
-
-    highestCommission = result.isNotEmpty
-        ? ((result
-            .map((e) => (e['total'] as num?) ?? 0)
-            .reduce((a, b) => a > b ? a : b)).toDouble())
-        : 0.0;
-
-    avgCommission = result.isNotEmpty
-        ? (result
-                .map((e) => (e['total'] as num?) ?? 0)
-                .reduce((a, b) => a + b) /
-            result.length)
-        : 0.0;
-
-    commissionToday = ((result.firstWhere(
-      (row) => row['date'] == getNormalDate(now),
-      orElse: () => {'total': 0},
-    )['total']) as num)
-        .toDouble();
-    commissionYesterday = (result.firstWhere(
-      (row) =>
-          row['date'] == getNormalDate(now.subtract(const Duration(days: 1))),
-      orElse: () => {'total': 0},
-    )['total'] as num)
-        .toDouble();
-    commissionWeek = result.fold(0.0, (sum, row) {
-      List<String> parts = (row['date'] as String).split('/');
-      DateTime date = DateTime(
-        int.parse(parts[2]), // year
-        int.parse(parts[1]), // month
-        int.parse(parts[0]), // day
-      );
-      if (date.isAfter(now.subtract(const Duration(days: 6)))) {
-        return sum + ((row['total'] as num?) ?? 0);
-      }
-      return sum;
-    });
-    commissionMonth = result.fold(0.0, (sum, row) {
-      List<String> parts = (row['date'] as String).split('/');
-      DateTime date = DateTime(
-        int.parse(parts[2]), // year
-        int.parse(parts[1]), // month
-        int.parse(parts[0]), // day
-      );
-      if (date.isAfter(now.subtract(const Duration(days: 29)))) {
-        return sum + ((row['total'] as num?) ?? 0);
-      }
-      return sum;
-    });
-
-    // debugPrint('startDateStr: $startDateStr');
-    // debugPrint('allowedAmounts: $allowedAmounts');
-    // debugPrint('Query result: $result');
-
-    // Map result to a map for quick lookup
-    final Map<String, num> dateToTotal = {
-      for (var row in result) row['date'] as String: row['total'] ?? 0
-    };
-
-    // Build the final list, filling missing dates with 0
-    List<String> dateList = List.generate(
-      days,
-      (i) => getNormalDate(now.subtract(Duration(days: days - 1 - i))),
-    );
-
-    return dateList
-        .map((date) => {
-              'date': date,
-              'total': dateToTotal[date] ?? 0,
-            })
-        .toList();
+    commissionToday = BusinessStats.total(sales, 1, profit).toDouble();
+    commissionYesterday = BusinessStats.yesterday(sales, profit).toDouble();
+    commissionWeek = BusinessStats.total(sales, 7, profit).toDouble();
+    commissionMonth = BusinessStats.total(sales, 30, profit).toDouble();
+    timeframeCommission =
+        BusinessStats.total(sales, days, (s) => s.commission).toDouble();
+    timeframeExtra =
+        BusinessStats.total(sales, days, (s) => s.extra).toDouble();
+    return perDay;
   }
 
   @override
@@ -172,7 +107,7 @@ class _CommissionGraphState extends State<CommissionGraph> {
                   const Text('Today'),
                   const SizedBox(height: kPagePadding / 3),
                   Text(
-                    Numbers.formatNumber(commissionToday.toInt()),
+                    Numbers.formatNumber(commissionToday.round()),
                     style: TextStyle(
                       // fontSize: 20,
                       fontWeight: FontWeight.bold,
@@ -187,7 +122,7 @@ class _CommissionGraphState extends State<CommissionGraph> {
                   const Text('Yesterday'),
                   const SizedBox(height: kPagePadding / 3),
                   Text(
-                    Numbers.formatNumber(commissionYesterday.toInt()),
+                    Numbers.formatNumber(commissionYesterday.round()),
                     style: TextStyle(
                       // fontSize: 20,
                       fontWeight: FontWeight.bold,
@@ -202,7 +137,7 @@ class _CommissionGraphState extends State<CommissionGraph> {
                   const Text('Week'),
                   const SizedBox(height: kPagePadding / 3),
                   Text(
-                    Numbers.formatNumber(commissionWeek.toInt()),
+                    Numbers.formatNumber(commissionWeek.round()),
                     style: const TextStyle(
                       // fontSize: 20,
                       fontWeight: FontWeight.bold,
@@ -217,7 +152,7 @@ class _CommissionGraphState extends State<CommissionGraph> {
                   const Text('Month'),
                   const SizedBox(height: kPagePadding / 3),
                   Text(
-                    Numbers.formatNumber(commissionMonth.toInt()),
+                    Numbers.formatNumber(commissionMonth.round()),
                     style: const TextStyle(
                       // fontSize: 20,
                       fontWeight: FontWeight.bold,
@@ -230,6 +165,13 @@ class _CommissionGraphState extends State<CommissionGraph> {
           ),
         ),
         const SizedBox(height: kPagePadding / 2),
+        Text(
+          'Commission Ksh ${Numbers.formatNumber(timeframeCommission.round())}'
+          ' + sold above bundle price Ksh '
+          '${Numbers.formatNumber(timeframeExtra.round())} '
+          '(${_selectedTimeframe == 'week' ? 'last 7 days' : _selectedTimeframe == 'month' ? 'last 30 days' : 'last year'})',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8.0),
           child: DropdownButtonFormField<String>(
@@ -325,8 +267,8 @@ class _CommissionGraphState extends State<CommissionGraph> {
         value.toInt() < commissionPerDay.length) {
       text = Text(
         Numbers.formatNumber(
-                (commissionPerDay[value.toInt()]['total'] as num).toInt(),
-                leastK: 1000),
+            (commissionPerDay[value.toInt()]['total'] as num).toInt(),
+            leastK: 1000),
         style: style,
       );
     } else {

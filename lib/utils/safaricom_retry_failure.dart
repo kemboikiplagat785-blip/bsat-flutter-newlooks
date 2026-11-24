@@ -18,5 +18,5 @@ const Duration safaricomRetryFailureWait = Duration(minutes: 1);
 
 /// Dials allowed for a transaction after such a failure, and the time between
 /// them. Past the limit it stays in Error for a manual retry.
-const int maxSafaricomFailureRetries = 3;
+const int maxSafaricomFailureRetries = 6;
 const Duration safaricomFailureRetryGap = Duration(minutes: 1);

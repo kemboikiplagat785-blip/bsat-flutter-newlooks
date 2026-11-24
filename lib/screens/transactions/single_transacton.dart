@@ -590,13 +590,10 @@ class _SingleTransactionPageState extends State<SingleTransactionPage> {
                                       await showChangeCategoryDialog(context);
 
                                   if (status != null && status.isNotEmpty) {
-                                    await _sqliteService.updateStuff(
-                                      {
-                                        'status': status,
-                                      },
-                                      'id = ?',
-                                      [_details['id']],
-                                      'transactions',
+                                    await TransactionController()
+                                        .changeCategory(
+                                      [_details['id'] as int],
+                                      status,
                                     );
 
                                     if (!mounted) return;

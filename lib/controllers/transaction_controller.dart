@@ -565,12 +565,95 @@ class TransactionController {
         'pataMoreDeviceName',
         'pataMoreTransport',
         'pataMoreAttempt',
+        'pataMoreNoticeStatus',
       ],
     );
     for (final row in due) {
       await _deliverPataMoreNotice(row);
     }
   }
+
+  /// Changes the category of [ids] to [status] for good, as the user chose
+  /// in History or on a transaction. Nothing redoes the row afterwards
+  /// unless [status] itself is retried (Error, Second Attempt and the like).
+  ///
+  /// A row whose job went to a paired phone also changes there: that phone
+  /// keeps its own copy and would otherwise redo it (a Second Attempt at
+  /// midnight). It is told over the job's transport until it receipts.
+  Future<void> changeCategory(List<int> ids, String status) async {
+    if (ids.isEmpty || status.isEmpty) return;
+    final keepsTopUp = status == TransactionStatuses.secondAttempt ||
+        status == TransactionStatuses.unavailableOffer;
+    final rows = await _sqliteService.queryCustom(
+      'transactions',
+      'id IN (${ids.toSet().join(',')})',
+      [],
+      columns: [
+        'id',
+        'pataMoreJobId',
+        'pataMoreDeviceName',
+        'pataMoreTransport',
+        'forwardingJobId',
+        'forwardingRecipientDeviceName',
+        'forwardingTransport',
+      ],
+    );
+    for (final row in rows) {
+      String text(String key) => row[key]?.toString().trim() ?? '';
+      // The paired phone holding this job: the one that reported its Second
+      // Attempt, else the one it was forwarded to.
+      final reported = text('pataMoreJobId').isNotEmpty;
+      final jobId = reported ? text('pataMoreJobId') : text('forwardingJobId');
+      final device = reported
+          ? text('pataMoreDeviceName')
+          : text('forwardingRecipientDeviceName');
+      final transport =
+          reported ? row['pataMoreTransport'] : row['forwardingTransport'];
+      final tellPairedPhone = jobId.isNotEmpty && device.isNotEmpty;
+      await _sqliteService.updateStuff(
+        {
+          'status': status,
+          if (!keepsTopUp) 'awaitingTopUp': 0,
+          if (!keepsTopUp) 'alternativeExecuteAt': -1,
+          if (tellPairedPhone) ...{
+            'pataMoreJobId': jobId,
+            'pataMoreDeviceName': device,
+            'pataMoreTransport': transport,
+            'pataMoreNoticeStatus': status,
+            'pataMoreState': 'pending',
+            'pataMoreAttempt': 0,
+            'pataMoreNextAttemptAt': 0,
+          },
+        },
+        'id = ?',
+        [row['id']],
+        'transactions',
+      );
+      debugPrint('CATEGORY CHANGED: transaction=${row['id']} to=$status'
+          '${tellPairedPhone ? ' paired=$device job=$jobId' : ''}');
+    }
+    await _retryPendingPataMoreNotices();
+  }
+
+  /// Statuses a paired phone may set on this phone's copy of its job: the
+  /// categories the user can choose.
+  static const _pairedCategoryStatuses = {
+    TransactionStatuses.doneConfirmed,
+    TransactionStatuses.advancedUssd,
+    TransactionStatuses.done,
+    TransactionStatuses.forwarded,
+    TransactionStatuses.forwardedPending,
+    TransactionStatuses.forwardedConfirmed,
+    TransactionStatuses.hasOkoa,
+    TransactionStatuses.unavailableOffer,
+    TransactionStatuses.secondAttempt,
+    TransactionStatuses.pataMore,
+    TransactionStatuses.paused,
+    TransactionStatuses.offerChanged,
+    TransactionStatuses.blacklisted,
+    TransactionStatuses.error,
+    TransactionStatuses.masked,
+  };
 
   /// Sends one Pata More notice over the transport of the Second Attempt job
   /// it is about, then schedules the next attempt until a receipt arrives.
@@ -580,6 +663,10 @@ class TransactionController {
     final sender = await forwardingDeviceName() ?? '';
     // A job stored before transports were recorded is Online.
     final transport = _transportForJob(row['pataMoreTransport'] ?? 'online');
+    // Set when the user changed the category; otherwise a Pata More.
+    final noticeStatus = row['pataMoreNoticeStatus']?.toString() ?? '';
+    final status =
+        noticeStatus.isEmpty ? TransactionStatuses.pataMore : noticeStatus;
     if (jobId.isNotEmpty &&
         recipient.isNotEmpty &&
         sender.isNotEmpty &&
@@ -587,12 +674,14 @@ class TransactionController {
       try {
         final result = await transport.submit(ForwardingSubmission({
           'title': 'BSAT Online Forwarding',
-          'body': 'Second Attempt completed after top-up',
+          'body': status == TransactionStatuses.pataMore
+              ? 'Second Attempt completed after top-up'
+              : 'Category changed on $sender',
           'senderDeviceName': sender,
           'recipientDeviceName': recipient,
           'data': {
             'type': 'forwarded_sms_pata_more',
-            'status': TransactionStatuses.pataMore,
+            'status': status,
             'forwardingJobId': jobId,
             'transactionId': row['transactionId']?.toString() ?? '',
             'senderDeviceName': sender,
@@ -668,8 +757,13 @@ class TransactionController {
     required String senderDeviceName,
     required String recipientDeviceName,
     required String transactionId,
+    String? status,
     String? lanSenderDeviceName,
   }) async {
+    // A category the user chose on the origin phone, or a Pata More.
+    final categoryChange = status != null &&
+        status != TransactionStatuses.pataMore &&
+        _pairedCategoryStatuses.contains(status);
     final localDeviceName = (await forwardingDeviceName() ?? '').trim();
     if (forwardingJobId.isEmpty ||
         senderDeviceName.trim().isEmpty ||
@@ -700,6 +794,42 @@ class TransactionController {
             !rows.any((row) => row['transactionId'] == transactionId))) {
       debugPrint('PATA MORE ignored: no matching job=$forwardingJobId');
       return false;
+    }
+    if (categoryChange) {
+      // Whatever state this copy is in, except while it is being dialed: the
+      // notice is then not receipted and comes again.
+      final keepsTopUp = status == TransactionStatuses.secondAttempt ||
+          status == TransactionStatuses.unavailableOffer;
+      final busy = await _sqliteService.queryCustom(
+        'transactions',
+        'forwardingJobId = ? AND TRIM(forwardingSenderDeviceName) = ? AND '
+            "(COALESCE(retryState, 'ready') IN ('claimed', 'dispatching') OR "
+            'status = ?)',
+        [
+          forwardingJobId,
+          senderDeviceName.trim(),
+          TransactionStatuses.alternativeExecuting,
+        ],
+        columns: ['id'],
+        limit: 1,
+      );
+      if (busy.isNotEmpty) {
+        debugPrint('CATEGORY NOTICE deferred: job=$forwardingJobId is busy');
+        return false;
+      }
+      final changed = await _sqliteService.updateStuff(
+        {
+          'status': status,
+          if (!keepsTopUp) 'awaitingTopUp': 0,
+          if (!keepsTopUp) 'alternativeExecuteAt': -1,
+        },
+        'forwardingJobId = ? AND TRIM(forwardingSenderDeviceName) = ?',
+        [forwardingJobId, senderDeviceName.trim()],
+        'transactions',
+      );
+      debugPrint('CATEGORY NOTICE applied: job=$forwardingJobId '
+          'status=$status rows=$changed');
+      return true;
     }
     final updated = await _sqliteService.updateStuff(
       {
@@ -6648,7 +6778,7 @@ class TransactionController {
 
   /// Seconds before each automatic retry of a failed alternative. Once they
   /// are used up the job waits for a manual retry on this phone.
-  static const _alternativeRetrySeconds = [30, 60, 120];
+  static const _alternativeRetrySeconds = [30, 60, 120, 240, 480, 900];
 
   /// A failed alternative that used up its automatic retries.
   static const _alternativeManualRetryState = 'manual_retry';

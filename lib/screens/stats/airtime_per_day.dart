@@ -5,6 +5,7 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:another_telephony/telephony.dart';
 
+import '../../services/business_stats.dart';
 import '../../services/sms_sevice.dart';
 import '../../services/sqlite_service.dart';
 import '../../utils/numbers.dart';
@@ -42,80 +43,16 @@ class _AirtimePerDayState extends State<AirtimePerDay> {
 
   String _selectedTimeframe = 'week';
 
+  /// Airtime spent per day: the bundle price of each sale, not what the
+  /// customer paid.
   Future<List<Map<String, dynamic>>> getTotalAmountPerDate(int days) async {
-    final now = DateTime.now();
-    final startDate = now.subtract(Duration(days: days - 1));
-    final startTimestamp =
-        DateTime(startDate.year, startDate.month, startDate.day)
-            .millisecondsSinceEpoch;
-
-    List<String> dateList = List.generate(
-      days,
-      (i) => getNormalDate(
-        now.subtract(Duration(days: days - 1 - i)),
-      ),
-    );
-
-    final result = await sqLiteService.rawQueryInput('''
-      SELECT date, SUM(amount) as total
-      FROM transactions
-      WHERE timeStamp >= ?
-        AND (status LIKE '${TransactionStatuses.done}%' 
-          OR status = '${TransactionStatuses.advancedUssd}'
-          OR status = '${TransactionStatuses.doneConfirmed}')
-      GROUP BY date
-      ORDER BY timeStamp ASC
-    ''', [startTimestamp]);
-
-    airtimeDay = result.firstWhere(
-      (row) => row['date'] == getNormalDate(now),
-      orElse: () => {'total': 0},
-    )['total'] as int;
-
-    airtimeYesterday = result.firstWhere(
-      (row) =>
-          row['date'] == getNormalDate(now.subtract(const Duration(days: 1))),
-      orElse: () => {'total': 0},
-    )['total'] as int;
-
-    airtimeWeek = result.fold(0, (sum, row) {
-      List<String> parts = (row['date'] as String).split('/');
-      DateTime date = DateTime(
-        int.parse(parts[2]), // year
-        int.parse(parts[1]), // month
-        int.parse(parts[0]), // day
-      );
-      if (date.isAfter(now.subtract(const Duration(days: 6)))) {
-        return sum + (row['total'] as int? ?? 0);
-      }
-      return sum;
-    });
-
-    airtimeMonth = result.fold(0, (sum, row) {
-      List<String> parts = (row['date'] as String).split('/');
-      DateTime date = DateTime(
-        int.parse(parts[2]), // year
-        int.parse(parts[1]), // month
-        int.parse(parts[0]), // day
-      );
-      if (date.isAfter(now.subtract(const Duration(days: 29)))) {
-        return sum + (row['total'] as int? ?? 0);
-      }
-      return sum;
-    });
-
-    final Map<String, num> dateToTotal = {
-      for (var row in result) row['date'] as String: row['total'] ?? 0
-    };
-
-    List<Map<String, dynamic>> res = dateList
-        .map((date) => {
-              'date': date,
-              'total': dateToTotal[date] ?? 0,
-            })
-        .toList();
-
-    return res;
+    final sales = await BusinessStats.sales(days < 30 ? 30 : days);
+    int airtime(Sale s) => s.bundlePrice;
+    airtimeDay = BusinessStats.total(sales, 1, airtime).toInt();
+    airtimeYesterday = BusinessStats.yesterday(sales, airtime).toInt();
+    airtimeWeek = BusinessStats.total(sales, 7, airtime).toInt();
+    airtimeMonth = BusinessStats.total(sales, 30, airtime).toInt();
+    return BusinessStats.perDay(sales, days, airtime);
   }
 
   Widget bottomTitles(double value, TitleMeta meta) {

@@ -227,6 +227,9 @@ class SQLiteService {
         'pataMoreState': 'TEXT',
         'pataMoreAttempt': 'INTEGER NOT NULL DEFAULT 0',
         'pataMoreNextAttemptAt': 'INTEGER',
+        // Set when the user changed the category: the notice then carries
+        // that status instead of Pata More.
+        'pataMoreNoticeStatus': 'TEXT',
       },
       'ussdCodeVariants': {
         'alternativeUssdCode': 'TEXT',
@@ -242,6 +245,9 @@ class SQLiteService {
         'balanceCheckCode': 'TEXT',
         'bongaPointsPerTransaction': 'INTEGER DEFAULT 0',
         'isOneCall': 'INTEGER DEFAULT 0',
+        // What the bundle really costs; the offer's amount is what the
+        // customer pays. NULL: the same as the amount.
+        'bundlePrice': 'INTEGER',
       },
       'replies': {'targetOfferId': 'INTEGER'},
       'codeSignature': {

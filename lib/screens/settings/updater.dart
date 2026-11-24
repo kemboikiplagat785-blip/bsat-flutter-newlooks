@@ -42,6 +42,13 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage>
   /// The installer was opened at least once.
   bool _installerOpened = false;
 
+  /// Versions the server keeps for this phone's ABI, newest first, other
+  /// than the installed and the latest one.
+  List<String> _olderVersions = [];
+
+  /// The older version being downloaded or installed; null for the latest.
+  String? _olderVersion;
+
   /// Where to send people when the in-app download does not work.
   static const String _downloadPage = 'https://$kBaseAppUrl/';
 
@@ -125,13 +132,94 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage>
       await _deleteUpdateFiles();
     }
 
+    final older = await _fetchOlderVersions(
+      installed: info?.installed ?? installed,
+      latest: info?.latest,
+    );
+
     if (!mounted) return;
     setState(() {
       _installedVersion = info?.installed ?? installed;
       _info = info;
       _configError = error;
       _isLoadingConfig = false;
+      _olderVersions = older;
     });
+  }
+
+  /// The versions the server keeps, without [installed] and [latest]. Empty
+  /// when the server does not list them (before it was updated).
+  Future<List<String>> _fetchOlderVersions({
+    String? installed,
+    String? latest,
+  }) async {
+    try {
+      final dio = Dio(BaseOptions(
+        connectTimeout: const Duration(seconds: 15),
+        receiveTimeout: const Duration(seconds: 15),
+      ));
+      final response = await dio.get(
+        'https://api.$kBaseAppUrl/api/general/app-versions',
+        queryParameters: {'arch_type': await _archType()},
+      );
+      final body = response.data;
+      final versions = body is Map && body['versions'] is List
+          ? body['versions'] as List
+          : const [];
+      final skip = {installed, latest, body is Map ? body['latest'] : null};
+      return [
+        for (final v in versions)
+          if ((v is Map ? v['version'] : v)?.toString() case final version?)
+            if (UpdateService.parseVersion(version) != null &&
+                !skip.contains(version))
+              version,
+      ];
+    } catch (e) {
+      debugPrint("Older versions not available: $e");
+      return [];
+    }
+  }
+
+  /// This phone's ABI as the server names it in arch_type.
+  Future<String> _archType() async {
+    String archType = "arm64-v8a";
+    try {
+      final androidInfo = await DeviceInfoPlugin().androidInfo;
+      if (androidInfo.supportedAbis.isNotEmpty) {
+        archType = androidInfo.supportedAbis[0];
+      }
+    } catch (e) {
+      debugPrint("Error getting device info: $e");
+    }
+    if (archType.contains("arm64")) return "arm64";
+    if (archType.contains("armeabi")) return "armeabi-v7a";
+    return archType;
+  }
+
+  Future<void> _confirmOlderVersion(String version) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Install version $version?'),
+        content: Text(
+          'This replaces version ${_installedVersion ?? 'installed'} with '
+          'the older $version. Your offers, clients and history are kept, '
+          'but what was added in newer versions is not there. You can update '
+          'again here at any time.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Install'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) _downloadAndInstall(olderVersion: version);
   }
 
   /// An APK for [version] downloaded earlier is installed again instead of
@@ -181,6 +269,9 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage>
 
   String get _buttonLabel {
     if (_needsInstallPermission) return "Allow installs";
+    if (_isDownloaded && _olderVersion != null) {
+      return "Install $_olderVersion";
+    }
     if (_isDownloaded) return "Install Now";
     return _updateAvailable == false ? "Download Again" : "Download Update";
   }
@@ -200,7 +291,8 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage>
     }
   }
 
-  Future<void> _downloadAndInstall() async {
+  /// Downloads the latest version, or [olderVersion], and installs it.
+  Future<void> _downloadAndInstall({String? olderVersion}) async {
     // This feature is only for Android. Prevent iOS from crashing.
     if (!Platform.isAndroid) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -216,33 +308,21 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage>
       _total = -1;
       _isDownloaded = false;
       _downloadError = null;
+      _olderVersion = olderVersion;
     });
 
     try {
-      // 1. Get the architecture
-      String archType = "arm64-v8a";
-      try {
-        DeviceInfoPlugin deviceInfo = DeviceInfoPlugin();
-        AndroidDeviceInfo androidInfo = await deviceInfo.androidInfo;
-        if (androidInfo.supportedAbis.isNotEmpty) {
-          archType = androidInfo.supportedAbis[0];
-        }
-      } catch (e) {
-        debugPrint("Error getting device info: $e");
-      }
-
-      // Map Android specific ABIs to standard server values if necessary
-      if (archType.contains("arm64")) archType = "arm64";
-      if (archType.contains("armeabi")) archType = "armeabi-v7a";
-
+      // 1. The APK for this phone's architecture
+      final archType = await _archType();
       final String apkUrl =
-          "https://api.$kBaseAppUrl/api/general/download-app?arch_type=$archType";
+          "https://api.$kBaseAppUrl/api/general/download-app?arch_type=$archType"
+          "${olderVersion != null ? "&version=$olderVersion" : ""}";
 
       // 2. Named after the version, so a finished download can be reused.
       // Older update files go first, so they do not fill the phone.
       await _deleteUpdateFiles();
-      _savePath =
-          await _pathFor(_updateAvailable == true ? _latestVersion : null);
+      _savePath = await _pathFor(
+          olderVersion ?? (_updateAvailable == true ? _latestVersion : null));
 
       // 3. Download, resuming where a dropped connection stopped
       await _downloadResumable(apkUrl, _savePath);
@@ -261,9 +341,12 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage>
       if (!mounted) return;
       setState(() {
         _isDownloading = false;
-        _downloadError = "The download did not finish. Check the connection "
-            "and tap Download Update to try again, or download it from "
-            "$kBaseAppUrl instead.";
+        _downloadError = olderVersion != null
+            ? "Version $olderVersion did not download. Check the connection "
+                "and try again."
+            : "The download did not finish. Check the connection "
+                "and tap Download Update to try again, or download it from "
+                "$kBaseAppUrl instead.";
       });
     }
   }
@@ -522,6 +605,30 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage>
                           ),
                         ),
                       ),
+
+                    if (!_isDownloading &&
+                        !_isLoadingConfig &&
+                        _olderVersions.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      ExpansionTile(
+                        tilePadding: EdgeInsets.zero,
+                        leading: const Icon(CupertinoIcons.clock),
+                        title: const Text('Install an older version'),
+                        subtitle: Text(
+                          'If this version gives you trouble',
+                          style: muted,
+                        ),
+                        children: [
+                          for (final version in _olderVersions)
+                            ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: Text('Version $version'),
+                              trailing: const Icon(Icons.download, size: 20),
+                              onTap: () => _confirmOlderVersion(version),
+                            ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),

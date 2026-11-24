@@ -1366,15 +1366,10 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
         padding: kPagePaddingInsets,
         child: Text('Updating category'),
       ),
-      () async {
-        final placeholders = List.filled(selectedIds.length, '?').join(', ');
-        await databaseHelper.updateStuff(
-          {'status': selectedStatus},
-          'id IN ($placeholders)',
-          selectedIds,
-          'transactions',
-        );
-      },
+      () => TransactionController().changeCategory(
+        selectedIds,
+        selectedStatus,
+      ),
     );
 
     if (!mounted) return;

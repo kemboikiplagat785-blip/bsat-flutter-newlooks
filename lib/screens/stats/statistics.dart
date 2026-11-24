@@ -34,7 +34,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
             const SizedBox(height: kPagePadding),
             Padding(
               padding: EdgeInsets.symmetric(horizontal: kPagePadding),
-              child: Text('Airtime usage (Ksh)',
+              child: Text('Airtime used (Ksh)',
                   style: Theme.of(context).textTheme.titleSmall),
             ),
             const SizedBox(height: kPagePadding / 4),
@@ -57,7 +57,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
             const SizedBox(height: kPagePadding),
             Padding(
               padding: EdgeInsets.symmetric(horizontal: kPagePadding),
-              child: Text('Commission (Ksh)',
+              child: Text('Profit (Ksh)',
                   style: Theme.of(context).textTheme.titleSmall),
             ),
             const SizedBox(height: kPagePadding / 4),
