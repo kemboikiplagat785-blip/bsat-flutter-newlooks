@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Crashlytics Gradle plugin 3.x (needed for Gradle 9) no longer writes a
+  build ID, but the Crashlytics SDK this app ships (18.6.3, from
+  firebase_crashlytics 3.x) requires one unless told otherwise, and stops the
+  app at launch. Remove this once firebase_crashlytics is upgraded to a
+  version with Crashlytics SDK 19 or later.
+-->
+<resources>
+    <bool name="com.crashlytics.RequireBuildId">false</bool>
+</resources>

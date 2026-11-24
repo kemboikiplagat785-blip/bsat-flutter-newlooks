@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Crashlytics reads these by name, so the resource shrinker cannot see they
+  are used. The shrinker names them with underscores, not dots.
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@bool/com_crashlytics_RequireBuildId,@string/com_google_firebase_crashlytics_mapping_file_id,@string/com_google_firebase_crashlytics_version_control_info" />

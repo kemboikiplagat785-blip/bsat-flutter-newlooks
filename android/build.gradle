@@ -21,6 +21,18 @@ allprojects {
                     buildToolsVersion "35.0.0"
                 }
             }
+
+            // Kotlin 2.3 fails a module whose Kotlin and Java targets differ
+            // (another_telephony: Java 11, Kotlin 1.8). Compile Kotlin for the
+            // module's own Java target.
+            if (project.plugins.hasPlugin("org.jetbrains.kotlin.android") && project.hasProperty('android')) {
+                def android = project.android
+                project.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
+                    // Read when the task is set up: AGP 9 finalizes it late.
+                    def javaTarget = android.compileOptions.targetCompatibility.toString()
+                    compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget(javaTarget))
+                }
+            }
         }
     }
 }
