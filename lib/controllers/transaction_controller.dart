@@ -6199,7 +6199,7 @@ class TransactionController {
         retryLimit: retryTimes,
         today: getNormalDate(DateTime.now()),
       ),
-      ...await _autoSwitchOfferChangedRetries(retryTimes),
+      ...await _autoSwitchOfferChangedRetries(),
     ];
 
     //print('Retrying all: ${rawStuff.length}');
@@ -6242,17 +6242,19 @@ class TransactionController {
     }
   }
 
+  static const _offerChangedMaxRetries = 6;
+
   /// Offer Changed transactions whose signature may switch to the package's
   /// new position. The signature stopped them before the last step, so nothing
   /// was bought, and the retry still buys only the recorded package.
-  Future<List<Map<String, dynamic>>> _autoSwitchOfferChangedRetries(
-    int retryLimit,
-  ) async {
+  /// Retried [_offerChangedMaxRetries] times, whatever the retry setting.
+  Future<List<Map<String, dynamic>>> _autoSwitchOfferChangedRetries() async {
     if (!(await _sharedPreferencesService.getCanAutoSwitch() ?? true)) {
       return [];
     }
     final candidates = await _sqliteService.getOfferChangedRetryCandidates(
-      retryLimit: retryLimit,
+      // Each retry adds 2 to canRetry.
+      retryLimit: _offerChangedMaxRetries * 2,
       today: getNormalDate(DateTime.now()),
     );
     final retries = <Map<String, dynamic>>[];
