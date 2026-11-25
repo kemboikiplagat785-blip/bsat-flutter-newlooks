@@ -56,9 +56,10 @@ object UssdRunner {
     /**
      * Seconds a step may wait for the next screen. Measured on Safaricom: the
      * first reply ~2 s, later steps ~0.7–1 s. Restarts after every answered
-     * screen, so a stall is cancelled soon after the last good step.
+     * screen, so a stall is cancelled soon after the last good step. The count
+     * starts at 1, so this cancels ~4 s after the last screen.
      */
-    private const val STEP_WAIT_CHECKS = 8
+    private const val STEP_WAIT_CHECKS = 5
 
     /** Cap on a whole normal session; below the Dart backstop of 90 s. */
     private const val SESSION_WAIT_CHECKS = 60
