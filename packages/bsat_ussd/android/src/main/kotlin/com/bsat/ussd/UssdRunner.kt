@@ -75,7 +75,9 @@ object UssdRunner {
 
     fun run(context: Context, request: UssdRequest, result: MethodChannel.Result) {
         val start = { start(context, request, result) }
-        if (UssdSession.ussdSteps.isNotEmpty() || UssdSession.isRunning || UssdSession.currentStepIndex > 0) {
+        if (UssdSession.ussdSteps.isNotEmpty() || UssdSession.isRunning || UssdSession.currentStepIndex > 0 ||
+            UssdSession.draining
+        ) {
             NativeLogger.sendLog("debug", TAG, "USSD session active; queued request (${queue.size + 1} waiting)")
             queue.addLast(start)
         } else {
@@ -131,12 +133,26 @@ object UssdRunner {
             return
         }
 
+        // Without the accessibility service nobody answers the dialog: the
+        // session would hang, and its dialog could not be closed and would
+        // block every session after it. Refuse before dialing.
+        if (UssdSession.cancelOpenDialog == null) {
+            fail(
+                result,
+                "ACCESSIBILITY_OFF",
+                "BSAT's accessibility service is off. Turn it on in Settings > Accessibility to send USSD."
+            )
+            return
+        }
+
         UssdSession.isRunning = true
         keepScreenOn(context)
         try {
             dial(context, firstCode, subscription, account)
         } catch (error: Exception) {
-            fail(result, "USSD_START_FAILED", error.message ?: "Could not start USSD.")
+            finish(dialed = true, cancelled = false) {
+                result.error("USSD_START_FAILED", error.message ?: "Could not start USSD.", null)
+            }
             return
         }
         waitForResponse(result, 1, 1, UssdSession.screensHandled)
@@ -227,7 +243,7 @@ object UssdRunner {
      */
     private fun waitForResponse(result: MethodChannel.Result, check: Int, total: Int, lastScreens: Int) {
         if (UssdSession.finalResponse.isNotEmpty()) {
-            finish { result.success(response()) }
+            finish(dialed = true, cancelled = false) { result.success(response()) }
             return
         }
         val overTotal = !UssdSession.isGettingSignature && total >= SESSION_WAIT_CHECKS
@@ -235,12 +251,25 @@ object UssdRunner {
             // Timeout: the session hung mid-way (a screen that never got an
             // answer, or a reply the service could not read). Press Cancel on
             // the USSD dialog so it does not stay open and block the next
-            // session, then return whatever we have (possibly empty).
+            // session, then return whatever we have (possibly empty), and
+            // whether the input that buys may have gone: only when it has
+            // not may the caller dial again at once.
+            val stepsSent = UssdSession.currentStepIndex
+            val mayHaveCompleted = UssdHang.mayHaveCompleted(
+                UssdSession.isOneCall, UssdSession.currentStepIndex, UssdSession.ussdSteps.size
+            )
             val cancelled = cancelStalledDialog()
-            finish {
+            NativeLogger.sendLog(
+                "warn",
+                TAG,
+                "USSD hung after $stepsSent of ${UssdSession.ussdSteps.size} steps; may have completed: $mayHaveCompleted"
+            )
+            finish(dialed = true, cancelled = true) {
                 result.success(response().apply {
                     put("timeout", true)
                     put("cancelled", cancelled)
+                    put("mayHaveCompleted", mayHaveCompleted)
+                    put("stepsSent", stepsSent)
                 })
             }
             return
@@ -277,19 +306,70 @@ object UssdRunner {
         "offerChanged" to UssdSession.offerChanged,
     )
 
+    /** Before anything was dialed. */
     private fun fail(result: MethodChannel.Result, code: String, message: String) {
-        finish { result.error(code, message, null) }
+        finish(dialed = false, cancelled = false) { result.error(code, message, null) }
     }
 
-    /** The engine that asked may be gone by now; the queue must still move on. */
-    private fun finish(reply: () -> Unit) {
+    /**
+     * The engine that asked may be gone by now; the queue must still move on.
+     * After a dial the next session waits until this one's dialog has closed,
+     * so the two never share a dialog or a late reply.
+     */
+    private fun finish(dialed: Boolean, cancelled: Boolean, reply: () -> Unit) {
         try {
             reply()
         } catch (error: Exception) {
             NativeLogger.sendLog("warn", TAG, "Could not deliver the USSD result: $error")
         }
+        // Set before the steps are cleared, so the service never sees a
+        // moment with neither a session nor a drain.
+        if (dialed) UssdSession.draining = true
         reset()
-        queue.pollFirst()?.invoke()
+        if (dialed) drainThenNext(0, cancelled) else queue.pollFirst()?.invoke()
+    }
+
+    /**
+     * Waits until no USSD dialog is on screen, pressing Cancel again every
+     * second; past [UssdHang.DRAIN_MAX_MILLIS] a hung session's dialog is
+     * closed with Back and Home. Then, after a short pause, starts the next
+     * queued session.
+     */
+    private fun drainThenNext(waited: Long, cancelled: Boolean) {
+        val open = try {
+            UssdSession.isDialogOpen?.invoke() ?: false
+        } catch (error: Exception) {
+            NativeLogger.sendLog("warn", TAG, "Could not check for an open USSD dialog: $error")
+            false
+        }
+        if (open && waited < UssdHang.DRAIN_MAX_MILLIS) {
+            if (waited > 0 && waited % UssdHang.DRAIN_RECANCEL_MILLIS == 0L) {
+                try {
+                    UssdSession.cancelOpenDialog?.invoke()
+                } catch (_: Exception) {
+                }
+            }
+            mainHandler.postDelayed({ drainThenNext(waited + UssdHang.DRAIN_CHECK_MILLIS, cancelled) }, UssdHang.DRAIN_CHECK_MILLIS)
+            return
+        }
+        if (open) {
+            if (cancelled) {
+                NativeLogger.sendLog("warn", TAG, "USSD dialog still open ${waited} ms after the session ended; closing it with Back and Home")
+                try {
+                    UssdSession.forceCloseDialog?.invoke()
+                } catch (error: Exception) {
+                    NativeLogger.sendLog("warn", TAG, "Could not close the USSD dialog: $error")
+                }
+            } else {
+                NativeLogger.sendLog("warn", TAG, "A phone dialog is still open ${waited} ms after the session ended; going on")
+            }
+        } else if (waited > 0) {
+            NativeLogger.sendLog("debug", TAG, "USSD dialog closed ${waited} ms after the session ended")
+        }
+        mainHandler.postDelayed({
+            UssdSession.draining = false
+            queue.pollFirst()?.invoke()
+        }, UssdHang.settleMillis(cancelled || waited > 0))
     }
 
     private fun reset() {

@@ -73,6 +73,14 @@ class USSDResponderService : AccessibilityService() {
         }
 
         if (UssdSession.ussdSteps.isEmpty()) {
+            // Between sessions: a USSD screen now is a late reply to the one
+            // that ended. Answering it would type the next session's input
+            // into it, so it is closed instead.
+            if (UssdSession.draining && isUssdDialogOpen()) {
+                NativeLogger.sendLog("debug", "UssdSession", "USSD screen between sessions; closing it.")
+                cancelOpenUssdDialog()
+                return
+            }
             if (isNewWindow) {
                 NativeLogger.sendLog("debug", "UssdSession", "No active USSD session, ignoring event.")
             }
@@ -298,17 +306,48 @@ class USSDResponderService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         UssdSession.cancelOpenDialog = { cancelOpenUssdDialog() }
+        UssdSession.isDialogOpen = { isUssdDialogOpen() }
+        UssdSession.forceCloseDialog = { forceCloseUssdDialog() }
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
-        UssdSession.cancelOpenDialog = null
+        clearSessionHooks()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(recheck)
-        UssdSession.cancelOpenDialog = null
+        clearSessionHooks()
         super.onDestroy()
+    }
+
+    private fun clearSessionHooks() {
+        UssdSession.cancelOpenDialog = null
+        UssdSession.isDialogOpen = null
+        UssdSession.forceCloseDialog = null
+    }
+
+    /**
+     * Whether the window in front is a USSD dialog: one of [allowedPackages]
+     * with a dialog button (Send, Cancel, OK...) or USSD text. The dialer's
+     * own screens and a messaging app have no such text button.
+     */
+    private fun isUssdDialogOpen(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() !in allowedPackages) return false
+        if (listOf("Send", "Cancel", "OK", "Dismiss", "Close").any { findButtonByText(root, it) != null }) return true
+        return extractAllTextNodes(root).contains("USSD", ignoreCase = true)
+    }
+
+    /** For a dialog Cancel did not close: Back, then Home if it is still there. */
+    private fun forceCloseUssdDialog() {
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        mainHandler.postDelayed({
+            if (isUssdDialogOpen()) {
+                NativeLogger.sendLog("warn", "USSDResponderService", "USSD dialog survived Back; pressing Home.")
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+        }, 300L)
     }
 
     /**
