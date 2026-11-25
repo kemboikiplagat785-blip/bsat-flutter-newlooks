@@ -38,4 +38,12 @@ class UssdHangTest {
     fun aCancelledSessionSettlesLonger() {
         assertTrue(UssdHang.settleMillis(cancelled = true) > UssdHang.settleMillis(cancelled = false))
     }
+
+    @Test
+    fun theFirstScreenMayTakeLongerThanTheRest() {
+        // *188# takes ~10 s to open; later screens about a second.
+        assertTrue(UssdHang.screenWaitSeconds(screensHandled = 0) >= 15)
+        assertTrue(UssdHang.screenWaitSeconds(screensHandled = 1) <= 10)
+        assertTrue(UssdHang.screenWaitSeconds(screensHandled = 4) <= 10)
+    }
 }

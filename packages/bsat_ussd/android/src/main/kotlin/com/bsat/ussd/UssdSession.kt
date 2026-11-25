@@ -28,6 +28,22 @@ object UssdSession {
     @Volatile
     var cancelOpenDialog: (() -> Boolean)? = null
 
+    /** Set by the accessibility service: whether a USSD dialog is on screen. */
+    @Volatile
+    var isDialogOpen: (() -> Boolean)? = null
+
+    /** Set by the accessibility service: Back, then Home, for a dialog Cancel did not close. */
+    @Volatile
+    var forceCloseDialog: (() -> Unit)? = null
+
+    /**
+     * True from the end of a session until its dialog has closed and the
+     * next may dial. A USSD screen seen meanwhile belongs to no session (a
+     * late reply to the one that ended): it is closed, never answered.
+     */
+    @Volatile
+    var draining = false
+
     var procedure: List<SignatureMatcher.RecordedStep> = listOf()
     var autoSwitch: Boolean = false
     var pagesTakenOnStep = 0

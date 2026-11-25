@@ -53,13 +53,6 @@ object UssdRunner {
     private const val TAG = "UssdSession"
     private const val WAIT_CHECK_MILLIS = 1000L
 
-    /**
-     * Seconds a step may wait for the next screen. Measured on Safaricom: the
-     * first reply ~2 s, later steps ~0.7–1 s. Restarts after every answered
-     * screen, so a stall is cancelled soon after the last good step.
-     */
-    private const val STEP_WAIT_CHECKS = 8
-
     /** Cap on a whole normal session; below the Dart backstop of 90 s. */
     private const val SESSION_WAIT_CHECKS = 60
 
@@ -247,7 +240,14 @@ object UssdRunner {
             return
         }
         val overTotal = !UssdSession.isGettingSignature && total >= SESSION_WAIT_CHECKS
-        if (check >= STEP_WAIT_CHECKS || overTotal) {
+        // Counts screens, not step index: a "next page" answer keeps the index.
+        // A screen answered since the last look restarts the wait before it
+        // is checked, so a screen that comes just in time is never cut off.
+        val screens = UssdSession.screensHandled
+        val waited = if (screens != lastScreens) 0 else check
+        // The first screen gets longer: some menus (*188#) take ~10 s to open.
+        val stepWait = UssdHang.screenWaitSeconds(screens)
+        if (waited >= stepWait || overTotal) {
             // Timeout: the session hung mid-way (a screen that never got an
             // answer, or a reply the service could not read). Press Cancel on
             // the USSD dialog so it does not stay open and block the next
@@ -275,11 +275,8 @@ object UssdRunner {
             return
         }
 
-        // Counts screens, not step index: a "next page" answer keeps the index.
-        val screens = UssdSession.screensHandled
-        val progressed = screens != lastScreens
         mainHandler.postDelayed({
-            waitForResponse(result, if (progressed) 1 else check + 1, total + 1, screens)
+            waitForResponse(result, waited + 1, total + 1, screens)
         }, WAIT_CHECK_MILLIS)
     }
 
@@ -331,7 +328,7 @@ object UssdRunner {
 
     /**
      * Waits until no USSD dialog is on screen, pressing Cancel again every
-     * second; past [UssdHang.DRAIN_MAX_MILLIS] a hung session's dialog is
+     * [UssdHang.DRAIN_RECANCEL_MILLIS]; past [UssdHang.DRAIN_MAX_MILLIS] a hung session's dialog is
      * closed with Back and Home. Then, after a short pause, starts the next
      * queued session.
      */
