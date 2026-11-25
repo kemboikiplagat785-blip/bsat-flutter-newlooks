@@ -16,14 +16,252 @@ class Sale {
   /// Bingwa bundles (codes starting *180*) earn 10% commission.
   final bool earnsCommission;
 
-  const Sale(this.date, this.amount, this.bundlePrice, this.earnsCommission);
+  /// When it was dialed; the start of [date] when unknown.
+  final DateTime time;
+
+  /// What the user paid for Ksh 100 of airtime on [date] (see
+  /// [BusinessStats.purchaseRates]): 100 when no rate is set.
+  final double costPer100;
+
+  Sale(
+    this.date,
+    this.amount,
+    this.bundlePrice,
+    this.earnsCommission, {
+    DateTime? time,
+    this.costPer100 = 100,
+  }) : time = time ?? BusinessStats.parseDate(date) ?? DateTime(1970);
 
   double get commission => earnsCommission ? bundlePrice * 0.1 : 0;
 
   /// Paid above the bundle price, e.g. 1 for a 20 bundle sold at 21.
   int get extra => amount - bundlePrice;
 
-  double get profit => commission + extra;
+  /// What the airtime of this sale cost the user: 18 for a 20 bundle when
+  /// Ksh 90 buys Ksh 100 of airtime.
+  double get airtimeCost => bundlePrice * costPer100 / 100;
+
+  /// Earned by buying the airtime below its face value: 2 in that example.
+  double get rateProfit => bundlePrice - airtimeCost;
+
+  /// Commission plus the amount sold above the bundle price.
+  double get salesProfit => commission + extra;
+
+  /// Everything the sale earns: [salesProfit] plus [rateProfit]. The same as
+  /// what the customer paid, plus commission, less what the airtime cost.
+  double get profit => salesProfit + rateProfit;
+}
+
+/// A rate the user bought airtime at, from [from] until the next rate.
+class AirtimeRate {
+  final DateTime from;
+
+  /// Ksh paid for Ksh 100 of airtime: 90 is a 10% discount.
+  final double costPer100;
+
+  const AirtimeRate(this.from, this.costPer100);
+
+  double get discountPercent => 100 - costPer100;
+}
+
+/// Sums over a set of sales.
+class SalesTotals {
+  int count = 0;
+  double paid = 0;
+  double airtime = 0;
+  double airtimeCost = 0;
+  double commission = 0;
+  double extra = 0;
+  double rateProfit = 0;
+
+  SalesTotals();
+
+  factory SalesTotals.of(Iterable<Sale> sales) {
+    final totals = SalesTotals();
+    sales.forEach(totals.add);
+    return totals;
+  }
+
+  factory SalesTotals.sum(Iterable<SalesTotals> parts) {
+    final totals = SalesTotals();
+    for (final part in parts) {
+      totals
+        ..count += part.count
+        ..paid += part.paid
+        ..airtime += part.airtime
+        ..airtimeCost += part.airtimeCost
+        ..commission += part.commission
+        ..extra += part.extra
+        ..rateProfit += part.rateProfit;
+    }
+    return totals;
+  }
+
+  void add(Sale sale) {
+    count++;
+    paid += sale.amount;
+    airtime += sale.bundlePrice;
+    airtimeCost += sale.airtimeCost;
+    commission += sale.commission;
+    extra += sale.extra;
+    rateProfit += sale.rateProfit;
+  }
+
+  double get salesProfit => commission + extra;
+  double get profit => salesProfit + rateProfit;
+
+  /// Profit as a share of what customers paid, in percent.
+  double get margin => paid == 0 ? 0 : profit / paid * 100;
+}
+
+enum Timeframe { day, week, month, year }
+
+/// The days Business insights shows: one day (by hour), 7 or 30 days (by
+/// day) or 12 calendar months (by month), ending on [end].
+class Period {
+  final Timeframe timeframe;
+
+  /// The last day shown, at midnight.
+  final DateTime end;
+
+  Period(this.timeframe, DateTime end)
+      : end = DateTime(end.year, end.month, end.day);
+
+  /// The period ending today.
+  factory Period.current(Timeframe timeframe) =>
+      Period(timeframe, DateTime.now());
+
+  static DateTime get _today {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, now.day);
+  }
+
+  DateTime get start => switch (timeframe) {
+        Timeframe.day => end,
+        Timeframe.week => DateTime(end.year, end.month, end.day - 6),
+        Timeframe.month => DateTime(end.year, end.month, end.day - 29),
+        Timeframe.year => DateTime(end.year, end.month - 11, 1),
+      };
+
+  /// Midnight after [end].
+  DateTime get endExclusive => DateTime(end.year, end.month, end.day + 1);
+
+  bool get isCurrent => !end.isBefore(_today);
+
+  /// The period of the same length just before this one.
+  Period get previous =>
+      Period(timeframe, DateTime(start.year, start.month, start.day - 1));
+
+  /// The period after this one, ending today at the latest; null when this
+  /// one ends today.
+  Period? get next {
+    if (isCurrent) return null;
+    final shifted = switch (timeframe) {
+      Timeframe.day => DateTime(end.year, end.month, end.day + 1),
+      Timeframe.week => DateTime(end.year, end.month, end.day + 7),
+      Timeframe.month => DateTime(end.year, end.month, end.day + 30),
+      // The last day of the month 12 months on.
+      Timeframe.year => DateTime(end.year + 1, end.month + 1, 0),
+    };
+    return Period(timeframe, shifted.isAfter(_today) ? _today : shifted);
+  }
+
+  /// The bars of a chart: 24 hours, one per day, or 12 months.
+  int get bucketCount => switch (timeframe) {
+        Timeframe.day => 24,
+        Timeframe.week => 7,
+        Timeframe.month => 30,
+        Timeframe.year => 12,
+      };
+
+  /// The bucket [sale] falls in, or null when outside the period. The date
+  /// column decides the day, as in History.
+  int? bucketOf(Sale sale) {
+    final day = BusinessStats.parseDate(sale.date);
+    if (day == null || day.isBefore(start) || !day.isBefore(endExclusive)) {
+      return null;
+    }
+    return switch (timeframe) {
+      Timeframe.day => sale.time.hour,
+      Timeframe.year => (day.year - start.year) * 12 + day.month - start.month,
+      _ => DateTime.utc(day.year, day.month, day.day)
+          .difference(DateTime.utc(start.year, start.month, start.day))
+          .inDays,
+    };
+  }
+
+  /// The first moment of bucket [i].
+  DateTime bucketStart(int i) => switch (timeframe) {
+        Timeframe.day => DateTime(end.year, end.month, end.day, i),
+        Timeframe.year => DateTime(start.year, start.month + i, 1),
+        _ => DateTime(start.year, start.month, start.day + i),
+      };
+
+  /// A short axis label for bucket [i]: 06h, Mon, 25/11 or Nov.
+  String bucketLabel(int i) {
+    final at = bucketStart(i);
+    return switch (timeframe) {
+      Timeframe.day => '${at.hour.toString().padLeft(2, '0')}h',
+      Timeframe.week => weekdays[at.weekday - 1],
+      Timeframe.month => '${at.day}/${at.month}',
+      Timeframe.year => months[at.month - 1],
+    };
+  }
+
+  /// A full name for bucket [i]: 06:00–07:00, Mon 25 Nov or Nov 2026.
+  String bucketTitle(int i) {
+    final at = bucketStart(i);
+    String two(int n) => n.toString().padLeft(2, '0');
+    return switch (timeframe) {
+      Timeframe.day => '${two(at.hour)}:00–${two((at.hour + 1) % 24)}:00',
+      Timeframe.year => '${months[at.month - 1]} ${at.year}',
+      _ => '${weekdays[at.weekday - 1]} ${at.day} ${months[at.month - 1]}',
+    };
+  }
+
+  /// What the period covers: Today, Yesterday, Mon 23 Nov, 19 – 25 Nov or
+  /// Dec 2025 – Nov 2026.
+  String get title {
+    String day(DateTime d) => '${d.day} ${months[d.month - 1]}';
+    final today = _today;
+    final year = end.year == today.year ? '' : ' ${end.year}';
+    switch (timeframe) {
+      case Timeframe.day:
+        if (end == today) return 'Today';
+        if (end == DateTime(today.year, today.month, today.day - 1)) {
+          return 'Yesterday';
+        }
+        return '${weekdays[end.weekday - 1]} ${day(end)}$year';
+      case Timeframe.week:
+      case Timeframe.month:
+        final from = start.month == end.month ? '${start.day}' : day(start);
+        return '$from – ${day(end)}$year';
+      case Timeframe.year:
+        return '${months[start.month - 1]} ${start.year} – '
+            '${months[end.month - 1]} ${end.year}';
+    }
+  }
+
+  /// The period before, as a sentence ends: "vs yesterday".
+  String get previousName => switch (timeframe) {
+        Timeframe.day => isCurrent ? 'yesterday' : 'the day before',
+        Timeframe.week => 'the 7 days before',
+        Timeframe.month => 'the 30 days before',
+        Timeframe.year => 'the 12 months before',
+      };
+
+  static const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  static const months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+
+  @override
+  bool operator ==(Object other) =>
+      other is Period && other.timeframe == timeframe && other.end == end;
+
+  @override
+  int get hashCode => Object.hash(timeframe, end);
 }
 
 /// Totals for Business insights, from the transactions this phone dialed.
@@ -56,6 +294,77 @@ class BusinessStats {
       days,
       (i) => getNormalDate(today.subtract(Duration(days: days - 1 - i))),
     );
+  }
+
+  /// A History date (dd/MM/yyyy) at midnight, or null when malformed.
+  static DateTime? parseDate(String date) {
+    final parts = date.split('/');
+    if (parts.length != 3) return null;
+    final day = int.tryParse(parts[0]);
+    final month = int.tryParse(parts[1]);
+    final year = int.tryParse(parts[2]);
+    if (day == null || month == null || year == null) return null;
+    return DateTime(year, month, day);
+  }
+
+  /// The rates the user bought airtime at, oldest first.
+  static Future<List<AirtimeRate>> purchaseRates() async {
+    final rows = await SQLiteService().rawQueryInput(
+      'SELECT effectiveFrom, costPer100 FROM airtimePurchaseRates '
+      'ORDER BY effectiveFrom',
+      [],
+    );
+    return [
+      for (final row in rows)
+        if ((row['costPer100'] as num?)?.toDouble() case final cost?)
+          AirtimeRate(
+            DateTime.fromMillisecondsSinceEpoch(
+                (row['effectiveFrom'] as num).toInt()),
+            cost,
+          ),
+    ];
+  }
+
+  /// Ksh [costPer100] buys Ksh 100 of airtime from [from] (today when null)
+  /// until the next rate. A rate already set for that day is replaced.
+  static Future<void> setPurchaseRate(double costPer100,
+      {DateTime? from}) async {
+    if (!(costPer100 > 0 && costPer100 <= 200)) {
+      throw ArgumentError.value(costPer100, 'costPer100', 'must be 0–200');
+    }
+    final day = from ?? DateTime.now();
+    final midnight = DateTime(day.year, day.month, day.day);
+    final db = await SQLiteService().database;
+    await db.rawInsert(
+      'INSERT OR REPLACE INTO airtimePurchaseRates '
+      '(effectiveFrom, costPer100, createdAt) VALUES (?, ?, ?)',
+      [
+        midnight.millisecondsSinceEpoch,
+        costPer100,
+        DateTime.now().millisecondsSinceEpoch,
+      ],
+    );
+  }
+
+  /// Removes the rate that starts on [from].
+  static Future<void> deletePurchaseRate(DateTime from) async {
+    final midnight = DateTime(from.year, from.month, from.day);
+    final db = await SQLiteService().database;
+    await db.rawDelete(
+      'DELETE FROM airtimePurchaseRates WHERE effectiveFrom = ?',
+      [midnight.millisecondsSinceEpoch],
+    );
+  }
+
+  /// What Ksh 100 of airtime cost on [day] by [rates] (oldest first): 100,
+  /// face value, before the first rate.
+  static double costPer100On(List<AirtimeRate> rates, DateTime day) {
+    var cost = 100.0;
+    for (final rate in rates) {
+      if (rate.from.isAfter(day)) break;
+      cost = rate.costPer100;
+    }
+    return cost;
   }
 
   /// The USSD codes of each offer, by offer id.
@@ -155,25 +464,74 @@ class BusinessStats {
   }
 
   /// This phone's sales of the last [days] calendar days.
-  static Future<List<Sale>> sales(int days) async {
+  static Future<List<Sale>> sales(int days) =>
+      salesBetween(startOfDays(days), null);
+
+  /// This phone's sales from [startMs] until [endMs] (none: now), each
+  /// costed at the airtime rate of its day.
+  static Future<List<Sale>> salesBetween(int startMs, int? endMs) async {
     final prices = await bundlePrices();
+    final rates = await purchaseRates();
     final rows = await SQLiteService().rawQueryInput('''
-      SELECT date, amount, ussdDialed
+      SELECT date, amount, ussdDialed, timeStamp
       FROM transactions
-      WHERE timeStamp >= ? AND $saleStatusSql
-    ''', [startOfDays(days)]);
-    return [
-      for (final row in rows)
-        if (int.tryParse(row['amount']?.toString() ?? '') case final amount?)
-          Sale(
-            row['date']?.toString() ?? '',
-            amount,
-            prices[amount]?.price ?? amount,
-            (row['ussdDialed']?.toString().trim().startsWith('*180*') ??
-                    false) ||
-                (prices[amount]?.bingwa ?? false),
-          ),
-    ];
+      WHERE timeStamp >= ? ${endMs == null ? '' : 'AND timeStamp < ?'}
+        AND $saleStatusSql
+    ''', [startMs, if (endMs != null) endMs]);
+    final sales = <Sale>[];
+    for (final row in rows) {
+      final amount = int.tryParse(row['amount']?.toString() ?? '');
+      if (amount == null) continue;
+      final date = row['date']?.toString() ?? '';
+      final stamp = int.tryParse(row['timeStamp']?.toString() ?? '');
+      final time =
+          stamp == null ? null : DateTime.fromMillisecondsSinceEpoch(stamp);
+      sales.add(Sale(
+        date,
+        amount,
+        prices[amount]?.price ?? amount,
+        (row['ussdDialed']?.toString().trim().startsWith('*180*') ?? false) ||
+            (prices[amount]?.bingwa ?? false),
+        time: time,
+        costPer100:
+            costPer100On(rates, parseDate(date) ?? time ?? DateTime(1970)),
+      ));
+    }
+    return sales;
+  }
+
+  /// The sales of [period] and of the period before it, from one query.
+  static Future<({List<Sale> current, List<Sale> previous})> salesOf(
+      Period period) async {
+    final previous = period.previous;
+    // A day of margin each side: the date column, not the timestamp,
+    // decides the day of a sale.
+    final from = DateTime(
+        previous.start.year, previous.start.month, previous.start.day - 1);
+    final to = DateTime(period.endExclusive.year, period.endExclusive.month,
+        period.endExclusive.day + 1);
+    final sales = await salesBetween(
+        from.millisecondsSinceEpoch, to.millisecondsSinceEpoch);
+    return (
+      current: [
+        for (final s in sales)
+          if (period.bucketOf(s) != null) s
+      ],
+      previous: [
+        for (final s in sales)
+          if (previous.bucketOf(s) != null) s
+      ],
+    );
+  }
+
+  /// The totals of each bucket of [period] (see [Period.bucketOf]).
+  static List<SalesTotals> perBucket(List<Sale> sales, Period period) {
+    final buckets = List.generate(period.bucketCount, (_) => SalesTotals());
+    for (final sale in sales) {
+      final i = period.bucketOf(sale);
+      if (i != null && i < buckets.length) buckets[i].add(sale);
+    }
+    return buckets;
   }
 
   /// [value] of each sale summed per date, over the last [days] days.

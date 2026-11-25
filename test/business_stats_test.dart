@@ -92,6 +92,85 @@ void main() {
     expect(await BusinessStats.sales(7), hasLength(1));
   });
 
+  test('airtime bought at 90 per 100 earns 10% of the airtime used',
+      () async {
+    await offer(20, '*180*5*2*n*2*1#');
+    await offer(21, '*180*5*2*n*2*1#');
+    await BusinessStats.setPurchaseRate(90);
+    await sale(21, TransactionStatuses.done);
+    await sale(20, TransactionStatuses.done);
+
+    final totals = SalesTotals.of(await BusinessStats.sales(1));
+    expect(totals.airtime, 40);
+    expect(totals.airtimeCost, closeTo(36, 1e-9));
+    expect(totals.rateProfit, closeTo(4, 1e-9));
+    expect(totals.commission, 4);
+    expect(totals.extra, 1);
+    expect(totals.salesProfit, 5);
+    expect(totals.profit, closeTo(9, 1e-9));
+  });
+
+  test('each day is costed at the rate in force on it', () async {
+    await offer(20, '*180*5*2*n*2*1#');
+    final now = DateTime.now();
+    await BusinessStats.setPurchaseRate(90,
+        from: DateTime(now.year, now.month, now.day - 1));
+    await BusinessStats.setPurchaseRate(95, from: now);
+    await sale(20, TransactionStatuses.done, daysAgo: 2); // before any rate
+    await sale(20, TransactionStatuses.done, daysAgo: 1);
+    await sale(20, TransactionStatuses.done);
+
+    final sales = await BusinessStats.sales(3);
+    final byRate = {for (final s in sales) s.date: s.rateProfit};
+    expect(byRate[BusinessStats.dates(3)[0]], 0);
+    expect(byRate[BusinessStats.dates(3)[1]], closeTo(2, 1e-9));
+    expect(byRate[BusinessStats.dates(3)[2]], closeTo(1, 1e-9));
+
+    // Setting a rate again for the same day replaces it.
+    await BusinessStats.setPurchaseRate(80, from: now);
+    expect((await BusinessStats.purchaseRates()).map((r) => r.costPer100),
+        [90, 80]);
+  });
+
+  test('Daily shows one day by hour, and the day before to compare',
+      () async {
+    await offer(20, '*180*5*2*n*2*1#');
+    await sale(20, TransactionStatuses.done); // today, 12:00
+    await sale(20, TransactionStatuses.done);
+    await sale(20, TransactionStatuses.done, daysAgo: 1);
+
+    final today = Period.current(Timeframe.day);
+    final sales = await BusinessStats.salesOf(today);
+    expect(sales.current, hasLength(2));
+    expect(sales.previous, hasLength(1));
+    final buckets = BusinessStats.perBucket(sales.current, today);
+    expect(buckets, hasLength(24));
+    expect(buckets[12].count, 2);
+    expect(buckets[12].airtime, 40);
+
+    final yesterday = today.previous;
+    expect(yesterday.title, 'Yesterday');
+    expect(yesterday.next, today);
+    expect(today.next, isNull);
+    expect((await BusinessStats.salesOf(yesterday)).current, hasLength(1));
+  });
+
+  test('week, month and year periods step without gaps', () {
+    final end = DateTime(2026, 3, 10);
+    final week = Period(Timeframe.week, end);
+    expect(week.start, DateTime(2026, 3, 4));
+    expect(week.previous.end, DateTime(2026, 3, 3));
+    expect(week.bucketOf(Sale('04/03/2026', 20, 20, false)), 0);
+    expect(week.bucketOf(Sale('10/03/2026', 20, 20, false)), 6);
+    expect(week.bucketOf(Sale('03/03/2026', 20, 20, false)), isNull);
+
+    final year = Period(Timeframe.year, end);
+    expect(year.start, DateTime(2025, 4, 1));
+    expect(year.bucketOf(Sale('15/04/2025', 20, 20, false)), 0);
+    expect(year.bucketOf(Sale('01/03/2026', 20, 20, false)), 11);
+    expect(year.previous.end, DateTime(2025, 3, 31));
+  });
+
   test('the week is today and the 6 days before; the month 30 days',
       () async {
     await offer(20, '*180*5*2*n*2*1#');

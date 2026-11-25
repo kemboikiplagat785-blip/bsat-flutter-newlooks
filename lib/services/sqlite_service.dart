@@ -149,6 +149,17 @@ class SQLiteService {
   }
 
   Future<void> _ensureCriticalSchema(DatabaseExecutor db) async {
+    // What the user pays for airtime: costPer100 buys Ksh 100 of airtime,
+    // from the day effectiveFrom (local midnight, ms) until the next rate.
+    // Business insights reads it (lib/services/business_stats.dart).
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS airtimePurchaseRates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        effectiveFrom INTEGER NOT NULL UNIQUE,
+        costPer100 REAL NOT NULL,
+        createdAt INTEGER NOT NULL
+      )
+    ''');
     // Safaricom inactive-line failures held until a transaction is found for
     // them (see lib/utils/inactive_line_failure.dart).
     await db.execute('''
