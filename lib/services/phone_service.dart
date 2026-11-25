@@ -26,8 +26,8 @@ class PhoneService {
   /// or [errorMessage, TransactionStatuses.error];
   Future<List> makeMyRequest(String code, int subscriptionId,
       {int? triesParam = 0}) async {
-    return _executionQueue.run(
-        () => _makeMyRequest(code, subscriptionId, triesParam: triesParam));
+    return _executionQueue.run(() => _makeMyRequest(code, subscriptionId,
+        triesParam: triesParam));
   }
 
   Future<List> _makeMyRequest(String code, int subscriptionId,
@@ -61,8 +61,9 @@ class PhoneService {
     } on PlatformException catch (e) {
       debugPrint(
           "error! code: ${e.code} - message: ${e.message} ${e.details}, ussd code: $code, subscriptionId: $subscriptionId");
-      message =
-          (e.message ?? '').trim().isNotEmpty ? e.message!.trim() : e.code;
+      message = (e.message ?? '').trim().isNotEmpty
+          ? e.message!.trim()
+          : e.code;
     } catch (e) {
       // debugPrint("unkwown error!");
       message = e.toString();
@@ -147,20 +148,14 @@ class PhoneService {
     }
 
     try {
-      final response = isGettingSignature
-          ? await sendUssdSequence(code, subscriptionId,
-              isGettingSignature: true)
-          : await sendWithHangRedial(
-              () => sendUssdSequence(
-                code,
-                subscriptionId,
-                codeSignature: codeSignature,
-              ),
-              label: code,
-            );
-      if (response.isEmpty) {
-        return [failedUssdNoReply, TransactionStatuses.error];
-      }
+      // String? res = await sendUssdSequence(code, subscriptionId);
+
+      List<Map<String, dynamic>> response = await sendUssdSequence(
+        code,
+        subscriptionId,
+        codeSignature: codeSignature,
+        isGettingSignature: isGettingSignature,
+      );
 
       String res =
           response[0]['lastresponse'] ?? '${response[0]['value'] ?? ''}';
@@ -188,8 +183,9 @@ class PhoneService {
           return [res, TransactionStatuses.advancedQueue];
         }
 
-        if (res.contains(
-            RegExp(r'Invalid choice|Try again', caseSensitive: false))) {
+        if (res.contains(RegExp(
+            r'Invalid choice|Try again',
+            caseSensitive: false))) {
           return [res, TransactionStatuses.paused];
         }
 
@@ -312,43 +308,6 @@ class PhoneService {
     return amountMatch?.group(1) != null
         ? double.parse(amountMatch!.group(1)!).truncate()
         : 0;
-  }
-
-  /// Times a hung session is dialed again at once (see [isSafeToRedial]).
-  static const int maxHangRedials = 2;
-
-  /// Whether a USSD session's [response] hung (no new screen in time) before
-  /// the input that completes the request was sent, so dialing again cannot
-  /// sell twice. Anything else, including a session that may have bought
-  /// and a missing answer, is left to Safaricom's confirmation and the
-  /// usual retry.
-  static bool isSafeToRedial(List<Map<String, dynamic>> response) {
-    if (response.length != 1) return false;
-    final r = response.first;
-    return r['timeout'] == true &&
-        r['mayHaveCompleted'] == false &&
-        r['offerChanged'] != true &&
-        '${r['lastresponse'] ?? ''}'.trim().isEmpty;
-  }
-
-  /// Runs [send] (one USSD session) and, while it hangs before the input
-  /// that buys ([isSafeToRedial]), runs it again at once, up to
-  /// [maxHangRedials] times. Called inside one [UssdExecutionQueue] slot, so
-  /// no other request starts in between; the native side has closed the
-  /// hung dialog before it answers.
-  static Future<List<Map<String, dynamic>>> sendWithHangRedial(
-    Future<List<Map<String, dynamic>>> Function() send, {
-    String label = '',
-  }) async {
-    for (var redial = 0;; redial++) {
-      final response = await send();
-      if (redial >= maxHangRedials || !isSafeToRedial(response)) {
-        return response;
-      }
-      debugPrint("UssdSession(fl): USSD hung after "
-          "${response.first['stepsSent']} steps, before the step that buys; "
-          "redialing $label (${redial + 1} of $maxHangRedials)");
-    }
   }
 
   static const Duration _sessionTimeout = Duration(seconds: 90);
