@@ -747,17 +747,16 @@ module.exports = (db, JWT_SECRET) => {
         "min_supported_version": "4.2.30",
         // Set to the version of the APK served by /api/general/download-app
         // on every release: the app's "Check for updates" compares to it.
-        "latest_version": "4.2.47",
+        "latest_version": "4.2.48",
         // "What's new" for latest_version, one line per change, in the words
         // agents use. Shown on the app's update screen and announced on Home.
         // Change it together with latest_version; [] shows no list.
         "release_notes": [
-          "A stuck USSD is cancelled and tried again within seconds, without selling twice",
-          "Slow menus like *188# are no longer cut off before they open",
-          "Sales run one at a time, so two USSD sessions never mix",
-          "BSAT tells you at once when its accessibility service is off, instead of hanging",
-          "Business insights: enter the rate you buy airtime at and see the profit it makes",
-          "New Daily view, with commission and sold-above-price each in their own table"
+          "App Alert Notifications: an alarm rings for failed sales, low airtime, low units or a weak network",
+          "Buy for another number by SMS: the customer texts the number, then pays, no data needed",
+          "Pair phones on the same Wi-Fi by typing an 8-digit code instead of scanning the QR",
+          "Buy a plan or tokens for one of your paired phones from Payments",
+          "The \"Message deleted\" bar in Check transactions now closes by itself"
         ],
         // Kill switch. Versions below min_supported_version:
         //  - before this date: warning with countdown, can skip;
