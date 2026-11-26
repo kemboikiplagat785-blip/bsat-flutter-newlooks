@@ -110,6 +110,61 @@ void main() {
         notifyReplies: false,
       );
 
+  group('already recommended SMS', () {
+    String failed(String number) => 'Recommendation failed. The customer '
+        '$number has already been recommended. Kindly recommend to another '
+        'customer. Thank you';
+
+    test('an 01 customer\'s sale moves to Second Attempt', () async {
+      await start();
+      final id = await insert({
+        'status': TransactionStatuses.successfulPending,
+        'number': 115452664,
+      });
+      final other = await insert({
+        'status': TransactionStatuses.successfulPending,
+        'number': 794761319,
+      });
+
+      await receive(failed('0115452664'));
+
+      expect((await read(id))['status'], TransactionStatuses.secondAttempt);
+      expect((await read(other))['status'],
+          TransactionStatuses.successfulPending);
+    });
+
+    test('an 07 customer\'s sale moves to Second Attempt', () async {
+      await start();
+      final id = await insert({
+        'status': TransactionStatuses.successfulPending,
+        'number': 794761319,
+      });
+
+      await receive(failed('0794761319'));
+
+      expect((await read(id))['status'], TransactionStatuses.secondAttempt);
+    });
+
+    test('an earlier confirmed sale to the customer is left alone', () async {
+      await start();
+      final confirmed = await insert({
+        'status': TransactionStatuses.doneConfirmed,
+        'number': 115452664,
+        'timeStamp': minutesAgo(5),
+      });
+      final id = await insert({
+        'status': TransactionStatuses.successfulPending,
+        'number': 115452664,
+      });
+
+      await receive(failed('0115452664'));
+
+      expect((await read(confirmed))['status'],
+          TransactionStatuses.doneConfirmed);
+      expect((await read(id))['status'], TransactionStatuses.secondAttempt);
+    });
+  });
+
   group('Kindly wait acknowledgement', () {
     test('as a USSD reply confirms the transaction', () async {
       await start();

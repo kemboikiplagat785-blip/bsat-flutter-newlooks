@@ -88,6 +88,35 @@ void main() {
       );
     });
 
+    test('@name is the customer, and is dropped when unknown', () {
+      String fill(String name) => AppAlertService.fillTemplate(
+            AppAlertSettings.defaultAlreadyRecommendedMessage,
+            name: AppAlertService.customerName(name),
+            phone: '0115452664',
+            offer: '1GB 1hr',
+            amount: 19,
+            time: DateTime(2026, 1, 1, 7, 5),
+          );
+      expect(fill('JOHN DOE'),
+          'BSAT alert: JOHN DOE 0115452664 was already recommended 1GB 1hr '
+          '(Ksh 19) at 07:05.');
+      expect(fill('manual'),
+          'BSAT alert: 0115452664 was already recommended 1GB 1hr '
+          '(Ksh 19) at 07:05.');
+    });
+
+    test('a saved copy of the old default message gets @name', () {
+      final old = AppAlertSettings(
+        alreadyRecommendedMessage: 'BSAT alert: @phone was already '
+            'recommended @offer (Ksh @amount) at @time.',
+      );
+      expect(AppAlertSettings.decode(old.encode()).alreadyRecommendedMessage,
+          AppAlertSettings.defaultAlreadyRecommendedMessage);
+      final own = AppAlertSettings(alreadyRecommendedMessage: 'Call @phone');
+      expect(AppAlertSettings.decode(own.encode()).alreadyRecommendedMessage,
+          'Call @phone');
+    });
+
     test('failed streak counts failures, resets on success, ignores others',
         () {
       var r = AppAlertService.nextFailedStreak(

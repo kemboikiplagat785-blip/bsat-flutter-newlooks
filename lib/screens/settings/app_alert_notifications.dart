@@ -152,7 +152,7 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
                     _field(
                       controller: _message,
                       label: 'Already recommended message',
-                      helper: 'Use @phone, @offer, @amount and @time.',
+                      helper: 'Use @name, @phone, @offer, @amount and @time.',
                       maxLines: 3,
                       errorText: s.smsEnabled
                           ? null
@@ -271,8 +271,9 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
                   const Divider(),
                   _toggle(
                     label: 'Monitor tokens and time',
-                    hint: 'Alarms when the subscription is about to end, or '
-                        'when there is no subscription and delivery tokens '
+                    hint: 'Alarms when your daily, weekly or monthly plan has '
+                        'less than the min time left and your tokens are '
+                        'below the min, or when there is no plan and tokens '
                         'run low.',
                     value: s.monitorUnits,
                     onChanged: (v) => _update((s) => s.monitorUnits = v),

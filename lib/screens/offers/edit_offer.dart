@@ -727,7 +727,33 @@ class _EditOfferPageState extends State<EditOfferPage> {
     // propagate non-amount changes to other offers that originally shared any of the original codes
     final propagatedRow = Map<String, dynamic>.from(offerRow)
       ..remove('amount')
-      ..remove('offerName');
+      ..remove('offerName')
+      // An empty bundle price here must not clear the price set on the
+      // others; a price typed here is given to them below.
+      ..remove('bundlePrice');
+
+    // Offers sold at different amounts on one USSD code (20 and 25) are one
+    // bundle: they share its price.
+    final bundlePrice = offerRow['bundlePrice'] as int?;
+    if (bundlePrice != null) {
+      final sharing = await _offersSharingCodes({
+        ..._originalCodes,
+        for (final nv in newVariants) nv['code'].toString(),
+      });
+      for (final otherId in sharing) {
+        if (otherId == codeId) continue;
+        try {
+          await _sqliteService.updateStuff(
+            {'bundlePrice': bundlePrice},
+            'id = ?',
+            [otherId],
+            'ussdCodes',
+          );
+        } catch (e) {
+          debugPrint('Bundle price not copied to offer $otherId: $e');
+        }
+      }
+    }
 
     Set<int> affectedIds = {};
     if (_originalCodes.isNotEmpty) {
@@ -793,6 +819,47 @@ class _EditOfferPageState extends State<EditOfferPage> {
     }
     await _sqliteService.shareCodeSignature(signature);
     _hasChanges = false;
+  }
+
+  /// The offers with a USSD code in [codes] (case and spaces ignored).
+  Future<Set<int>> _offersSharingCodes(Set<String> codes) async {
+    final wanted = {
+      for (final code in codes)
+        if (code.trim().isNotEmpty) code.trim().toLowerCase(),
+    }.toList();
+    if (wanted.isEmpty) return {};
+    try {
+      final rows = await _sqliteService.rawQueryInput(
+        'SELECT DISTINCT ussdCodeId FROM ussdCodeVariants '
+        'WHERE LOWER(TRIM(code)) IN (${List.filled(wanted.length, '?').join(',')})',
+        wanted,
+      );
+      return {
+        for (final row in rows)
+          if (int.tryParse(row['ussdCodeId']?.toString() ?? '') case final id?)
+            id,
+      };
+    } catch (e) {
+      return {};
+    }
+  }
+
+  /// The bundle price set on another offer that dials one of [codes].
+  Future<int?> _sharedBundlePrice(Set<String> codes) async {
+    for (final id in await _offersSharingCodes(codes)) {
+      if (id == widget.ruleId) continue;
+      final rows = await _sqliteService.queryCustom(
+        'ussdCodes',
+        'id = ?',
+        [id],
+        columns: ['bundlePrice'],
+        limit: 1,
+      );
+      final price = int.tryParse(
+          rows.firstOrNull?['bundlePrice']?.toString() ?? '');
+      if (price != null && price > 0) return price;
+    }
+    return null;
   }
 
   bool ussdSyntaxHaasError() {
@@ -869,6 +936,11 @@ class _EditOfferPageState extends State<EditOfferPage> {
           _originalCodes.add(v['code'].toString());
         }
       }
+    }
+    // No price of its own: show the one set on an offer with the same code.
+    if (_bundlePriceController.text.trim().isEmpty) {
+      final shared = await _sharedBundlePrice(_originalCodes);
+      if (shared != null) _bundlePriceController.text = '$shared';
     }
     _fromSim = thisData['fromSim'];
     _dialSim = thisData['dialSim'];

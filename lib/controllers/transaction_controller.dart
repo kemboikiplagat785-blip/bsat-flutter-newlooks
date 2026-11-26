@@ -2476,6 +2476,7 @@ class TransactionController {
       amount: amount,
       offerId: matchedOfferId,
       offerName: matchedOffer?['offerName']?.toString(),
+      customerName: name,
     ));
     debugPrint(
       'FORWARDED SMS STORED: '
@@ -7992,8 +7993,10 @@ class TransactionController {
       caseSensitive: false,
     ).firstMatch(body);
     final code = codeMatch?.group(0) ?? '';
+    // "... to 0712345678", "for 0712345678", and "Recommendation failed. The
+    // customer 0115452664 has already been recommended."
     final recipientMatch = RegExp(
-      r'\b(?:to|for)\s+((?:\+?254|0)?[\d][\d\s().-]{7,15})',
+      r'\b(?:to|for|customer)\s+((?:\+?254|0)?[\d][\d\s().-]{7,15})',
       caseSensitive: false,
     ).firstMatch(body);
     final recipientDigits =
@@ -8052,7 +8055,9 @@ class TransactionController {
       TransactionStatuses.timedOut,
       TransactionStatuses.done,
       TransactionStatuses.advancedQueue,
-      TransactionStatuses.doneConfirmed,
+      // A failed recommendation is never an earlier confirmed sale to the
+      // same customer.
+      if (!recommendationFailed) TransactionStatuses.doneConfirmed,
       // A confirmation proves the purchase went through, even after Okoa.
       if (targetStatus == TransactionStatuses.doneConfirmed)
         TransactionStatuses.hasOkoa,
@@ -8086,6 +8091,7 @@ class TransactionController {
         'forwardingSenderDeviceName',
         'firstFailedTimeStamp',
         'retryState',
+        'targetOfferId',
       ],
     );
 
@@ -8225,6 +8231,18 @@ class TransactionController {
     );
     if (status == TransactionStatuses.doneConfirmed) {
       await _releaseInactiveLineFailureOf(transactionId);
+    }
+    // Safaricom said by SMS, not in the USSD reply, that the customer was
+    // already recommended: the admin alert has not gone out yet.
+    if (status == TransactionStatuses.secondAttempt &&
+        currentStatus != TransactionStatuses.secondAttempt) {
+      unawaited(AppAlertService.instance.reportTransactionResult(
+        status: status,
+        number: number,
+        amount: amount,
+        offerId: int.tryParse(candidate['targetOfferId']?.toString() ?? ''),
+        customerName: candidate['source']?.toString(),
+      ));
     }
 
     if (status == TransactionStatuses.successfulPending &&

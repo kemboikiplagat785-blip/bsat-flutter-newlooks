@@ -157,9 +157,11 @@ class AppAlertService {
 
   // --- Pure rules (tested directly) ----------------------------------------
 
-  /// Fills `@phone`, `@offer`, `@amount` and `@time` in an admin message.
+  /// Fills `@name`, `@phone`, `@offer`, `@amount` and `@time` in an admin
+  /// message. Without a name, `@name` is dropped with its space.
   static String fillTemplate(
     String template, {
+    String name = '',
     required String phone,
     required String offer,
     required int amount,
@@ -167,11 +169,26 @@ class AppAlertService {
   }) {
     final hh = time.hour.toString().padLeft(2, '0');
     final mm = time.minute.toString().padLeft(2, '0');
-    return template
+    final who = name.trim();
+    var filled = template;
+    if (who.isEmpty) {
+      filled = filled.replaceAll(RegExp(r' ?@name ?'), ' ').replaceAll(
+          RegExp(r'^ | $'), '');
+    }
+    return filled
+        .replaceAll('@name', who)
         .replaceAll('@phone', phone)
         .replaceAll('@offer', offer)
         .replaceAll('@amount', '$amount')
         .replaceAll('@time', '$hh:$mm');
+  }
+
+  /// The customer's name from a transaction's `source`, which holds the name
+  /// from the M-PESA SMS, or how the sale started ("manual", "scheduled").
+  static String customerName(String? source) {
+    final s = (source ?? '').trim();
+    const notNames = {'manual', 'scheduled', 'unknown', 'null'};
+    return notNames.contains(s.toLowerCase()) ? '' : s;
   }
 
   /// The failing-run count after [status], and whether it reached [max].
@@ -225,6 +242,7 @@ class AppAlertService {
     required int amount,
     int? offerId,
     String? offerName,
+    String? customerName,
   }) async {
     if (status == null) return;
     try {
@@ -241,6 +259,7 @@ class AppAlertService {
           settings,
           fillTemplate(
             settings.alreadyRecommendedMessage,
+            name: AppAlertService.customerName(customerName),
             phone: '0$number',
             offer: offer,
             amount: amount,

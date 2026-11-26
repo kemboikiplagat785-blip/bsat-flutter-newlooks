@@ -10,7 +10,11 @@ enum AirtimeSims { sim1, sim2, both }
 class AppAlertSettings {
   static const prefsKey = 'app_alert_settings';
 
-  static const defaultAlreadyRecommendedMessage =
+  static const defaultAlreadyRecommendedMessage = 'BSAT alert: @name @phone '
+      'was already recommended @offer (Ksh @amount) at @time.';
+
+  /// The default before `@name`: a saved copy of it becomes the new default.
+  static const _previousDefaultMessage =
       'BSAT alert: @phone was already recommended @offer (Ksh @amount) at @time.';
 
   // Admin communications
@@ -152,8 +156,11 @@ class AppAlertSettings {
     return AppAlertSettings(
       notifyAlreadyRecommended:
           b('notifyAlreadyRecommended', d.notifyAlreadyRecommended),
-      alreadyRecommendedMessage:
-          s('alreadyRecommendedMessage', d.alreadyRecommendedMessage),
+      alreadyRecommendedMessage: switch (
+          s('alreadyRecommendedMessage', d.alreadyRecommendedMessage)) {
+        _previousDefaultMessage => defaultAlreadyRecommendedMessage,
+        final message => message,
+      },
       adminPhone: s('adminPhone', d.adminPhone),
       smsEnabled: b('smsEnabled', d.smsEnabled),
       smsSimSlot: i('smsSimSlot', d.smsSimSlot).clamp(0, 1),
