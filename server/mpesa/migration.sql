@@ -135,3 +135,12 @@ CREATE TABLE IF NOT EXISTS shop_profile (
   updated_at_millis BIGINT NOT NULL,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+
+-- ---------------------------------------------------------------------------
+-- v7: a subscription or token pack paid for ANOTHER phone (one of the payer's
+-- Online- or LAN-paired phones). Only that phone applies it; the payer's own
+-- phones never do. NULL = for the payer's account, as before.
+ALTER TABLE mpesa_payments
+  ADD COLUMN IF NOT EXISTS for_device_id INT NULL AFTER user_id,     -- devices.id
+  ADD COLUMN IF NOT EXISTS for_user_id INT NULL AFTER for_device_id, -- that phone's account
+  ADD INDEX IF NOT EXISTS idx_for_user_status (for_user_id, status);

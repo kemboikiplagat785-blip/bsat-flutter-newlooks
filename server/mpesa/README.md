@@ -72,6 +72,11 @@ Agents enter the same three values plus their Consumer Key/Secret in the BSAT ap
 Optional: pass `{ onShopOrderPaid: async ({ userId, order }) => { /* send FCM to agent's device */ } }`
 as the third argument to push paid orders to the agent's phone immediately instead of waiting for it to poll.
 
+Optional: `onPaidForDevice: async ({ deviceId, payment }) => { /* FCM to the device with devices.id = deviceId */ }`
+pushes `{ type: 'subscription_gift' }` to a phone that another phone bought a plan or token pack for
+(Subscription screen → "Buy for another phone"; migration v7), so it applies it at once. Without it
+the phone applies it at its next check (within 30 minutes while the app runs).
+
 ## Income statistics
 
 Everything BSAT's own Till received (subscriptions and tokens), by month:

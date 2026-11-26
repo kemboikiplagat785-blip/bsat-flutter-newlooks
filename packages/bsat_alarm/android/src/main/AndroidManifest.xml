@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Lets an alarm open BSAT over the lock screen. Android 14+ grants it
+         to alarm and calling apps only; others are asked in Settings. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application>
+        <!-- The alarm notification's Stop button, and swiping it away. -->
+        <receiver android:name="com.bsat.alarm.AlarmStopReceiver" android:exported="false" />
+    </application>
+</manifest>

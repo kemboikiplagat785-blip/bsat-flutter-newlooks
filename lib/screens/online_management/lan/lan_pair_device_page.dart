@@ -217,14 +217,14 @@ class _LanPairDevicePageState extends State<LanPairDevicePage> {
                 _actionButton(
                   icon: Icons.qr_code_2_rounded,
                   title: 'Show my pairing QR',
-                  subtitle: 'The other phone scans this phone',
+                  subtitle: 'The other phone scans it, or types its 8-digit code',
                   onTap: () => _start(LanPairingRole.invite),
                 ),
                 const SizedBox(height: kPagePadding),
                 _actionButton(
                   icon: Icons.qr_code_scanner_rounded,
                   title: 'Scan the other phone\'s QR',
-                  subtitle: 'Opens the camera (or type the code)',
+                  subtitle: 'Opens the camera, or type the 8-digit code (no camera needed)',
                   onTap: () => _start(LanPairingRole.join),
                 ),
                 const SizedBox(height: kPagePadding * 2),

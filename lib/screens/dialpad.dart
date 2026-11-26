@@ -50,11 +50,12 @@ class _DialPadScreenState extends State<DialPadScreen> {
   Future<void> _fetchOffers() async {
     try {
       final rows = await _sqLiteService.rawQueryInput(
-          'SELECT u.amount as amount, u.isAdvanced as isAdvanced, v.code as code, v.startTime as startTime, v.endTime as endTime FROM ussdCodes u JOIN ussdCodeVariants v ON u.id = v.ussdCodeId ORDER BY u.amount',
+          'SELECT u.id as offerId, u.amount as amount, u.isAdvanced as isAdvanced, v.code as code, v.startTime as startTime, v.endTime as endTime FROM ussdCodes u JOIN ussdCodeVariants v ON u.id = v.ussdCodeId ORDER BY u.amount',
           []);
       if (mounted) {
         setState(() {
           myOffers = List<Map<String, dynamic>>.from(rows.map((offer) => {
+                'offerId': offer['offerId'],
                 'amount': offer['amount'],
                 'isAdvanced': offer['isAdvanced'],
                 'code': offer['code'],
@@ -69,6 +70,7 @@ class _DialPadScreenState extends State<DialPadScreen> {
       if (mounted) {
         setState(() {
           myOffers = List<Map<String, dynamic>>.from(offers.map((offer) => {
+                'offerId': offer['id'],
                 'amount': offer['amount'],
                 'isAdvanced': offer['isAdvanced'],
                 'code': offer['code'],
@@ -97,14 +99,23 @@ class _DialPadScreenState extends State<DialPadScreen> {
   }
 
   Future<void> transact(String selectedCode, String number, int simSubId,
-      int amount, bool isAdvanced) async {
+      int amount, bool isAdvanced, int? offerId) async {
     final TransactionController transactionController = TransactionController();
+    final ussdCode =
+        transactionController.replaceNWithNumber(selectedCode, int.parse(number));
+    // Dial like an M-Pesa purchase does: with this code's signature, so a
+    // changed menu is caught and, with auto-switch, the moved package is
+    // chosen instead of the old option number.
+    final signature = isAdvanced
+        ? await _sqLiteService.codeSignatureFor(offerId ?? -1, ussdCode)
+        : null;
     await transactionController.transactGivenUssdAndDialSim(
-      transactionController.replaceNWithNumber(selectedCode, int.parse(number)),
+      ussdCode,
       simSubId,
       amount,
       isAdvanced,
       int.parse(number),
+      codeSignature: signature,
     );
   }
 
@@ -255,6 +266,7 @@ class _DialPadScreenState extends State<DialPadScreen> {
                           chosen.subscriptionId!,
                           offer['amount'],
                           offer['isAdvanced'] == 1,
+                          offer['offerId'] as int?,
                         );
                       },
                       child: Container(

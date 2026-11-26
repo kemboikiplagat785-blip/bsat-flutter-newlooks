@@ -256,4 +256,60 @@ void main() {
       expect(backend.calls.where((c) => c.contains('/stk')).length, 1);
     });
   });
+
+  group('buying for another phone', () {
+    test('the chosen phone is sent with the plan', () async {
+      final backend = FakeBackend({
+        'POST /api/mpesa/subscription/stk {planId: 3, forDeviceName: Shop B, phone: 254712345678}':
+            [ok({'success': true, 'paymentId': 'p9'})],
+      });
+      final r = await MpesaService(backend: backend).startSubscription(
+          planId: 3, phone: '0712345678', forDeviceName: ' Shop B ');
+      expect(r['paymentId'], 'p9');
+    });
+
+    test('the paying phone does not apply or claim it', () async {
+      final backend = FakeBackend({
+        'GET /api/mpesa/payments/p9': [
+          ok({
+            'payment': {
+              'id': 'p9',
+              'purpose': 'subscription',
+              'status': 'paid',
+              'amount': 20,
+              'days': 1,
+              'planId': 3,
+              'tier': 'Online',
+              'forAnotherDevice': true,
+            }
+          }),
+        ],
+      });
+      final r = await MpesaService(backend: backend)
+          .waitForPayment('p9', interval: Duration.zero);
+      expect(r.state, MpesaPaymentState.paid);
+      expect(backend.calls.any((c) => c.contains('/claim')), isFalse);
+    });
+
+    test('the phone it was bought for asks with its device name', () async {
+      await SharedPreferencesService().setDeviceId('SP1A.210812.016');
+      await SharedPreferencesService().setDeviceName('Shop B');
+      final backend = FakeBackend({
+        'GET /api/mpesa/subscription/unclaimed?deviceName=Shop+B': [
+          ok({'payments': []})
+        ],
+      });
+      await MpesaService(backend: backend).applyGiftsIfDue();
+      await MpesaService(backend: backend).applyGiftsIfDue(); // not due yet
+      expect(backend.calls,
+          ['GET /api/mpesa/subscription/unclaimed?deviceName=Shop+B']);
+    });
+
+    test('a phone not registered Online does not ask', () async {
+      await SharedPreferencesService().setDeviceName('Shop B');
+      final backend = FakeBackend({});
+      await MpesaService(backend: backend).applyGiftsIfDue();
+      expect(backend.calls, isEmpty);
+    });
+  });
 }

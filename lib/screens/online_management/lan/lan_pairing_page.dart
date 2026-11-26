@@ -105,12 +105,21 @@ class _LanPairingPageState extends State<LanPairingPage> {
       _busy = true;
       _error = null;
     });
-    await service.joinWithInvitation(
-      code,
-      expectedDeviceName: widget.deviceName,
-      expectedDeviceId: widget.deviceId,
-      scanned: scanned,
-    );
+    // 8 digits: the short code, for phones whose camera cannot scan the QR.
+    if (!scanned && PairingInvitation.parseShortCode(code) != null) {
+      await service.joinWithShortCode(
+        code,
+        expectedDeviceName: widget.deviceName,
+        expectedDeviceId: widget.deviceId,
+      );
+    } else {
+      await service.joinWithInvitation(
+        code,
+        expectedDeviceName: widget.deviceName,
+        expectedDeviceId: widget.deviceId,
+        scanned: scanned,
+      );
+    }
     if (mounted) {
       setState(() {
         _busy = false;
@@ -138,10 +147,11 @@ class _LanPairingPageState extends State<LanPairingPage> {
             widget.role == LanPairingRole.invite
                 ? 'On ${widget.deviceName}: Forward SMS → LAN → Pair LAN '
                     'device → choose this phone → "Scan the other phone\'s '
-                    'QR", and scan this code.'
+                    'QR". Then scan this QR, or type the 8-digit code under '
+                    'it.'
                 : 'On ${widget.deviceName}: Forward SMS → LAN → Pair LAN '
                     'device → choose this phone → "Show my pairing QR". Then '
-                    'scan that QR code here.',
+                    'scan that QR here, or type the 8-digit code it shows.',
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: kPagePadding),
@@ -187,10 +197,34 @@ class _LanPairingPageState extends State<LanPairingPage> {
       children: [
         if (active) Center(child: LanQrView(data: invitation.qrText)),
         const SizedBox(height: kPagePadding),
+        if (active && invitation.shortCodeDisplay != null) ...[
+          const Text(
+            'No camera? Type this code on the other phone:',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+          const SizedBox(height: 4),
+          SelectableText(
+            invitation.shortCodeDisplay!,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 36,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 4,
+              color: kPrimaryColor,
+            ),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Long code (works with older BSAT versions):',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+        ],
         SelectableText(
           active ? invitation.code : 'This invitation is no longer valid.',
           textAlign: TextAlign.center,
-          style: const TextStyle(fontFamily: 'monospace', fontSize: 16),
+          style: const TextStyle(fontFamily: 'monospace', fontSize: 14),
         ),
         const SizedBox(height: 8),
         Text(
@@ -235,10 +269,14 @@ class _LanPairingPageState extends State<LanPairingPage> {
         TextField(
           controller: _codeController,
           decoration: const InputDecoration(
-            labelText: 'Or type the pairing code',
+            labelText: 'Or type the code from the other phone',
+            hintText: '8 digits, e.g. 1234 5678 (or the long code)',
             border: OutlineInputBorder(),
           ),
           maxLength: 60,
+          onSubmitted: (text) {
+            if (!_busy) _join(text, scanned: false);
+          },
         ),
         OutlinedButton(
           onPressed: _busy
@@ -252,6 +290,15 @@ class _LanPairingPageState extends State<LanPairingPage> {
                 )
               : const Text('Connect and verify'),
         ),
+        if (_service?.searchingForInviter == true)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text(
+              'Looking for the other phone on this Wi-Fi…',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+          ),
       ],
     );
   }

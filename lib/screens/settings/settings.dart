@@ -9,12 +9,14 @@ import 'package:bsat/screens/online_management/login.dart';
 
 // Assuming these imports remain the same
 import 'package:bsat/services/shared_preferences_service.dart';
+import 'package:bsat/services/sms_buy_for_another.dart';
 import '../../providers/theme_provider.dart';
 import '../../components/dialogs/clear_history_dialog.dart';
 import '../../utils/constants.dart';
 import '../../utils/theme.dart';
 import '../../utils/ui.dart';
 import '../offers/download_offers_page.dart';
+import 'app_alert_notifications.dart';
 import 'custom_statuses.dart';
 import 'updater.dart';
 
@@ -44,6 +46,7 @@ class _SettingsPageState extends State<SettingsPage> {
   bool autoSwitch = false;
   bool forwardMaskedMessages = false;
   bool autoScheduleFailed = false;
+  bool smsBuyForAnother = false;
   bool downloadOffers = true;
   int stalePendingRetryMinutes = 0;
 
@@ -75,6 +78,7 @@ class _SettingsPageState extends State<SettingsPage> {
     autoScheduleFailed =
         await sharedPreferencesService.getAutoScheduleFailed() ?? false;
     downloadOffers = await sharedPreferencesService.getDownloadOffers() ?? true;
+    smsBuyForAnother = await SmsBuyForAnother.isEnabled();
     stalePendingRetryMinutes =
         await sharedPreferencesService.getStalePendingRetryMinutes() ?? 0;
 
@@ -267,6 +271,34 @@ class _SettingsPageState extends State<SettingsPage> {
               onChanged: (val) async {
                 setState(() => autoScheduleFailed = val);
                 await sharedPreferencesService.setAutoScheduleFailed(val);
+              },
+            ),
+            const Divider(),
+            ListTile(
+              title: const Text('App Alert Notifications',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: const Text(
+                  'Alarms for failed transactions, low airtime, low units, '
+                  'weak network and already-recommended customers.'),
+              trailing: const Icon(CupertinoIcons.forward, size: 18),
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (context) => const AppAlertNotificationsPage()),
+                );
+              },
+            ),
+            const Divider(),
+            _buildToggleTile(
+              label: 'Buy for another number by SMS',
+              hint: 'No data needed. The customer texts the number the bundle '
+                  'is for (e.g. 0712345678) to this phone, then pays. Their '
+                  'next payment within 30 minutes goes to that number.',
+              value: smsBuyForAnother,
+              onChanged: (val) async {
+                setState(() => smsBuyForAnother = val);
+                await SmsBuyForAnother.setEnabled(val);
               },
             ),
             const Divider(),

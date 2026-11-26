@@ -25,6 +25,10 @@ import 'lan_net_util.dart';
 const int lanDiscoveryPort = 47330;
 
 const String _announceType = 'bsat-lan-announce';
+
+/// Sent while a pairing invitation is shown, so a phone that types the short
+/// code finds the inviter. Older versions ignore it.
+const String _inviteType = 'bsat-lan-invite';
 const int _announceVersion = 1;
 
 /// Upper bound for a valid announcement datagram.
@@ -35,14 +39,20 @@ class LanAnnouncement {
   final int port;
   final InternetAddress address;
 
-  const LanAnnouncement(this.fingerprint, this.port, this.address);
+  /// This phone is showing a pairing invitation.
+  final bool inviting;
+
+  const LanAnnouncement(this.fingerprint, this.port, this.address,
+      {this.inviting = false});
 }
 
 /// Encodes an announcement. Contains only the public-key fingerprint and the
-/// listening port: no device name, no ID, nothing secret.
-List<int> encodeLanAnnouncement(String fingerprint, int port) =>
+/// listening port: no device name, no ID, nothing secret (an [inviting] one
+/// does not carry the pairing code either).
+List<int> encodeLanAnnouncement(String fingerprint, int port,
+        {bool inviting = false}) =>
     utf8.encode(jsonEncode({
-      't': _announceType,
+      't': inviting ? _inviteType : _announceType,
       'v': _announceVersion,
       'fp': fingerprint,
       'port': port,
@@ -56,7 +66,9 @@ LanAnnouncement? decodeLanAnnouncement(List<int> bytes, InternetAddress from) {
   try {
     final decoded = jsonDecode(utf8.decode(bytes));
     if (decoded is! Map) return null;
-    if (decoded['t'] != _announceType || decoded['v'] != _announceVersion) {
+    final type = decoded['t'];
+    if ((type != _announceType && type != _inviteType) ||
+        decoded['v'] != _announceVersion) {
       return null;
     }
     final fingerprint = decoded['fp'];
@@ -66,7 +78,8 @@ LanAnnouncement? decodeLanAnnouncement(List<int> bytes, InternetAddress from) {
       return null;
     }
     if (port is! int || port <= 0 || port > 65535) return null;
-    return LanAnnouncement(fingerprint, port, from);
+    return LanAnnouncement(fingerprint, port, from,
+        inviting: type == _inviteType);
   } catch (_) {
     return null;
   }
@@ -161,10 +174,12 @@ class LanDiscovery {
     required String fingerprint,
     required int listenPort,
     required List<InternetAddress> ownAddresses,
+    bool inviting = false,
   }) {
     final socket = _socket;
     if (socket == null) return;
-    final payload = encodeLanAnnouncement(fingerprint, listenPort);
+    final payload =
+        encodeLanAnnouncement(fingerprint, listenPort, inviting: inviting);
     for (final target in targets(ownAddresses)) {
       try {
         socket.send(payload, target, announcePort);

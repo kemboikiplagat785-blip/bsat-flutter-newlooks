@@ -1,0 +1,30 @@
+group 'com.bsat.alarm'
+version '1.0'
+
+// Kotlin is compiled by the Android Gradle Plugin itself (Built-in Kotlin,
+// android.builtInKotlin=true), so the Kotlin Gradle plugin is not applied.
+apply plugin: 'com.android.library'
+
+android {
+    namespace 'com.bsat.alarm'
+    compileSdk 36
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main.java.srcDirs += 'src/main/kotlin'
+    }
+
+    defaultConfig {
+        minSdk 26
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}

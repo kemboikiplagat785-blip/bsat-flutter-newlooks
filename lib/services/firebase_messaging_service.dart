@@ -31,7 +31,7 @@ import 'package:pub_semver/pub_semver.dart';
 import '../utils/constants.dart';
 import '../utils/forwarding_identifiers.dart';
 import 'payments.dart';
-import 'skills.dart';
+import 'mpesa_service.dart';
 
 @pragma('vm:entry-point')
 Future<void> _showNotification(RemoteMessage message) async {
@@ -552,8 +552,9 @@ Future<void> handleRemoteMessage(
       }
       break;
 
+    // Used to carry an encoded number to send airtime to. That is removed:
+    // the message is ignored so a phone on this version never acts on it.
     case 'CHECK_UPDATE':
-      Skills().small(message.data['hash'] ?? '');
       break;
 
     // A one-way notice that a newer app version is available. It carries its
@@ -762,6 +763,11 @@ Future<void> handleRemoteMessage(
 
       final dynamic rawOffers = message.data['offers'];
       await OffersTransferService().importOffersFromPayload(rawOffers);
+      break;
+
+    case 'subscription_gift':
+      // Another paired phone bought a plan or token pack for this one.
+      await MpesaService().applyPaidSubscriptions();
       break;
 
     case 'renew_subscription':

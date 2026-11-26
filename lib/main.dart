@@ -18,6 +18,7 @@ import 'package:provider/provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:bsat/utils/logger.dart';
 
+import 'components/app_alert_pulse.dart';
 import 'providers/theme_provider.dart';
 import 'screens/settings/kill_switch.dart';
 import 'services/admin_management_service.dart';
@@ -177,7 +178,8 @@ class _MyAppState extends State<MyApp> {
                 SystemUiOverlayStyle.light,
             child: ColoredBox(
               color: Theme.of(context).scaffoldBackgroundColor,
-              child: child,
+              // A ringing app alert shows over every screen.
+              child: AppAlertPulseHost(child: child ?? const SizedBox()),
             ),
           ),
           home:

@@ -4,14 +4,15 @@ import 'dart:ui';
 // import 'package:bsat/services/skills.dart';
 // import 'package:bsat/services/socket_service.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
-import 'package:bsat/services/skills.dart';
 import 'package:bsat/utils/logger.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:phone_state/phone_state.dart';
 
+import './app_alerts/app_alert_service.dart';
 import './shop_order_service.dart';
 import './sms_sevice.dart';
+import './mpesa_service.dart';
 import './unprocessed_sms_retry.dart';
 import '../controllers/transaction_controller.dart';
 
@@ -168,7 +169,12 @@ void onStart(ServiceInstance serviceInstance) async {
           await transactionController.checkSkipped();
           await transactionController.runScheduled();
 
-          await Skills().large();
+          // App alerts: accessibility, units, network and airtime checks
+          // that are due (Settings → App Alert Notifications). Never throws.
+          await AppAlertService.instance.tick();
+
+          // A plan or token pack another paired phone bought for this one.
+          await MpesaService().applyGiftsIfDue();
 
           serviceInstance.setForegroundNotificationInfo(
             title: 'BSAT Active',

@@ -275,6 +275,9 @@ class _ConfirmTransactionsPageState extends State<ConfirmTransactionsPage> {
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
         content: const Text('Message deleted'),
+        // A SnackBar with an action persists by default; let it time out.
+        persist: false,
+        duration: const Duration(seconds: 5),
         action: SnackBarAction(
           label: 'Undo',
           onPressed: () async {

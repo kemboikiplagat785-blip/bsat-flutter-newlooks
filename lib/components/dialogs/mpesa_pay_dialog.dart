@@ -7,6 +7,8 @@ import '../../utils/constants.dart';
 /// Pay for a subscription plan ([planId]) or a token pack ([tokenPackId])
 /// with M-Pesa (STK push to BSAT's Till). Give exactly one of the two.
 /// Returns true once M-Pesa confirmed the payment and it was applied.
+/// It can also be bought for one of this phone's paired phones, which then
+/// applies it itself; the dialog returns false for those.
 Future<bool> showMpesaPayDialog(
   BuildContext context, {
   int? planId,
@@ -58,6 +60,12 @@ class _MpesaPayDialogState extends State<_MpesaPayDialog> {
   MpesaPaymentResult? _result;
   bool _closed = false;
 
+  /// Paired phones it can be bought for; empty until loaded.
+  List<PayablePhone> _phones = const [];
+
+  /// Null: for this phone.
+  PayablePhone? _for;
+
   @override
   void initState() {
     super.initState();
@@ -65,6 +73,9 @@ class _MpesaPayDialogState extends State<_MpesaPayDialog> {
       if (p != null && mounted && _phone.text.isEmpty) {
         setState(() => _phone.text = p);
       }
+    });
+    widget.service.payablePhones().then((phones) {
+      if (mounted) setState(() => _phones = phones);
     });
   }
 
@@ -85,10 +96,14 @@ class _MpesaPayDialogState extends State<_MpesaPayDialog> {
       _error = null;
     });
     final start = _isTokens
-        ? await widget.service
-            .startTokens(packId: widget.tokenPackId!, phone: _phone.text)
-        : await widget.service
-            .startSubscription(planId: widget.planId!, phone: _phone.text);
+        ? await widget.service.startTokens(
+            packId: widget.tokenPackId!,
+            phone: _phone.text,
+            forDeviceName: _for?.name)
+        : await widget.service.startSubscription(
+            planId: widget.planId!,
+            phone: _phone.text,
+            forDeviceName: _for?.name);
     if (_closed) return;
     if (start['success'] != true) {
       setState(() {
@@ -162,6 +177,37 @@ class _MpesaPayDialogState extends State<_MpesaPayDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             _summary(theme),
+            if (_phones.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              DropdownButtonFormField<String>(
+                initialValue: _for?.name ?? '',
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: 'Buy for',
+                  prefixIcon:
+                      const Icon(CupertinoIcons.device_phone_portrait, size: 18),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(kBorderRadius),
+                  ),
+                ),
+                items: [
+                  const DropdownMenuItem(value: '', child: Text('This phone')),
+                  for (final phone in _phones)
+                    DropdownMenuItem(
+                      value: phone.name,
+                      child: Text(
+                        '${phone.name} (${phone.lan ? 'LAN' : 'Online'})',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: (name) => setState(() {
+                  _for = _phones
+                      .where((phone) => phone.name == name)
+                      .firstOrNull;
+                }),
+              ),
+            ],
             const SizedBox(height: 16),
             TextField(
               controller: _phone,
@@ -215,6 +261,14 @@ class _MpesaPayDialogState extends State<_MpesaPayDialog> {
         final paid = r.state == MpesaPaymentState.paid;
         final (IconData icon, Color color, String title, String body) =
             switch (r.state) {
+          MpesaPaymentState.paid when _for != null => (
+              CupertinoIcons.check_mark_circled_solid,
+              kPrimaryColor,
+              'Payment received',
+              '${widget.planLabel} is for ${_for!.name}. It is added there '
+                  'when that phone is online, within 30 minutes.'
+                  '${r.receipt != null ? '\nM-Pesa receipt: ${r.receipt}' : ''}',
+            ),
           MpesaPaymentState.paid => (
               CupertinoIcons.check_mark_circled_solid,
               kPrimaryColor,
@@ -232,9 +286,12 @@ class _MpesaPayDialogState extends State<_MpesaPayDialog> {
               CupertinoIcons.clock_fill,
               kWarningColor,
               'Still waiting',
-              'M-Pesa has not confirmed yet. If you entered your PIN, your '
-                  '${_isTokens ? 'tokens will be added' : 'plan will activate'} '
-                  'automatically the next time you open Payments & subscriptions.',
+              _for != null
+                  ? 'M-Pesa has not confirmed yet. If you entered your PIN, '
+                      '${_for!.name} gets it automatically once M-Pesa confirms.'
+                  : 'M-Pesa has not confirmed yet. If you entered your PIN, your '
+                      '${_isTokens ? 'tokens will be added' : 'plan will activate'} '
+                      'automatically the next time you open Payments & subscriptions.',
             ),
           _ => (
               CupertinoIcons.exclamationmark_circle_fill,
@@ -292,7 +349,8 @@ class _MpesaPayDialogState extends State<_MpesaPayDialog> {
               child: const Text('Try again'),
             ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, paid),
+            // A plan for another phone changed nothing on this one.
+            onPressed: () => Navigator.pop(context, paid && _for == null),
             child: const Text('Done'),
           ),
         ];

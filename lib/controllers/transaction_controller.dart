@@ -25,8 +25,10 @@ import 'package:flutter/foundation.dart';
 
 import '../models/client.dart';
 import '../models/code_signature.dart';
+import '../services/sms_buy_for_another.dart';
 import '../models/transaction_message.dart';
 import '../models/ussd_code.dart';
+import '../services/app_alerts/app_alert_service.dart';
 import '../services/client_service.dart';
 import '../services/shared_preferences_service.dart';
 import '../utils/forwarding_job_id.dart';
@@ -1367,9 +1369,11 @@ class TransactionController {
 
     // Online shop "Buy for another number": the SMS shows the payer, so send
     // the bundle to the number the customer chose instead.
+    var shopMatched = false;
     try {
       final shop = await ShopOrderService()
           .matchIncoming(smsMessage.body ?? '', receiptCode);
+      shopMatched = shop != null;
       if (shop != null && shop.body != smsMessage.body) {
         smsMessage = TransactionMessage(
           body: shop.body,
@@ -1380,6 +1384,26 @@ class TransactionController {
       }
     } catch (e) {
       debugPrint('Shop order check failed for $receiptCode: $e');
+    }
+
+    // The data-free way: the payer texted the number it is for first.
+    if (!shopMatched) {
+      try {
+        final request =
+            await SmsBuyForAnother().applyTo(smsMessage.body ?? '');
+        if (request != null) {
+          debugPrint('SMS BUY FOR ANOTHER: receipt=$receiptCode '
+              'payer=${request.payer} recipient=${request.recipient}');
+          smsMessage = TransactionMessage(
+            body: request.body,
+            subscriptionId: smsMessage.subscriptionId,
+            date: smsMessage.date,
+            address: smsMessage.address,
+          );
+        }
+      } catch (e) {
+        debugPrint('SMS buy-for-another check failed for $receiptCode: $e');
+      }
     }
 
     final localTransactionId = await _makeTransaction(
@@ -2446,6 +2470,13 @@ class TransactionController {
       requestResponse[1] = reconciledTransaction.first['status'];
       requestResponse[0] = reconciledTransaction.first['ussdReply'] ?? '';
     }
+    unawaited(AppAlertService.instance.reportTransactionResult(
+      status: requestResponse[1]?.toString(),
+      number: number,
+      amount: amount,
+      offerId: matchedOfferId,
+      offerName: matchedOffer?['offerName']?.toString(),
+    ));
     debugPrint(
       'FORWARDED SMS STORED: '
       'localTransactionId=$transactionID, '
@@ -4251,6 +4282,12 @@ class TransactionController {
         },
         "transactions",
       );
+      unawaited(AppAlertService.instance.reportTransactionResult(
+        status: value[1]?.toString(),
+        number: number,
+        amount: int.tryParse(task['amount']?.toString() ?? '') ?? 0,
+        offerId: taskOfferId,
+      ));
 
       debugPrint("start ${task['startDate'] - currentTime}");
       debugPrint("next ${task['nextTaskDate'] - currentTime}");
@@ -7282,6 +7319,7 @@ class TransactionController {
     String? forwardingRecipientDeviceName,
     String? forwardingTransport,
     int? retryTransactionId,
+    CodeSignature? codeSignature,
   }) async {
     bool hasPaid = await _paymentOps.hasActiveSubscription();
 
@@ -7346,9 +7384,12 @@ class TransactionController {
           'ALT USSD: advanced request started jobId=$forwardingJobId',
         );
       }
+      // With the offer's signature the menu is checked step by step and,
+      // when auto-switch is on, a package that moved is followed.
       response = await _phoneService.makeAdvancedRequest(
         ussdCode,
         simSubId,
+        codeSignature: codeSignature,
       );
     } else {
       response = await _dialPlainCode(
@@ -7415,6 +7456,11 @@ class TransactionController {
       response[1] = reconciledTransaction.first['status'];
       response[0] = reconciledTransaction.first['ussdReply'] ?? '';
     }
+    unawaited(AppAlertService.instance.reportTransactionResult(
+      status: response[1]?.toString(),
+      number: number,
+      amount: amount,
+    ));
     debugPrint(
       'ALT USSD STORED: localTransactionId=$insertedId, '
       'forwardingTransactionId=${forwardingTransactionId ?? ''}, '
@@ -8710,6 +8756,11 @@ class TransactionController {
         number = int.parse(number.toString().substring(3));
       }
 
+      // "Buy for another number" by SMS: the one other number in the text.
+      final buyFor = await SmsBuyForAnother.isEnabled()
+          ? SmsBuyForAnother.recipientIn(message.body!, message.address ?? '')
+          : null;
+
       List<Map<String, dynamic>> pausedTransactions = await _sqliteService
           .queryCustom('transactions', 'status = ? OR status = ?',
               [TransactionStatuses.masked, TransactionStatuses.paused]);
@@ -8721,6 +8772,13 @@ class TransactionController {
               unmaskNumberInMessage('0$number', initialMessage);
 
           if (unmaskedReply != null) {
+            // The payer, whose payment is waiting, asks for another number.
+            if (buyFor != null) {
+              unmaskedReply = ShopOrderService.replacePayerNumber(
+                  unmaskedReply, '0$number', buyFor);
+              debugPrint('SMS BUY FOR ANOTHER: waiting payment of 0$number '
+                  'goes to $buyFor');
+            }
             int? newTxId = await makeTransactionGivenSmsBody(unmaskedReply);
             if (newTxId != null) {
               await purgeAndMerge(newTxId, transaction['id']);
@@ -8738,6 +8796,13 @@ class TransactionController {
             return unmaskedReply;
           }
         }
+      }
+
+      // No payment is waiting: the request is for the payer's next one.
+      if (buyFor != null) {
+        await SmsBuyForAnother().remember(message.address ?? '', message.body!);
+        debugPrint('SMS BUY FOR ANOTHER: 0$number asked for $buyFor');
+        return null;
       }
 
       // check message content for a valid phone number(s) using extract9DigitNumber

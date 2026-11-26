@@ -19,10 +19,14 @@ import 'lan_atomic_file.dart';
 ///   ipv4[4] | port[2, BE] | token[10] | fingerprintPrefix[8] | check[1]
 /// check = first byte of SHA-256("BSAT-LAN-PAIR-V1" || preceding 24 bytes).
 ///
-/// The token is a one-time, 5-minute pairing credential (80 bits). The
-/// fingerprint prefix (64 bits) lets the joiner verify it reached the device
-/// that displayed the invitation. Neither is a long-lived secret; no private
-/// key material is included.
+/// The token is a one-time, 5-minute pairing credential, derived from the
+/// invitation's 8-digit [PairingInvitation.shortCode] so the code can be
+/// typed instead of scanned. Guessing is stopped by the single use and the
+/// lock after [maxInvitationFailures] wrong codes, and a phone that only
+/// pretends to be the inviter is caught by the 6-digit code both users
+/// compare. The fingerprint prefix (64 bits) lets the joiner verify it
+/// reached the device that displayed the invitation. Neither is a long-lived
+/// secret; no private key material is included.
 const String invitationQrPrefix = 'BSATLAN:PAIR:1:';
 const String _labQrScheme = 'BSATLAN:';
 const String _pairQrPrefix = 'BSATLAN:PAIR:';
@@ -34,6 +38,9 @@ const int maxInvitationFailures = 5;
 /// The canonical QR text is 55 characters; the grouped code 49.
 const int maxInvitationTextLength = 128;
 const int _codeSymbols = 40;
+
+/// Digits in the short pairing code typed instead of scanning the QR.
+const int shortCodeDigits = 8;
 
 enum InvitationProblem {
   tooLong,
@@ -61,12 +68,52 @@ class PairingInvitation {
   final Uint8List token;
   final Uint8List fingerprintPrefix;
 
+  /// The 8 digits the token is derived from, on the inviting phone only (the
+  /// QR and the long code carry the token itself).
+  final String? shortCode;
+
   PairingInvitation({
     required this.host,
     required this.port,
     required this.token,
     required this.fingerprintPrefix,
+    this.shortCode,
   });
+
+  /// [shortCode] as shown: "1234 5678".
+  String? get shortCodeDisplay {
+    final code = shortCode;
+    if (code == null) return null;
+    final half = code.length ~/ 2;
+    return '${code.substring(0, half)} ${code.substring(half)}';
+  }
+
+  /// The token a typed short code stands for.
+  static Uint8List tokenForShortCode(String digits) => Uint8List.fromList(
+        const DartSha256()
+            .hashSync([...utf8.encode('BSAT-LAN-SHORT-V1'), ...utf8.encode(digits)])
+            .bytes
+            .sublist(0, 10),
+      );
+
+  /// The digits of a typed short code ("1234 5678", "1234-5678"), or null
+  /// when [text] is not one.
+  static String? parseShortCode(String text) {
+    final digits = text.replaceAll(RegExp(r'[\s\-]'), '');
+    return RegExp('^\\d{$shortCodeDigits}\$').hasMatch(digits) ? digits : null;
+  }
+
+  /// A random short code, uniformly from 00000000 to 99999999.
+  static String newShortCode() {
+    const range = 100000000;
+    const limit = 0x100000000 - 0x100000000 % range; // no modulo bias
+    while (true) {
+      final value = ByteData.sublistView(secureRandomBytes(4)).getUint32(0);
+      if (value < limit) {
+        return (value % range).toString().padLeft(shortCodeDigits, '0');
+      }
+    }
+  }
 
   Uint8List toBytes() {
     final bytes = Uint8List(25);
@@ -288,12 +335,14 @@ class InvitationHost {
           ? InvitationRejection.replaced
           : _rejectionFor(previous),
     );
-    final token = secureRandomBytes(10);
+    final shortCode = PairingInvitation.newShortCode();
+    final token = PairingInvitation.tokenForShortCode(shortCode);
     final invitation = PairingInvitation(
       host: host,
       port: port,
       token: token,
       fingerprintPrefix: hexDecode(ownFingerprint).sublist(0, 8),
+      shortCode: shortCode,
     );
     _invitation = invitation;
     _tokenHash = _hash(token);

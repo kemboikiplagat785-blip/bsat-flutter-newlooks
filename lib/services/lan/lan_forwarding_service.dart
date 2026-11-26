@@ -171,6 +171,21 @@ class LanForwardingService extends ChangeNotifier
   String? pairingError;
   _PairingTarget? _inviteTarget;
 
+  /// Announces the open invitation, so a phone typing its short code finds
+  /// this one.
+  Timer? _inviteAnnouncer;
+  static const Duration inviteAnnounceEvery = Duration(seconds: 1);
+
+  /// Phones heard showing an invitation, by fingerprint.
+  final Map<String, ({InternetAddress address, int port, DateTime at})>
+      _invitesHeard = {};
+
+  /// How long a phone typing a short code looks for the inviter.
+  static const Duration shortCodeSearch = Duration(seconds: 8);
+
+  /// True while [joinWithShortCode] looks for the other phone.
+  bool searchingForInviter = false;
+
   /// In-memory diagnostics only; never contains message bodies or secrets.
   final List<String> events = [];
 
@@ -340,6 +355,8 @@ class LanForwardingService extends ChangeNotifier
     final servers = _servers.values.toList();
     _servers.clear();
     if (servers.isNotEmpty) invitations.cancel();
+    _inviteAnnouncer?.cancel();
+    _inviteAnnouncer = null;
     for (final connection in _connections.toList()) {
       connection.close();
     }
@@ -395,7 +412,42 @@ class LanForwardingService extends ChangeNotifier
   /// probe; only then is it saved. The probe also tells the announcer this
   /// phone's current address, so both records are fixed by one exchange.
   void _onAnnouncement(LanAnnouncement announcement) {
+    if (announcement.inviting &&
+        announcement.fingerprint != _identity?.fingerprint) {
+      _invitesHeard[announcement.fingerprint] = (
+        address: announcement.address,
+        port: announcement.port,
+        at: clock(),
+      );
+    }
     unawaited(_verifyAnnouncement(announcement));
+  }
+
+  /// Announces the invitation until it is no longer active.
+  void _startInviteAnnouncer() {
+    _inviteAnnouncer?.cancel();
+    void announce() {
+      final finder = discovery;
+      final own = _identity;
+      final port = _listenPort;
+      if (finder == null ||
+          own == null ||
+          port == null ||
+          invitations.state != InvitationState.active) {
+        _inviteAnnouncer?.cancel();
+        _inviteAnnouncer = null;
+        return;
+      }
+      finder.announce(
+        fingerprint: own.fingerprint,
+        listenPort: port,
+        ownAddresses: boundAddresses,
+        inviting: true,
+      );
+    }
+
+    _inviteAnnouncer = Timer.periodic(inviteAnnounceEvery, (_) => announce());
+    announce();
   }
 
   Future<void> _verifyAnnouncement(LanAnnouncement announcement) async {
@@ -996,6 +1048,7 @@ class LanForwardingService extends ChangeNotifier
     );
     _log('Pairing invitation created for $expectedDeviceName '
         '(valid ${invitationLifetime.inMinutes} min)');
+    _startInviteAnnouncer();
     notifyListeners();
     return invitation;
   }
@@ -1059,6 +1112,108 @@ class LanForwardingService extends ChangeNotifier
     }
     // The peer replies to this device over LAN, so listen before pairing.
     await startListening();
+    await _pairWith(
+      invitation,
+      own,
+      _PairingTarget(expectedDeviceName, expectedDeviceId),
+    );
+    notifyListeners();
+  }
+
+  /// Joiner side, typing the inviter's 8-digit short code instead of scanning
+  /// its QR: finds the phone showing an invitation on this Wi-Fi from its
+  /// announcements, then pairs exactly as [joinWithInvitation] does. The code
+  /// is sent only inside the encrypted handshake, and only to a phone whose
+  /// key matches what it announced; the 6-digit code both users compare
+  /// catches a phone that only pretends to be the inviter.
+  Future<void> joinWithShortCode(
+    String code, {
+    required String expectedDeviceName,
+    required String expectedDeviceId,
+  }) async {
+    pairing?.cancel();
+    pairing = null;
+    pairingError = null;
+    notifyListeners();
+    final digits = PairingInvitation.parseShortCode(code);
+    if (digits == null) {
+      pairingError = 'Type the $shortCodeDigits-digit code shown on the '
+          'other phone.';
+      notifyListeners();
+      return;
+    }
+    await loadIdentity(createIfAbsent: true);
+    final own = _identity;
+    if (own == null) {
+      pairingError = identityProblem ?? 'LAN identity unavailable.';
+      notifyListeners();
+      return;
+    }
+    await startListening();
+    if (discovery == null || _servers.isEmpty) {
+      pairingError = listenerFailure ??
+          'Pairing by code is not available here. Scan the QR or type the '
+              'long code instead.';
+      notifyListeners();
+      return;
+    }
+
+    searchingForInviter = true;
+    notifyListeners();
+    final since = clock().subtract(inviteAnnounceEvery * 3);
+    List<MapEntry<String, ({InternetAddress address, int port, DateTime at})>>
+        heard() => _invitesHeard.entries
+            .where((e) => !e.value.at.isBefore(since))
+            .toList()
+          ..sort((a, b) => b.value.at.compareTo(a.value.at));
+    final deadline = clock().add(shortCodeSearch);
+    while (heard().isEmpty && clock().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    // Another phone may be inviting too: give it a moment to be heard.
+    if (heard().isNotEmpty) {
+      await Future<void>.delayed(inviteAnnounceEvery);
+    }
+    searchingForInviter = false;
+    final candidates = heard().take(3).toList();
+    if (candidates.isEmpty) {
+      _log('Short code: no inviting phone heard');
+      pairingError = 'No phone showing a pairing code was found. Keep the '
+          'code on the screen of the other phone, check both phones are on '
+          'the same Wi-Fi or hotspot (VPN off), and try again. If it still '
+          'fails, scan the QR or type the long code.';
+      notifyListeners();
+      return;
+    }
+
+    final target = _PairingTarget(expectedDeviceName, expectedDeviceId);
+    for (final candidate in candidates) {
+      final invitation = PairingInvitation(
+        host: candidate.value.address,
+        port: candidate.value.port,
+        token: PairingInvitation.tokenForShortCode(digits),
+        fingerprintPrefix: hexDecode(candidate.key).sublist(0, 8),
+      );
+      final refused = await _pairWith(invitation, own, target);
+      if (pairing != null) break;
+      // Wrong code for this inviter: it may be another phone inviting at the
+      // same time, so try the next one.
+      final wrongPhone = refused?.code == HandshakeErrorCode.invitationInvalid &&
+          InvitationRejection.fromWire(refused?.reason) ==
+              InvitationRejection.wrongCode;
+      if (!wrongPhone) break;
+    }
+    notifyListeners();
+  }
+
+  /// Connects to [invitation] and starts the confirmation step; on failure
+  /// sets [pairingError] and returns the handshake refusal, if that is what
+  /// failed.
+  Future<HandshakeException?> _pairWith(
+    PairingInvitation invitation,
+    DeviceIdentity own,
+    _PairingTarget target,
+  ) async {
     FrameConnection? connection;
     final started = Stopwatch()..start();
     try {
@@ -1082,25 +1237,28 @@ class LanForwardingService extends ChangeNotifier
                 : HandshakeErrorCode.identityMismatch,
       );
       _log('Pairing handshake completed in ${started.elapsedMilliseconds} ms');
+      pairingError = null;
       pairing = _newPairing(
         session,
         local: await _localIdentity(),
-        target: _PairingTarget(expectedDeviceName, expectedDeviceId),
+        target: target,
         address: invitation.host.address,
         port: invitation.port,
       );
+      return null;
     } on HandshakeException catch (error) {
       connection?.close();
       _log('Pairing handshake failed (${error.summary}) after '
           '${started.elapsedMilliseconds} ms');
       pairingError = describeJoinFailure(error);
+      return error;
     } catch (error) {
       connection?.close();
       _log('Pairing connection failed (${error.runtimeType}) after '
           '${started.elapsedMilliseconds} ms');
       pairingError = describeConnectError(error);
+      return null;
     }
-    notifyListeners();
   }
 
   PairingSession _newPairing(

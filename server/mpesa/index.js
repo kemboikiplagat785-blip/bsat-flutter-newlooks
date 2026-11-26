@@ -20,6 +20,10 @@ module.exports = (db, JWT_SECRET, options = {}) => {
   // Optional hook so the server can push an FCM message to the agent's phone when a
   // shop order is paid: onShopOrderPaid({ userId, order }) => Promise
   const onShopOrderPaid = options.onShopOrderPaid || (async () => {});
+  // Optional hook to push an FCM data message ({ type: 'subscription_gift' }) to a phone
+  // that another phone paid a plan or token pack for, so it applies it at once:
+  // onPaidForDevice({ deviceId /* devices.id */, payment }) => Promise
+  const onPaidForDevice = options.onPaidForDevice || (async () => {});
 
   // ---------------------------------------------------------------- helpers
   function auth(req, res, next) {
@@ -118,8 +122,30 @@ module.exports = (db, JWT_SECRET, options = {}) => {
       message: row.result_desc,
       claimed: !!row.claimed_at_millis,
       createdAt: Number(row.created_at_millis),
+      // Paid for another phone: the payer's phone must not apply it.
+      forAnotherDevice: row.for_device_id != null,
     };
   }
+
+  // The phone a plan is bought for: any registered BSAT phone the payer picked
+  // from their paired phones, by its device name (unique across all accounts;
+  // device_id is not: it is the Android build number). Paying for a phone only
+  // gives it something, so knowing its name is enough.
+  async function targetDevice(req) {
+    const deviceName = String(req.body?.forDeviceName || '').trim();
+    if (!deviceName) return { none: true };
+    const [rows] = await db.query(
+      'SELECT id, user_id FROM devices WHERE device_name = ? ORDER BY id DESC LIMIT 1',
+      [deviceName]
+    );
+    return rows[0] ? { device: rows[0] } : { missing: true };
+  }
+
+  // Rows this phone may apply: its account's own (not bought for another phone),
+  // and ones another phone bought for this very phone (deviceName = its name).
+  const CLAIMABLE = `((user_id = ? AND for_device_id IS NULL) OR
+      (for_user_id = ? AND for_device_id IN (SELECT id FROM devices WHERE device_name = ? AND user_id = ?)))`;
+  const claimableParams = (userId, deviceName) => [userId, userId, String(deviceName || ''), userId];
 
   // In-memory throttle: stops one number or IP from spamming PIN prompts.
   const recent = new Map();
@@ -137,10 +163,11 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     const publicId = crypto.randomUUID();
     const [ins] = await db.query(
       `INSERT INTO mpesa_payments
-        (public_id, purpose, user_id, plan_id, tier, days, tokens, offer_id, offer_snapshot, amount,
-         payer_phone, recipient_phone, status, created_at_millis, updated_at_millis)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-      [publicId, row.purpose, row.user_id, row.plan_id ?? null, row.tier ?? null, row.days ?? null,
+        (public_id, purpose, user_id, for_device_id, for_user_id, plan_id, tier, days, tokens, offer_id,
+         offer_snapshot, amount, payer_phone, recipient_phone, status, created_at_millis, updated_at_millis)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      [publicId, row.purpose, row.user_id, row.for_device_id ?? null, row.for_user_id ?? null,
+        row.plan_id ?? null, row.tier ?? null, row.days ?? null,
         row.tokens ?? null,
         row.offer_id ?? null, row.offer_snapshot ? JSON.stringify(row.offer_snapshot) : null,
         row.amount, row.payer_phone, row.recipient_phone ?? null, now, now]
@@ -185,6 +212,10 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     if (updated.purpose === 'shop' && updated.status === 'paid' && row.status !== 'paid') {
       onShopOrderPaid({ userId: updated.user_id, order: shopOrderView(updated) })
         .catch((e) => console.error('[mpesa] onShopOrderPaid failed', e.message));
+    }
+    if (updated.for_device_id != null && updated.status === 'paid' && row.status !== 'paid') {
+      onPaidForDevice({ deviceId: updated.for_device_id, payment: publicView(updated) })
+        .catch((e) => console.error('[mpesa] onPaidForDevice failed', e.message));
     }
     return updated;
   }
@@ -266,6 +297,10 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     if (throttled(`sub:${req.user.id}`, 5, 5 * 60 * 1000)) {
       return res.status(429).json({ success: false, message: 'Too many attempts. Wait a few minutes and try again.' });
     }
+    const target = await targetDevice(req);
+    if (target.missing) {
+      return res.status(404).json({ success: false, message: 'That phone is not registered with BSAT Online.' });
+    }
     try {
       const { publicId, customerMessage } = await startPayment({
         creds: bsatCreds(),
@@ -273,6 +308,7 @@ module.exports = (db, JWT_SECRET, options = {}) => {
         row: {
           purpose: 'subscription', user_id: req.user.id, plan_id: Number(req.body.planId),
           tier: plan.tier, days: plan.days, amount: plan.amount, payer_phone: phone,
+          for_device_id: target.device?.id, for_user_id: target.device?.user_id,
         },
       });
       res.json({ success: true, paymentId: publicId, message: customerMessage || 'Check your phone and enter your M-Pesa PIN.' });
@@ -290,6 +326,10 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     if (throttled(`tok:${req.user.id}`, 5, 5 * 60 * 1000)) {
       return res.status(429).json({ success: false, message: 'Too many attempts. Wait a few minutes and try again.' });
     }
+    const target = await targetDevice(req);
+    if (target.missing) {
+      return res.status(404).json({ success: false, message: 'That phone is not registered with BSAT Online.' });
+    }
     try {
       const { publicId, customerMessage } = await startPayment({
         creds: bsatCreds(),
@@ -297,6 +337,7 @@ module.exports = (db, JWT_SECRET, options = {}) => {
         row: {
           purpose: 'tokens', user_id: req.user.id, plan_id: Number(req.body.packId),
           tokens: pack.tokens, amount: pack.amount, payer_phone: phone,
+          for_device_id: target.device?.id, for_user_id: target.device?.user_id,
         },
       });
       res.json({ success: true, paymentId: publicId, message: customerMessage || 'Check your phone and enter your M-Pesa PIN.' });
@@ -314,23 +355,25 @@ module.exports = (db, JWT_SECRET, options = {}) => {
   });
 
   // App calls this after it has applied a paid plan or token pack locally, so it is applied once.
+  // Body { deviceName } (this phone's name) claims one another phone bought for it.
   router.post('/mpesa/payments/:id/claim', auth, async (req, res) => {
     const [r] = await db.query(
       `UPDATE mpesa_payments SET claimed_at_millis = ?, updated_at_millis = ?
-       WHERE public_id = ? AND user_id = ? AND purpose IN ('subscription', 'tokens') AND status = 'paid'
+       WHERE public_id = ? AND ${CLAIMABLE} AND purpose IN ('subscription', 'tokens') AND status = 'paid'
          AND claimed_at_millis IS NULL`,
-      [Date.now(), Date.now(), req.params.id, req.user.id]
+      [Date.now(), Date.now(), req.params.id, ...claimableParams(req.user.id, req.body?.deviceName)]
     );
     res.json({ success: true, claimed: r.affectedRows === 1 });
   });
 
   // Paid plans and token packs not yet applied on a device (recovers a payment if the app
   // closed mid-way). Older apps skip the 'tokens' rows, so they stay unclaimed for newer ones.
+  // ?deviceName= (this phone's name) also lists the ones another phone bought for it.
   router.get('/mpesa/subscription/unclaimed', auth, async (req, res) => {
     const [rows] = await db.query(
-      `SELECT * FROM mpesa_payments WHERE user_id = ? AND purpose IN ('subscription', 'tokens')
+      `SELECT * FROM mpesa_payments WHERE ${CLAIMABLE} AND purpose IN ('subscription', 'tokens')
          AND status = 'paid' AND claimed_at_millis IS NULL ORDER BY id`,
-      [req.user.id]
+      claimableParams(req.user.id, req.query.deviceName)
     );
     res.json({ success: true, payments: rows.map(publicView) });
   });

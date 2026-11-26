@@ -3,8 +3,12 @@ package com.bsat.app
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.core.app.ActivityCompat
+import com.bsat.alarm.AlarmRinger
 import com.bsat.ussd.NativeLogger
 import com.bsat.ussd.UssdRunner
 import io.flutter.embedding.android.FlutterActivity
@@ -44,6 +48,43 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun shouldDestroyEngineWithHost(): Boolean = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        showOverLockScreenIfAlarm(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        showOverLockScreenIfAlarm(intent)
+    }
+
+    /**
+     * An app alert (bsat_alarm) opens BSAT with its pulse dialog even on the
+     * lock screen. Only then: opened any other way, BSAT stays behind the
+     * lock as usual, and leaving the screen puts it back behind the lock.
+     */
+    private fun showOverLockScreenIfAlarm(intent: Intent?) {
+        if (intent?.getBooleanExtra(AlarmRinger.EXTRA_FROM_ALARM, false) != true) return
+        setLockScreenVisibility(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        setLockScreenVisibility(false)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setLockScreenVisibility(show: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(show)
+            setTurnScreenOn(show)
+        } else {
+            val flags = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            if (show) window.addFlags(flags) else window.clearFlags(flags)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)

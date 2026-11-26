@@ -1,6 +1,8 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'backend_service.dart';
+import 'lan/lan_peer_store.dart';
+import 'sqlite_service.dart';
 import 'payments.dart';
 import 'shared_preferences_service.dart';
 import 'shop_order_service.dart';
@@ -15,6 +17,18 @@ class MpesaPaymentResult {
   final String? receipt;
 
   const MpesaPaymentResult(this.state, {this.message, this.receipt});
+}
+
+/// A paired phone a plan or token pack can be bought for.
+class PayablePhone {
+  /// Its BSAT Online device name, which identifies it (unique across all
+  /// accounts; the device ID is the Android build number, shared by phones).
+  final String name;
+
+  /// Paired over LAN (true) or Online (false).
+  final bool lan;
+
+  const PayablePhone({required this.name, required this.lan});
 }
 
 /// Pays for BSAT subscriptions and token packs with M-Pesa (STK push to
@@ -61,19 +75,68 @@ class MpesaService {
 
   /// Sends the M-Pesa PIN prompt for [planId] to [phone].
   /// Returns `{success, paymentId}` or `{success: false, message}`.
+  /// With [forDeviceName] the plan is for that paired phone, not this one.
   Future<Map<String, dynamic>> startSubscription({
     required int planId,
     required String phone,
+    String? forDeviceName,
   }) =>
-      _start('/api/mpesa/subscription/stk', {'planId': planId}, phone);
+      _start('/api/mpesa/subscription/stk',
+          {'planId': planId, ..._forDevice(forDeviceName)}, phone);
 
   /// Sends the M-Pesa PIN prompt for token pack [packId] (`kTokens` id).
   /// The server sets the price and the number of tokens.
   Future<Map<String, dynamic>> startTokens({
     required int packId,
     required String phone,
+    String? forDeviceName,
   }) =>
-      _start('/api/mpesa/tokens/stk', {'packId': packId}, phone);
+      _start('/api/mpesa/tokens/stk',
+          {'packId': packId, ..._forDevice(forDeviceName)}, phone);
+
+  static Map<String, dynamic> _forDevice(String? deviceName) =>
+      (deviceName ?? '').trim().isEmpty
+          ? {}
+          : {'forDeviceName': deviceName!.trim()};
+
+  /// This phone's Online paired phones, and its LAN paired phones that are
+  /// registered with BSAT Online: the ones a plan can be bought for. Each
+  /// phone once, this phone excluded.
+  Future<List<PayablePhone>> payablePhones() async {
+    final own = await _ownDeviceName();
+    final phones = <String, PayablePhone>{};
+    void add(String? name, {required bool lan}) {
+      final label = (name ?? '').trim();
+      if (label.isEmpty || label == own || phones.containsKey(label)) return;
+      phones[label] = PayablePhone(name: label, lan: lan);
+    }
+
+    final sqlite = SQLiteService();
+    try {
+      final res = await _backend.get('/api/device/whitelisted');
+      if (res['success'] == true) {
+        await sqlite.refreshWhitelistedDevices(res['data']);
+      }
+    } catch (_) {
+      // Offline: the list last fetched is used.
+    }
+    try {
+      for (final row in await sqlite.queryAll('whitelistedDevices')) {
+        add(row['device_name']?.toString(), lan: false);
+      }
+    } catch (_) {}
+    try {
+      for (final peer in await LanPeerStore().all()) {
+        // A LAN-only phone (no Online device ID) has no account to pay into.
+        if (peer.isTrusted && peer.deviceId.trim().isNotEmpty) {
+          add(peer.deviceName, lan: true);
+        }
+      }
+    } catch (_) {}
+    final list = phones.values.toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return list;
+  }
 
   Future<Map<String, dynamic>> _start(
       String endpoint, Map<String, dynamic> body, String phone) async {
@@ -108,7 +171,10 @@ class MpesaService {
       final p = res['data']['payment'] as Map<String, dynamic>;
       final state = _stateOf(p['status']);
       if (state != MpesaPaymentState.pending) {
-        if (state == MpesaPaymentState.paid) await _apply(p);
+        // A plan bought for another phone is applied there, not here.
+        if (state == MpesaPaymentState.paid && p['forAnotherDevice'] != true) {
+          await _apply(p);
+        }
         return MpesaPaymentResult(state,
             message: p['message'], receipt: p['receipt']);
       }
@@ -118,8 +184,13 @@ class MpesaService {
 
   /// Applies plans and token packs that were paid but never applied on this
   /// phone (e.g. the app was closed while waiting). Returns how many.
+  /// Also applies the ones another phone bought for this one.
   Future<int> applyPaidSubscriptions() async {
-    final res = await _backend.get('/api/mpesa/subscription/unclaimed');
+    final deviceName = await _ownDeviceName();
+    final res = await _backend.get(deviceName.isEmpty
+        ? '/api/mpesa/subscription/unclaimed'
+        : '/api/mpesa/subscription/unclaimed'
+            '?deviceName=${Uri.encodeQueryComponent(deviceName)}');
     if (res['success'] != true) return 0;
     int applied = 0;
     for (final p in (res['data']['payments'] as List)) {
@@ -169,9 +240,35 @@ class MpesaService {
               : applied);
       didApply = true;
     }
-    await _backend.post('/api/mpesa/payments/$id/claim');
+    final deviceName = await _ownDeviceName();
+    await _backend.post('/api/mpesa/payments/$id/claim',
+        body: deviceName.isEmpty ? null : {'deviceName': deviceName});
     return didApply;
   }
+
+  static const _giftCheckKey = 'mpesa_gift_checked_at_ms';
+  static const giftCheckEvery = Duration(minutes: 30);
+
+  /// From the background tick: picks up plans and token packs another phone
+  /// bought for this one, at most every [giftCheckEvery]. Only phones
+  /// registered with BSAT Online can be bought for. Never throws.
+  Future<void> applyGiftsIfDue() async {
+    try {
+      // Registered with BSAT Online: it has an Online device ID.
+      final deviceId = await SharedPreferencesService().getDeviceId() ?? '';
+      if (deviceId.trim().isEmpty || (await _ownDeviceName()).isEmpty) return;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final last = prefs.getInt(_giftCheckKey) ?? 0;
+      if (now - last < giftCheckEvery.inMilliseconds) return;
+      await prefs.setInt(_giftCheckKey, now);
+      await applyPaidSubscriptions();
+    } catch (_) {}
+  }
+
+  static Future<String> _ownDeviceName() async =>
+      (await SharedPreferencesService().getDeviceName() ?? '').trim();
 
   static MpesaPaymentState _stateOf(dynamic status) {
     switch (status) {

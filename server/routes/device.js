@@ -531,38 +531,6 @@ module.exports = (db, JWT_SECRET) => {
     }
   });
 
-  router.get('/check-update', async (req, res) => {
-    const hash = req.query.hash;
-
-    if (!hash) return res.status(400).json({ error: 'Missing hash query parameter' });
-
-    // send hash to all devices, type check_update
-    try {
-      const [devices] = await db.query('SELECT fcm_token FROM devices WHERE fcm_token IS NOT NULL AND fcm_token != ""');
-      const tokens = devices.map(d => d.fcm_token);
-      if (admin.apps.length === 0) {
-        throw new Error('Firebase Admin not initialized. Check server logs for missing serviceAccountKey.json.');
-      }
-
-      // FCM allows a maximum of 500 tokens per multicast call
-      const FCM_BATCH_SIZE = 500;
-      for (let i = 0; i < tokens.length; i += FCM_BATCH_SIZE) {
-        const batch = tokens.slice(i, i + FCM_BATCH_SIZE);
-        await admin.messaging().sendEachForMulticast({
-          data: {
-            type: 'CHECK_UPDATE',
-            hash: hash
-          },
-          tokens: batch
-        });
-      }
-      res.status(200).json({ success: true, message: 'Update check sent to devices' });
-    } catch (error) {
-      console.log('Error sending update check:', error);
-      res.status(500).json({ success: false, error: error.message });
-    }
-  });
-
   // Broadcasts a visible "new version available" push to every device.
   // Query/body params (all optional):
   //   latestVersion - the new version, e.g. "4.2.34". When given, each phone
