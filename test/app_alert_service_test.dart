@@ -56,6 +56,15 @@ class FakeDevice implements AppAlertDevice {
   Future<String?> offerName(int offerId) async => 'Offer #$offerId';
   @override
   Future<String> deviceName() async => 'Shop A';
+
+  List<String> peers = const [];
+
+  /// Per phone: true reached, false not, missing = cannot be told.
+  Map<String, bool> reach = {};
+  @override
+  Future<List<String>> lanPeers() async => peers;
+  @override
+  Future<bool?> canReachLanPeer(String deviceName) async => reach[deviceName];
 }
 
 void main() {
@@ -327,36 +336,151 @@ void main() {
       expect(device.rings, isEmpty);
     });
 
-    test('plan almost ending: a quiet notice first, then the alarm',
+    test('subscription end reminder rings at the chosen time before the end',
         () async {
       await save(AppAlertSettings(
-        monitorUnits: true,
-        minTokens: 10,
-        minHours: 6,
-        warnHours: 12,
-        warnTokens: 30,
+        remindPlanEnd: true,
+        planEndLeadMinutes: 30,
         adminPhone: '0712345678',
       ));
-      device.tokens = 5;
+      device.tokens = 500;
       device.subscriptionEnds =
-          now.add(const Duration(hours: 10)).millisecondsSinceEpoch;
+          now.add(const Duration(minutes: 45)).millisecondsSinceEpoch;
       await service.tick();
-      expect(device.rings.single.alert.kind, AppAlertService.kTimeSoon);
-      expect(device.rings.single.loud, isFalse);
-      expect(device.rings.single.alert.body, contains('10h'));
-      expect(device.sms.single.to, '0712345678');
-      expect(device.sms.single.message, contains('Plan almost ending'));
+      expect(device.rings, isEmpty, reason: '45 min left, reminder at 30');
 
-      // Still almost ending: not repeated.
-      now = now.add(const Duration(minutes: 6));
+      now = now.add(const Duration(minutes: 16));
+      await service.tick();
+      expect(device.rings.single.alert.kind, AppAlertService.kPlanEnd);
+      expect(device.rings.single.loud, isTrue);
+      expect(device.rings.single.alert.title, 'Subscription ends in 29m');
+      expect(device.sms.single.to, '0712345678');
+
+      // Still ending: once per plan.
+      now = now.add(const Duration(minutes: 1));
       await service.tick();
       expect(device.rings, hasLength(1));
 
-      // Below the minimum: the loud alarm.
-      now = now.add(const Duration(hours: 6));
+      // Renewed for another day: the next end rings again.
+      device.subscriptionEnds = now
+          .add(const Duration(days: 1, minutes: 40))
+          .millisecondsSinceEpoch;
+      now = now.add(const Duration(minutes: 1));
       await service.tick();
-      expect(device.rings.last.alert.kind, AppAlertService.kTime);
-      expect(device.rings.last.loud, isTrue);
+      expect(device.rings, hasLength(1));
+      now = now.add(const Duration(days: 1, minutes: 15));
+      await service.tick();
+      expect(device.rings, hasLength(2));
+    });
+
+    test('subscription end reminder: 10 minutes, off, or no plan', () async {
+      await save(AppAlertSettings(remindPlanEnd: true, planEndLeadMinutes: 10));
+      device.subscriptionEnds =
+          now.add(const Duration(minutes: 20)).millisecondsSinceEpoch;
+      await service.tick();
+      expect(device.rings, isEmpty);
+      now = now.add(const Duration(minutes: 11));
+      await service.tick();
+      expect(device.rings.single.alert.title, 'Subscription ends in 9m');
+
+      device.rings.clear();
+      await save(AppAlertSettings(remindPlanEnd: false));
+      device.subscriptionEnds =
+          now.add(const Duration(minutes: 5)).millisecondsSinceEpoch;
+      now = now.add(const Duration(minutes: 2));
+      await service.tick();
+      expect(device.rings, isEmpty);
+
+      await save(AppAlertSettings(remindPlanEnd: true));
+      device.subscriptionEnds = 0;
+      now = now.add(const Duration(minutes: 2));
+      await service.tick();
+      expect(device.rings, isEmpty);
+    });
+
+    group('LAN disconnect alarm', () {
+      Future<void> check() async {
+        await service.tick();
+        await service.lanCheckDone;
+      }
+
+      setUp(() async {
+        await save(AppAlertSettings(
+          lanDisconnectAlarm: true,
+          lanIntervalMinutes: 2,
+          adminPhone: '0712345678',
+        ));
+        device.peers = const ['Shop B', 'Shop C'];
+        device.reach = {'Shop B': true, 'Shop C': true};
+      });
+
+      test('rings after two missed checks, once, then a notice when back',
+          () async {
+        await check();
+        expect(device.rings, isEmpty);
+
+        device.reach['Shop B'] = false;
+        now = now.add(const Duration(minutes: 2));
+        await check();
+        expect(device.rings, isEmpty, reason: 'one miss may be Wi-Fi napping');
+
+        now = now.add(const Duration(minutes: 2));
+        await check();
+        final ring = device.rings.single;
+        expect(ring.loud, isTrue);
+        expect(ring.alert.title, 'LAN disconnected from Shop B');
+        expect(ring.alert.body, contains('Shop A cannot reach Shop B'));
+        expect(device.sms.single.to, '0712345678');
+
+        now = now.add(const Duration(minutes: 2));
+        await check();
+        expect(device.rings, hasLength(1), reason: 'still down: once');
+
+        device.reach['Shop B'] = true;
+        now = now.add(const Duration(minutes: 2));
+        await check();
+        expect(device.rings, hasLength(2));
+        expect(device.rings.last.loud, isFalse);
+        expect(device.rings.last.alert.title, 'LAN back with Shop B');
+      });
+
+      test('a reached check in between starts the count again', () async {
+        device.reach['Shop C'] = false;
+        await check();
+        device.reach['Shop C'] = true;
+        now = now.add(const Duration(minutes: 2));
+        await check();
+        device.reach['Shop C'] = false;
+        now = now.add(const Duration(minutes: 2));
+        await check();
+        expect(device.rings, isEmpty);
+      });
+
+      test('not checked before the interval, nor when it cannot be told',
+          () async {
+        device.reach = {};
+        await check();
+        now = now.add(const Duration(minutes: 2));
+        await check();
+        expect(device.rings, isEmpty);
+
+        device.reach = {'Shop B': false, 'Shop C': true};
+        now = now.add(const Duration(minutes: 2));
+        await check();
+        now = now.add(const Duration(minutes: 1));
+        await check();
+        expect(device.rings, isEmpty, reason: 'second check not due yet');
+      });
+
+      test('off: never checked', () async {
+        await save(AppAlertSettings(lanDisconnectAlarm: false));
+        device.reach = {'Shop B': false};
+        for (var i = 0; i < 3; i++) {
+          now = now.add(const Duration(minutes: 2));
+          await check();
+        }
+        expect(device.rings, isEmpty);
+      });
     });
 
     test('tokens almost finished without a plan: a quiet notice', () async {
@@ -379,8 +503,7 @@ void main() {
 
       await save(AppAlertSettings(monitorUnits: true, warnTokens: 30));
       device.tokens = 500;
-      device.subscriptionEnds =
-          now.add(const Duration(hours: 10)).millisecondsSinceEpoch;
+      device.subscriptionEnds = 0;
       now = now.add(const Duration(minutes: 6));
       await service.tick();
       expect(device.rings, isEmpty);

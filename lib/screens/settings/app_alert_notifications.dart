@@ -35,7 +35,7 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
   late final TextEditingController _minTokens;
   late final TextEditingController _minHours;
   late final TextEditingController _warnTokens;
-  late final TextEditingController _warnHours;
+  late final TextEditingController _lanEvery;
 
   @override
   void initState() {
@@ -61,7 +61,7 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
     _minTokens = TextEditingController(text: '${s.minTokens}');
     _minHours = TextEditingController(text: _hoursText(s.minHours));
     _warnTokens = TextEditingController(text: '${s.warnTokens}');
-    _warnHours = TextEditingController(text: _hoursText(s.warnHours));
+    _lanEvery = TextEditingController(text: '${s.lanIntervalMinutes}');
     await _loadAirtimeReadings();
     if (!mounted) return;
     setState(() => _s = s);
@@ -89,6 +89,13 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
     } catch (_) {}
   }
 
+  static const _leadOptions = {
+    10: '10 min',
+    30: '30 min',
+    60: '1 hr',
+    120: '2 hr',
+  };
+
   static String _hoursText(double h) =>
       h == h.roundToDouble() ? h.toStringAsFixed(0) : '$h';
 
@@ -110,12 +117,45 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
         _minTokens,
         _minHours,
         _warnTokens,
-        _warnHours,
+        _lanEvery,
       ]) {
         c.dispose();
       }
     }
     super.dispose();
+  }
+
+  /// Labels of the boxes shown in red this build: Save refuses while any are.
+  final _invalid = <String>[];
+  bool _saving = false;
+
+  /// The Save button: changes are already saved as they are made, this
+  /// saves anything still waiting and says so.
+  Future<void> _saveNow() async {
+    final s = _s;
+    if (s == null || _saving) return;
+    final messenger = ScaffoldMessenger.of(context);
+    if (_invalid.isNotEmpty) {
+      messenger.showSnackBar(SnackBar(
+        content: Text('Fix ${_invalid.join(', ')} first: the box in red '
+            'is not saved.'),
+      ));
+      return;
+    }
+    _saveDebounce?.cancel();
+    setState(() => _saving = true);
+    try {
+      await AppAlertService.saveSettings(s);
+      messenger.showSnackBar(const SnackBar(
+        content: Text('Settings saved'),
+        duration: Duration(seconds: 2),
+      ));
+    } catch (_) {
+      messenger.showSnackBar(
+          const SnackBar(content: Text('Could not save. Try again.')));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   /// Applies [change] and saves: toggles at once, typing after a pause.
@@ -136,8 +176,29 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
   @override
   Widget build(BuildContext context) {
     final s = _s;
+    _invalid.clear();
     return Scaffold(
       appBar: AppBar(title: const Text('App Alert Notifications')),
+      bottomNavigationBar: s == null
+          ? null
+          : SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                child: FilledButton.icon(
+                  onPressed: _saving ? null : _saveNow,
+                  icon: _saving
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.save_outlined),
+                  label: const Text('Save'),
+                  style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48)),
+                ),
+              ),
+            ),
       body: s == null
           ? const Center(child: CircularProgressIndicator())
           : ListView(
@@ -239,6 +300,23 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
                   ),
                   const Divider(),
                   _toggle(
+                    label: 'LAN disconnect alarm',
+                    hint: 'Rings, and texts the admin, when this phone cannot '
+                        'reach a LAN-paired phone (Wi-Fi down, a different '
+                        'network, or BSAT closed there). It must miss twice '
+                        'in a row before it rings.',
+                    value: s.lanDisconnectAlarm,
+                    onChanged: (v) => _update((s) => s.lanDisconnectAlarm = v),
+                  ),
+                  if (s.lanDisconnectAlarm)
+                    _numberField(
+                      controller: _lanEvery,
+                      label: 'Check every (minutes)',
+                      min: 1,
+                      onValid: (n) => s.lanIntervalMinutes = n,
+                    ),
+                  const Divider(),
+                  _toggle(
                     label: 'Monitor airtime',
                     hint: 'Dials *144# when no transaction is running and '
                         'alarms when a SIM\'s airtime falls low.',
@@ -276,6 +354,25 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
                   ],
                   const Divider(),
                   _toggle(
+                    label: 'Subscription end reminder',
+                    hint: 'Rings, and texts the admin, before your daily, '
+                        '5-day or monthly plan ends (at the time you bought '
+                        'it).',
+                    value: s.remindPlanEnd,
+                    onChanged: (v) => _update((s) => s.remindPlanEnd = v),
+                  ),
+                  if (s.remindPlanEnd)
+                    _choiceRow<int>(
+                      label: 'Remind me before the end',
+                      value: _leadOptions.containsKey(s.planEndLeadMinutes)
+                          ? s.planEndLeadMinutes
+                          : 30,
+                      options: _leadOptions,
+                      onChanged: (v) =>
+                          _update((s) => s.planEndLeadMinutes = v),
+                    ),
+                  const Divider(),
+                  _toggle(
                     label: 'Monitor tokens and time',
                     hint: 'Alarms when your daily, weekly or monthly plan has '
                         'less than the min time left and your tokens are '
@@ -303,26 +400,18 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
                     _toggle(
                       label: 'Warn when almost ending',
                       hint: 'A quiet notice, and an SMS to the admin, before '
-                          'the alarm: when the plan or tokens reach these '
-                          'levels.',
+                          'the alarm: when there is no plan and the tokens '
+                          'reach this level.',
                       value: s.warnAlmostEnding,
                       onChanged: (v) =>
                           _update((s) => s.warnAlmostEnding = v),
                     ),
                   if (s.monitorUnits && s.warnAlmostEnding)
-                    _pair(
-                      _numberField(
-                        controller: _warnTokens,
-                        label: 'Warn at tokens',
-                        min: 0,
-                        padded: false,
-                        onValid: (n) => s.warnTokens = n,
-                      ),
-                      _decimalField(
-                        controller: _warnHours,
-                        label: 'Warn at time (hours)',
-                        onValid: (h) => s.warnHours = h,
-                      ),
+                    _numberField(
+                      controller: _warnTokens,
+                      label: 'Warn at tokens',
+                      min: 0,
+                      onValid: (n) => s.warnTokens = n,
                     ),
                 ]),
                 _sectionTitle('Alarm actions', Icons.alarm),
@@ -633,6 +722,7 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
     bool padded = true,
   }) {
     final n = int.tryParse(controller.text.trim());
+    if (n == null || n < min) _invalid.add('"$label"');
     return _field(
       controller: controller,
       label: label,
@@ -657,6 +747,7 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
     required void Function(double) onValid,
   }) {
     final h = double.tryParse(controller.text.trim());
+    if (h == null) _invalid.add('"$label"');
     return _field(
       controller: controller,
       label: label,

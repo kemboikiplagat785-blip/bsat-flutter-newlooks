@@ -7,6 +7,9 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../utils/constants.dart';
+import '../lan/lan_forwarding_service.dart' show LanReachability;
+import '../lan/lan_peer_store.dart';
+import '../lan_forwarding_transport.dart';
 import '../payments.dart';
 import '../phone_service.dart';
 import '../shared_preferences_service.dart';
@@ -78,6 +81,13 @@ abstract class AppAlertDevice {
   Future<int> subscriptionEndsAtMs();
   Future<String?> offerName(int offerId);
   Future<String> deviceName();
+
+  /// Names of the trusted LAN-paired phones.
+  Future<List<String>> lanPeers();
+
+  /// Whether [deviceName] answers over the LAN; null when it cannot be told
+  /// (LAN not set up on this phone, or the app's LAN service not running).
+  Future<bool?> canReachLanPeer(String deviceName);
 }
 
 /// BSAT's app alerts (Settings → App Alert Notifications):
@@ -103,14 +113,16 @@ class AppAlertService {
   /// One alarm of a kind at most this often, however often its cause repeats.
   static const cooldown = Duration(minutes: 10);
   static const _unitsCheckEvery = Duration(minutes: 5);
+  static const _planEndCheckEvery = Duration(minutes: 1);
 
   static const kFailed = 'failed';
   static const kDisconnected = 'disconnected';
   static const kAirtime = 'airtime';
   static const kTokens = 'tokens';
   static const kTime = 'time';
-  static const kTimeSoon = 'time_soon';
+  static const kPlanEnd = 'plan_end';
   static const kTokensSoon = 'tokens_soon';
+  static const kLanPrefix = 'lan_down:';
   static const kNetwork = 'network';
   static const kTest = 'test';
 
@@ -120,6 +132,13 @@ class AppAlertService {
   static const _lastNetworkCheckKey = 'app_alert_last_network_check';
   static const _lastAirtimeCheckKey = 'app_alert_last_airtime_check';
   static const _lastUnitsCheckKey = 'app_alert_last_units_check';
+  static const _lastPlanEndCheckKey = 'app_alert_last_plan_end_check';
+  static const _lastLanCheckKey = 'app_alert_last_lan_check';
+  static const _lanMissesPrefix = 'app_alert_lan_misses_';
+
+  /// Missed checks in a row before a phone counts as disconnected: one miss
+  /// may be Wi-Fi napping.
+  static const lanMissesBeforeAlarm = 2;
   static const _airtimeReadingPrefix = 'app_alert_airtime_';
   static const activeAlertKey = 'app_alert_active';
 
@@ -322,6 +341,24 @@ class AppAlertService {
         await _checkUnits(settings, prefs);
       }
 
+      // Every minute, so a reminder 10 minutes before the end is on time.
+      if (settings.remindPlanEnd &&
+          isDue(prefs.getInt(_lastPlanEndCheckKey), _planEndCheckEvery,
+              nowMs)) {
+        await prefs.setInt(_lastPlanEndCheckKey, nowMs);
+        await _checkPlanEnd(settings, prefs);
+      }
+
+      // A phone that does not answer takes up to a minute to give up on, so
+      // this runs on its own and the tick goes on.
+      if (settings.lanDisconnectAlarm &&
+          !_lanCheckRunning &&
+          isDue(prefs.getInt(_lastLanCheckKey),
+              Duration(minutes: settings.lanIntervalMinutes), nowMs)) {
+        await prefs.setInt(_lastLanCheckKey, nowMs);
+        _lanCheck = _checkLan(settings, prefs);
+      }
+
       if (settings.networkPopup &&
           isDue(prefs.getInt(_lastNetworkCheckKey),
               Duration(minutes: settings.networkIntervalMinutes), nowMs)) {
@@ -340,6 +377,71 @@ class AppAlertService {
       debugPrint('AppAlert: checks failed: $e\n$st');
     }
   }
+
+  bool _lanCheckRunning = false;
+  Future<void>? _lanCheck;
+
+  /// The LAN check [tick] started last, for tests.
+  @visibleForTesting
+  Future<void> get lanCheckDone => _lanCheck ?? Future.value();
+
+  Future<void> _checkLan(
+      AppAlertSettings settings, SharedPreferences prefs) async {
+    _lanCheckRunning = true;
+    try {
+      final own = (await _device.deviceName()).trim();
+      final from = own.isEmpty ? 'This phone' : own;
+      for (final peer in await _device.lanPeers()) {
+        final reached = await _device.canReachLanPeer(peer);
+        if (reached == null) {
+          debugPrint('AppAlert: LAN to $peer cannot be checked now');
+          continue;
+        }
+        final missesKey = '$_lanMissesPrefix$peer';
+        final misses = reached ? 0 : (prefs.getInt(missesKey) ?? 0) + 1;
+        await prefs.setInt(missesKey, misses);
+        debugPrint(
+            'AppAlert: LAN to $peer ${reached ? 'ok' : 'missed $misses'}');
+        final key = '$kLanPrefix$peer';
+        final wasDown = _isLatched(prefs, key);
+        await _latched(
+          prefs,
+          key,
+          problem: misses >= lanMissesBeforeAlarm,
+          onProblem: () => _raise(
+            settings,
+            AppAlert(
+              kind: key,
+              title: 'LAN disconnected from $peer',
+              body: '$from cannot reach $peer over the LAN. Transactions '
+                  'forwarded over LAN will not go through. Check that both '
+                  'phones are on the same Wi-Fi and BSAT is open on $peer.',
+              atMs: _now().millisecondsSinceEpoch,
+            ),
+            ignoreCooldown: true,
+          ),
+        );
+        if (wasDown && reached) {
+          await _notify(
+            settings,
+            AppAlert(
+              kind: '${key}_back',
+              title: 'LAN back with $peer',
+              body: '$from can reach $peer over the LAN again.',
+              atMs: _now().millisecondsSinceEpoch,
+            ),
+          );
+        }
+      }
+    } catch (e, st) {
+      debugPrint('AppAlert: LAN check failed: $e\n$st');
+    } finally {
+      _lanCheckRunning = false;
+    }
+  }
+
+  bool _isLatched(SharedPreferences prefs, String key) =>
+      (prefs.getStringList(_latchedKey) ?? const []).contains(key);
 
   Future<void> _checkDisconnect(
       AppAlertSettings settings, SharedPreferences prefs) async {
@@ -394,7 +496,7 @@ class AppAlertService {
 
     if (settings.warnAlmostEnding) {
       await _checkAlmostEnding(settings, prefs,
-          endsAt: endsAt, hoursLeft: hoursLeft, tokens: tokens);
+          subscribed: subscribed, tokens: tokens);
     }
 
     // Tokens are only spent without a subscription, so only then are they low.
@@ -418,45 +520,49 @@ class AppAlertService {
     );
   }
 
-  /// The quiet notice before the alarms above: the plan has less than
-  /// [AppAlertSettings.warnHours] left (and the tokens would not last long
-  /// after it), or there is no plan and fewer than
+  /// Ring [AppAlertSettings.planEndLeadMinutes] before the daily, 5-day or
+  /// monthly plan ends, at the time of day it was bought. Once per plan: a
+  /// renewal moves the end out of range, which re-arms it.
+  Future<void> _checkPlanEnd(
+      AppAlertSettings settings, SharedPreferences prefs) async {
+    final now = _now();
+    final endsAt = await _device.subscriptionEndsAtMs();
+    final msLeft = endsAt - now.millisecondsSinceEpoch;
+    final lead = Duration(minutes: settings.planEndLeadMinutes);
+    await _latched(
+      prefs,
+      kPlanEnd,
+      problem: msLeft > 0 && msLeft <= lead.inMilliseconds,
+      onProblem: () {
+        final end = DateTime.fromMillisecondsSinceEpoch(endsAt);
+        final at = '${end.hour.toString().padLeft(2, '0')}:'
+            '${end.minute.toString().padLeft(2, '0')}';
+        return _raise(
+          settings,
+          AppAlert(
+            kind: kPlanEnd,
+            title: 'Subscription ends in ${formatHours(msLeft / 3600000)}',
+            body: 'Your BSAT subscription ends at $at. Renew it now to keep '
+                'transactions going.',
+            atMs: now.millisecondsSinceEpoch,
+          ),
+          ignoreCooldown: true,
+        );
+      },
+    );
+  }
+
+  /// The quiet notice before the tokens alarm: no plan and fewer than
   /// [AppAlertSettings.warnTokens] tokens. Once the minimum is reached the
   /// alarm takes over.
   Future<void> _checkAlmostEnding(
     AppAlertSettings settings,
     SharedPreferences prefs, {
-    required int endsAt,
-    required double hoursLeft,
+    required bool subscribed,
     required int tokens,
   }) async {
     final now = _now();
-    final subscribed = hoursLeft > 0;
     final fewTokens = tokens < settings.warnTokens;
-    final planSoon = subscribed &&
-        hoursLeft < settings.warnHours &&
-        hoursLeft >= settings.minHours &&
-        fewTokens;
-    await _latched(
-      prefs,
-      kTimeSoon,
-      problem: planSoon,
-      onProblem: () {
-        final end = DateTime.fromMillisecondsSinceEpoch(endsAt);
-        final at = '${end.hour.toString().padLeft(2, '0')}:'
-            '${end.minute.toString().padLeft(2, '0')}';
-        return _notify(
-          settings,
-          AppAlert(
-            kind: kTimeSoon,
-            title: 'Plan almost ending',
-            body: 'Your BSAT plan ends in ${formatHours(hoursLeft)} (at $at). '
-                'Renew it or buy tokens before it runs out.',
-            atMs: now.millisecondsSinceEpoch,
-          ),
-        );
-      },
-    );
     final tokensSoon = !subscribed &&
         fewTokens &&
         tokens > 0 &&
@@ -762,4 +868,19 @@ class PlatformAppAlertDevice implements AppAlertDevice {
   @override
   Future<String> deviceName() async =>
       await SharedPreferencesService().getDeviceName() ?? '';
+
+  @override
+  Future<List<String>> lanPeers() async => [
+        for (final peer in await LanPeerStore().all())
+          if (peer.isTrusted && peer.deviceName.trim().isNotEmpty)
+            peer.deviceName,
+      ];
+
+  @override
+  Future<bool?> canReachLanPeer(String deviceName) async =>
+      switch (await LanServiceRegistry.probe(deviceName)) {
+        LanReachability.reachable => true,
+        LanReachability.unreachable => false,
+        _ => null,
+      };
 }

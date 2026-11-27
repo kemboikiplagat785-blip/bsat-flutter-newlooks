@@ -44,11 +44,19 @@ class AppAlertSettings {
   int minTokens;
   double minHours;
 
-  /// A quiet notice (no alarm) before the plan or tokens reach the minimum:
-  /// at [warnHours] left on the plan, or [warnTokens] tokens.
+  /// A quiet notice (no alarm) before the tokens reach the minimum, at
+  /// [warnTokens] tokens with no plan.
   bool warnAlmostEnding;
   int warnTokens;
-  double warnHours;
+
+  /// Ring [planEndLeadMinutes] before the subscription ends.
+  bool remindPlanEnd;
+  int planEndLeadMinutes;
+
+  /// Ring when a LAN-paired phone stops answering, checked every
+  /// [lanIntervalMinutes].
+  bool lanDisconnectAlarm;
+  int lanIntervalMinutes;
 
   // Alarm actions
   bool playTone;
@@ -80,7 +88,10 @@ class AppAlertSettings {
     this.minHours = 6,
     this.warnAlmostEnding = true,
     this.warnTokens = 30,
-    this.warnHours = 12,
+    this.remindPlanEnd = false,
+    this.planEndLeadMinutes = 30,
+    this.lanDisconnectAlarm = false,
+    this.lanIntervalMinutes = 2,
     this.playTone = true,
     this.tone = AlarmTone.alarm,
     this.volume = 0.8,
@@ -97,7 +108,9 @@ class AppAlertSettings {
       monitorFailed ||
       disconnectAlarm ||
       monitorAirtime ||
-      monitorUnits;
+      monitorUnits ||
+      remindPlanEnd ||
+      lanDisconnectAlarm;
 
   /// SIM slots (0, 1) the airtime monitor checks.
   List<int> get airtimeSlots => switch (airtimeSims) {
@@ -126,7 +139,10 @@ class AppAlertSettings {
         'minHours': minHours,
         'warnAlmostEnding': warnAlmostEnding,
         'warnTokens': warnTokens,
-        'warnHours': warnHours,
+        'remindPlanEnd': remindPlanEnd,
+        'planEndLeadMinutes': planEndLeadMinutes,
+        'lanDisconnectAlarm': lanDisconnectAlarm,
+        'lanIntervalMinutes': lanIntervalMinutes,
         'playTone': playTone,
         'tone': tone.name,
         'volume': volume,
@@ -196,7 +212,12 @@ class AppAlertSettings {
       minHours: dbl('minHours', d.minHours),
       warnAlmostEnding: b('warnAlmostEnding', d.warnAlmostEnding),
       warnTokens: i('warnTokens', d.warnTokens),
-      warnHours: dbl('warnHours', d.warnHours),
+      remindPlanEnd: b('remindPlanEnd', d.remindPlanEnd),
+      planEndLeadMinutes:
+          i('planEndLeadMinutes', d.planEndLeadMinutes, min: 1),
+      lanDisconnectAlarm: b('lanDisconnectAlarm', d.lanDisconnectAlarm),
+      lanIntervalMinutes:
+          i('lanIntervalMinutes', d.lanIntervalMinutes, min: 1),
       playTone: b('playTone', d.playTone),
       tone: AlarmTone.values.firstWhere(
         (v) => v.name == j['tone'],
