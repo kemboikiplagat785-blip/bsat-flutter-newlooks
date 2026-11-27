@@ -34,6 +34,8 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
   late final TextEditingController _airtimeEvery;
   late final TextEditingController _minTokens;
   late final TextEditingController _minHours;
+  late final TextEditingController _warnTokens;
+  late final TextEditingController _warnHours;
 
   @override
   void initState() {
@@ -58,6 +60,8 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
     _airtimeEvery = TextEditingController(text: '${s.airtimeIntervalMinutes}');
     _minTokens = TextEditingController(text: '${s.minTokens}');
     _minHours = TextEditingController(text: _hoursText(s.minHours));
+    _warnTokens = TextEditingController(text: '${s.warnTokens}');
+    _warnHours = TextEditingController(text: _hoursText(s.warnHours));
     await _loadAirtimeReadings();
     if (!mounted) return;
     setState(() => _s = s);
@@ -105,6 +109,8 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
         _airtimeEvery,
         _minTokens,
         _minHours,
+        _warnTokens,
+        _warnHours,
       ]) {
         c.dispose();
       }
@@ -291,6 +297,31 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
                         controller: _minHours,
                         label: 'Min time (hours)',
                         onValid: (h) => s.minHours = h,
+                      ),
+                    ),
+                  if (s.monitorUnits)
+                    _toggle(
+                      label: 'Warn when almost ending',
+                      hint: 'A quiet notice, and an SMS to the admin, before '
+                          'the alarm: when the plan or tokens reach these '
+                          'levels.',
+                      value: s.warnAlmostEnding,
+                      onChanged: (v) =>
+                          _update((s) => s.warnAlmostEnding = v),
+                    ),
+                  if (s.monitorUnits && s.warnAlmostEnding)
+                    _pair(
+                      _numberField(
+                        controller: _warnTokens,
+                        label: 'Warn at tokens',
+                        min: 0,
+                        padded: false,
+                        onValid: (n) => s.warnTokens = n,
+                      ),
+                      _decimalField(
+                        controller: _warnHours,
+                        label: 'Warn at time (hours)',
+                        onValid: (h) => s.warnHours = h,
                       ),
                     ),
                 ]),

@@ -327,6 +327,65 @@ void main() {
       expect(device.rings, isEmpty);
     });
 
+    test('plan almost ending: a quiet notice first, then the alarm',
+        () async {
+      await save(AppAlertSettings(
+        monitorUnits: true,
+        minTokens: 10,
+        minHours: 6,
+        warnHours: 12,
+        warnTokens: 30,
+        adminPhone: '0712345678',
+      ));
+      device.tokens = 5;
+      device.subscriptionEnds =
+          now.add(const Duration(hours: 10)).millisecondsSinceEpoch;
+      await service.tick();
+      expect(device.rings.single.alert.kind, AppAlertService.kTimeSoon);
+      expect(device.rings.single.loud, isFalse);
+      expect(device.rings.single.alert.body, contains('10h'));
+      expect(device.sms.single.to, '0712345678');
+      expect(device.sms.single.message, contains('Plan almost ending'));
+
+      // Still almost ending: not repeated.
+      now = now.add(const Duration(minutes: 6));
+      await service.tick();
+      expect(device.rings, hasLength(1));
+
+      // Below the minimum: the loud alarm.
+      now = now.add(const Duration(hours: 6));
+      await service.tick();
+      expect(device.rings.last.alert.kind, AppAlertService.kTime);
+      expect(device.rings.last.loud, isTrue);
+    });
+
+    test('tokens almost finished without a plan: a quiet notice', () async {
+      await save(AppAlertSettings(
+          monitorUnits: true, minTokens: 10, warnTokens: 30));
+      device.tokens = 20;
+      device.subscriptionEnds = 0;
+      await service.tick();
+      expect(device.rings.single.alert.kind, AppAlertService.kTokensSoon);
+      expect(device.rings.single.loud, isFalse);
+    });
+
+    test('no notice when switched off, or with enough tokens', () async {
+      await save(AppAlertSettings(
+          monitorUnits: true, minTokens: 10, warnAlmostEnding: false));
+      device.tokens = 20;
+      device.subscriptionEnds = 0;
+      await service.tick();
+      expect(device.rings, isEmpty);
+
+      await save(AppAlertSettings(monitorUnits: true, warnTokens: 30));
+      device.tokens = 500;
+      device.subscriptionEnds =
+          now.add(const Duration(hours: 10)).millisecondsSinceEpoch;
+      now = now.add(const Duration(minutes: 6));
+      await service.tick();
+      expect(device.rings, isEmpty);
+    });
+
     test('network pop-up is quiet and repeats each interval while weak',
         () async {
       await save(AppAlertSettings(networkPopup: true, networkIntervalMinutes: 30));

@@ -109,6 +109,8 @@ class AppAlertService {
   static const kAirtime = 'airtime';
   static const kTokens = 'tokens';
   static const kTime = 'time';
+  static const kTimeSoon = 'time_soon';
+  static const kTokensSoon = 'tokens_soon';
   static const kNetwork = 'network';
   static const kTest = 'test';
 
@@ -390,6 +392,11 @@ class AppAlertService {
       },
     );
 
+    if (settings.warnAlmostEnding) {
+      await _checkAlmostEnding(settings, prefs,
+          endsAt: endsAt, hoursLeft: hoursLeft, tokens: tokens);
+    }
+
     // Tokens are only spent without a subscription, so only then are they low.
     await _latched(
       prefs,
@@ -408,6 +415,78 @@ class AppAlertService {
           atMs: now.millisecondsSinceEpoch,
         ),
       ),
+    );
+  }
+
+  /// The quiet notice before the alarms above: the plan has less than
+  /// [AppAlertSettings.warnHours] left (and the tokens would not last long
+  /// after it), or there is no plan and fewer than
+  /// [AppAlertSettings.warnTokens] tokens. Once the minimum is reached the
+  /// alarm takes over.
+  Future<void> _checkAlmostEnding(
+    AppAlertSettings settings,
+    SharedPreferences prefs, {
+    required int endsAt,
+    required double hoursLeft,
+    required int tokens,
+  }) async {
+    final now = _now();
+    final subscribed = hoursLeft > 0;
+    final fewTokens = tokens < settings.warnTokens;
+    final planSoon = subscribed &&
+        hoursLeft < settings.warnHours &&
+        hoursLeft >= settings.minHours &&
+        fewTokens;
+    await _latched(
+      prefs,
+      kTimeSoon,
+      problem: planSoon,
+      onProblem: () {
+        final end = DateTime.fromMillisecondsSinceEpoch(endsAt);
+        final at = '${end.hour.toString().padLeft(2, '0')}:'
+            '${end.minute.toString().padLeft(2, '0')}';
+        return _notify(
+          settings,
+          AppAlert(
+            kind: kTimeSoon,
+            title: 'Plan almost ending',
+            body: 'Your BSAT plan ends in ${formatHours(hoursLeft)} (at $at). '
+                'Renew it or buy tokens before it runs out.',
+            atMs: now.millisecondsSinceEpoch,
+          ),
+        );
+      },
+    );
+    final tokensSoon = !subscribed &&
+        fewTokens &&
+        tokens > 0 &&
+        tokens >= settings.minTokens;
+    await _latched(
+      prefs,
+      kTokensSoon,
+      problem: tokensSoon,
+      onProblem: () => _notify(
+        settings,
+        AppAlert(
+          kind: kTokensSoon,
+          title: 'Tokens almost finished',
+          body: '$tokens delivery tokens left and no active plan. Buy tokens '
+              'or a plan before they run out.',
+          atMs: now.millisecondsSinceEpoch,
+        ),
+      ),
+    );
+  }
+
+  /// A notice, not an alarm: shown quietly and texted to the admin.
+  Future<void> _notify(AppAlertSettings settings, AppAlert alert) async {
+    debugPrint('AppAlert: notice ${alert.kind}: ${alert.title}');
+    await _safely('notice', () => _device.ring(alert, settings, loud: false));
+    final device = (await _device.deviceName()).trim();
+    await _smsAdmin(
+      settings,
+      '${device.isEmpty ? 'BSAT' : 'BSAT $device'}: ${alert.title}. '
+      '${alert.body}',
     );
   }
 

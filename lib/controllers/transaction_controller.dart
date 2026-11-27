@@ -1593,6 +1593,19 @@ class TransactionController {
         parentTransactionId == null && retryTransactionId == null;
 
     if (isNewPayment) {
+      // The same M-PESA SMS seen again after it was added as a top-up part.
+      if (mpesaCode.trim().isNotEmpty &&
+          (await _sqliteService.queryCustom(
+            'transactions',
+            'number = ? AND ussdReply LIKE ?',
+            [number, '%${_topUpPartMark(mpesaCode)}%'],
+            columns: ['id'],
+            limit: 1,
+          ))
+              .isNotEmpty) {
+        debugPrint('TOP-UP PART: $mpesaCode was added already; ignored');
+        return null;
+      }
       await _fixOpenSecondAttemptTopUp(number, amount);
     }
 
@@ -1675,6 +1688,16 @@ class TransactionController {
           return null;
         }
       }
+    }
+    if (isNewPayment &&
+        matchingTopUpCandidates.isEmpty &&
+        await _applyPartialTopUp(
+          number: number,
+          amount: amount,
+          mpesaCode: mpesaCode,
+          simSubId: smsMessage.subscriptionId ?? 0,
+        )) {
+      return null;
     }
     if (matchingTopUpCandidates.length == 1) {
       final original = matchingTopUpCandidates.single;
@@ -3980,6 +4003,70 @@ class TransactionController {
       'SECOND ATTEMPT TOP-UP: original=${open.first['id']} '
       'topUp=$amount target=${original + amount} fixed=$fixed',
     );
+  }
+
+  /// Written in the waiting transaction's reply for each part added to it.
+  static String _topUpPartMark(String mpesaCode) =>
+      'Top-up part ${mpesaCode.trim()}';
+
+  /// A top-up paid in parts: the customer owes 2 to turn 20 into 22 and pays
+  /// 1. The part is added to the waiting transaction (now 21, owing 1), so
+  /// the next part completes it the way an exact top-up does. Only a payment
+  /// smaller than what is owed, with no offer of its own, from the customer
+  /// of exactly one waiting transaction counts. Returns whether it was used.
+  Future<bool> _applyPartialTopUp({
+    required int number,
+    required int amount,
+    required String mpesaCode,
+    required int simSubId,
+  }) async {
+    if (number <= 0 || amount <= 0 || mpesaCode.trim().isEmpty) return false;
+    final waiting = await _sqliteService.queryCustom(
+      'transactions',
+      'number = ? AND awaitingTopUp = 1 AND requiredTopUp > ? AND '
+          'targetAmount IS NOT NULL AND status IN (?, ?, ?) AND timeStamp >= ?',
+      [
+        number,
+        amount,
+        TransactionStatuses.unavailableOffer,
+        TransactionStatuses.forwardedPending,
+        TransactionStatuses.secondAttempt,
+        DateTime.now().millisecondsSinceEpoch -
+            const Duration(days: 1).inMilliseconds,
+      ],
+      columns: ['id', 'amount', 'requiredTopUp', 'targetAmount', 'ussdReply'],
+    );
+    if (waiting.length != 1) return false;
+    final row = waiting.single;
+    final reply = row['ussdReply']?.toString() ?? '';
+    final mark = _topUpPartMark(mpesaCode);
+    if (await _findMatchingUssdCode(amount, simSubId) != null ||
+        await _amountHasForwardingRule(amount)) {
+      return false;
+    }
+    final original = int.tryParse(row['amount']?.toString() ?? '');
+    final owed = int.tryParse(row['requiredTopUp']?.toString() ?? '');
+    if (original == null || owed == null) return false;
+    final updated = await _sqliteService.updateStuff(
+      {
+        'amount': original + amount,
+        'requiredTopUp': owed - amount,
+        'ussdReply': [
+          '$mark: Ksh $amount added, Ksh ${owed - amount} still to pay for '
+              'Ksh ${row['targetAmount']}',
+          if (reply.isNotEmpty) reply,
+        ].join('\n•\n'),
+      },
+      'id = ? AND awaitingTopUp = 1 AND requiredTopUp = ?',
+      [row['id'], owed],
+      'transactions',
+    );
+    debugPrint(
+      'TOP-UP PART: transaction=${row['id']} paid=$amount '
+      'now=${original + amount} owed=${owed - amount} '
+      'target=${row['targetAmount']} applied=${updated == 1}',
+    );
+    return updated == 1;
   }
 
   /// Whether the active variant of the offer for [amount] has an alternative

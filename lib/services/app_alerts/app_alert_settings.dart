@@ -44,6 +44,12 @@ class AppAlertSettings {
   int minTokens;
   double minHours;
 
+  /// A quiet notice (no alarm) before the plan or tokens reach the minimum:
+  /// at [warnHours] left on the plan, or [warnTokens] tokens.
+  bool warnAlmostEnding;
+  int warnTokens;
+  double warnHours;
+
   // Alarm actions
   bool playTone;
   AlarmTone tone;
@@ -72,6 +78,9 @@ class AppAlertSettings {
     this.monitorUnits = false,
     this.minTokens = 10,
     this.minHours = 6,
+    this.warnAlmostEnding = true,
+    this.warnTokens = 30,
+    this.warnHours = 12,
     this.playTone = true,
     this.tone = AlarmTone.alarm,
     this.volume = 0.8,
@@ -115,6 +124,9 @@ class AppAlertSettings {
         'monitorUnits': monitorUnits,
         'minTokens': minTokens,
         'minHours': minHours,
+        'warnAlmostEnding': warnAlmostEnding,
+        'warnTokens': warnTokens,
+        'warnHours': warnHours,
         'playTone': playTone,
         'tone': tone.name,
         'volume': volume,
@@ -182,6 +194,9 @@ class AppAlertSettings {
       monitorUnits: b('monitorUnits', d.monitorUnits),
       minTokens: i('minTokens', d.minTokens),
       minHours: dbl('minHours', d.minHours),
+      warnAlmostEnding: b('warnAlmostEnding', d.warnAlmostEnding),
+      warnTokens: i('warnTokens', d.warnTokens),
+      warnHours: dbl('warnHours', d.warnHours),
       playTone: b('playTone', d.playTone),
       tone: AlarmTone.values.firstWhere(
         (v) => v.name == j['tone'],
