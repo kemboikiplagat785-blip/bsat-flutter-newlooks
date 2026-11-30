@@ -28,6 +28,8 @@ class _StatisticsPageState extends State<StatisticsPage> {
   List<Sale> _sales = const [];
   List<Sale> _previous = const [];
   List<AirtimeRate> _rates = const [];
+  List<NewClient> _newClients = const [];
+  int _previousNewClients = 0;
   bool _loading = true;
   int _request = 0;
 
@@ -43,12 +45,15 @@ class _StatisticsPageState extends State<StatisticsPage> {
     setState(() => _loading = true);
     final sales = await BusinessStats.salesOf(period);
     final rates = await BusinessStats.purchaseRates();
+    final newClients = await BusinessStats.newClientsOf(period);
     // A newer period was picked while this one loaded.
     if (!mounted || request != _request) return;
     setState(() {
       _sales = sales.current;
       _previous = sales.previous;
       _rates = rates;
+      _newClients = newClients.current;
+      _previousNewClients = newClients.previous;
       _loading = false;
     });
   }
@@ -110,6 +115,11 @@ class _StatisticsPageState extends State<StatisticsPage> {
               showRate: _rates.isNotEmpty || totals.rateProfit != 0,
             ),
             _CustomersSection(period: period, buckets: buckets, totals: totals),
+            _NewClientsSection(
+              period: period,
+              clients: _newClients,
+              previous: _previousNewClients,
+            ),
             _OffersSection(sales: _sales, totals: totals),
             const SizedBox(height: kPagePadding * 6),
           ],
@@ -795,6 +805,177 @@ class _CustomersSection extends StatelessWidget {
             ],
             average: _activeAverage(buckets, value),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Customers who bought for the first time in the period, and what they
+/// bought: per bundle, per hour/day/month, and one by one.
+class _NewClientsSection extends StatefulWidget {
+  const _NewClientsSection({
+    required this.period,
+    required this.clients,
+    required this.previous,
+  });
+
+  final Period period;
+  final List<NewClient> clients;
+  final int previous;
+
+  @override
+  State<_NewClientsSection> createState() => _NewClientsSectionState();
+}
+
+class _NewClientsSectionState extends State<_NewClientsSection> {
+  static const _collapsed = 10;
+  bool _all = false;
+
+  int? _bucketOf(DateTime t) {
+    final p = widget.period;
+    if (t.isBefore(p.start) || !t.isBefore(p.endExclusive)) return null;
+    return switch (p.timeframe) {
+      Timeframe.day => t.hour,
+      Timeframe.year => (t.year - p.start.year) * 12 + t.month - p.start.month,
+      _ => DateTime.utc(t.year, t.month, t.day)
+          .difference(DateTime.utc(p.start.year, p.start.month, p.start.day))
+          .inDays,
+    };
+  }
+
+  String _when(DateTime t) {
+    String two(int n) => n.toString().padLeft(2, '0');
+    final time = '${two(t.hour)}:${two(t.minute)}';
+    return widget.period.timeframe == Timeframe.day
+        ? time
+        : '${t.day} ${Period.months[t.month - 1]} $time';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final hint = theme.textTheme.bodySmall?.copyWith(color: theme.hintColor);
+    final bold =
+        theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w800);
+    final period = widget.period;
+    final clients = widget.clients;
+    String count(num v) => Numbers.formatNumber(v.round());
+
+    final perBucket = List<double>.filled(period.bucketCount, 0);
+    for (final c in clients) {
+      final i = _bucketOf(c.time);
+      if (i != null && i < perBucket.length) perBucket[i]++;
+    }
+    final byBundle = <int, ({String name, int count})>{};
+    for (final c in clients) {
+      final had = byBundle[c.amount];
+      byBundle[c.amount] = (name: c.offerName, count: (had?.count ?? 0) + 1);
+    }
+    final bundles = byBundle.entries.toList()
+      ..sort((a, b) => b.value.count.compareTo(a.value.count));
+    final change = clients.length - widget.previous;
+    final sign = change > 0 ? '+' : '';
+    final shown =
+        _all ? clients : clients.take(_collapsed).toList(growable: false);
+
+    return InsightSection(
+      title: 'New clients',
+      subtitle: 'First purchase on this phone, and the bundle bought',
+      icon: Icons.person_add_alt_1_outlined,
+      color: kPrimaryColor,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          StatRow([
+            Stat('New clients', count(clients.length)),
+            Stat(
+              'vs ${period.previousName}',
+              '$sign${count(change)}',
+              color: change > 0
+                  ? kPrimaryColor
+                  : change < 0
+                      ? kErrorColor
+                      : null,
+            ),
+            Stat(
+              'Top bundle',
+              bundles.isEmpty ? '-' : 'Ksh ${bundles.first.key}',
+            ),
+          ]),
+          if (clients.isEmpty) ...[
+            const SizedBox(height: 12),
+            Text('No new clients in this period', style: hint),
+          ] else ...[
+            const SizedBox(height: 16),
+            PeriodBarChart(
+              period: period,
+              format: (v) => '${count(v)} new',
+              series: [BarSeries('New clients', kPrimaryColor, perBucket)],
+            ),
+            const SizedBox(height: 16),
+            Text('By bundle', style: bold),
+            const SizedBox(height: 6),
+            for (final b in bundles)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    Text('Ksh ${b.key}', style: bold),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(b.value.name,
+                          overflow: TextOverflow.ellipsis, style: hint),
+                    ),
+                    const SizedBox(width: 8),
+                    Text('${count(b.value.count)} new',
+                        style: theme.textTheme.bodySmall
+                            ?.copyWith(fontWeight: FontWeight.w700)),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 12),
+            Text('Clients', style: bold),
+            for (final c in shown)
+              InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () => Navigator.of(context)
+                    .push(appRoute(TransactionHistoryPage(query: c.phone))),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 7),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              c.name.isEmpty
+                                  ? c.phone
+                                  : '${c.name} - ${c.phone}',
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium
+                                  ?.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                            Text('${c.offerName} - ${_when(c.time)}',
+                                overflow: TextOverflow.ellipsis, style: hint),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text('Ksh ${c.amount}', style: bold),
+                    ],
+                  ),
+                ),
+              ),
+            if (clients.length > _collapsed)
+              TextButton(
+                onPressed: () => setState(() => _all = !_all),
+                child: Text(_all
+                    ? 'Show fewer'
+                    : 'Show all ${count(clients.length)} new clients'),
+              ),
+          ],
         ],
       ),
     );

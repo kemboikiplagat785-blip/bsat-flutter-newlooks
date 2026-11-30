@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../services/app_alerts/app_alert_service.dart';
+import '../../services/lan/lan_peer_store.dart';
+import '../../services/sqlite_service.dart';
 import '../../utils/constants.dart';
 import '../../utils/forwarding_mode.dart' show normalizeKenyanMobileNumber;
 import '../../utils/ui.dart';
@@ -29,7 +31,10 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
   late final TextEditingController _adminPhone;
   late final TextEditingController _message;
   late final TextEditingController _networkEvery;
-  late final TextEditingController _maxFailed;
+  final Map<String, TextEditingController> _maxFailed = {};
+
+  /// Paired phones (LAN and Online) that can send admin messages for this one.
+  List<String> _pairedPhones = [];
   late final TextEditingController _minAirtime;
   late final TextEditingController _airtimeEvery;
   late final TextEditingController _minTokens;
@@ -55,7 +60,10 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
     _adminPhone = TextEditingController(text: s.adminPhone);
     _message = TextEditingController(text: s.alreadyRecommendedMessage);
     _networkEvery = TextEditingController(text: '${s.networkIntervalMinutes}');
-    _maxFailed = TextEditingController(text: '${s.maxFailedBeforeAlarm}');
+    for (final status in AppAlertSettings.failedCategories.keys) {
+      _maxFailed[status] = TextEditingController(text: '${s.maxFor(status)}');
+    }
+    await _loadPairedPhones();
     _minAirtime = TextEditingController(text: '${s.minAirtimeKsh}');
     _airtimeEvery = TextEditingController(text: '${s.airtimeIntervalMinutes}');
     _minTokens = TextEditingController(text: '${s.minTokens}');
@@ -75,6 +83,24 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
   }
 
   Timer? _readingsTimer;
+
+  Future<void> _loadPairedPhones() async {
+    final names = <String>{};
+    try {
+      for (final peer in await LanPeerStore().all()) {
+        if (peer.isTrusted && peer.deviceName.trim().isNotEmpty) {
+          names.add(peer.deviceName.trim());
+        }
+      }
+    } catch (_) {}
+    try {
+      for (final row in await SQLiteService().queryAll('whitelistedDevices')) {
+        final name = row['device_name']?.toString().trim() ?? '';
+        if (name.isNotEmpty) names.add(name);
+      }
+    } catch (_) {}
+    _pairedPhones = names.toList()..sort();
+  }
 
   Future<void> _loadAirtimeReadings() async {
     for (final slot in const [0, 1]) {
@@ -111,7 +137,7 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
         _adminPhone,
         _message,
         _networkEvery,
-        _maxFailed,
+        ..._maxFailed.values,
         _minAirtime,
         _airtimeEvery,
         _minTokens,
@@ -223,7 +249,8 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
                       maxLines: 3,
                       errorText: s.smsEnabled
                           ? null
-                          : 'SMS is off below, so this is not sent',
+                          : 'Messages to admin is off below, so this is not '
+                              'sent',
                       onChanged: (v) => _update(
                           (s) => s.alreadyRecommendedMessage = v,
                           debounce: true),
@@ -231,8 +258,8 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
                         tooltip: 'Use the default message',
                         icon: const Icon(Icons.restart_alt, size: 20),
                         onPressed: () {
-                          _message.text = AppAlertSettings
-                              .defaultAlreadyRecommendedMessage;
+                          _message.text =
+                              AppAlertSettings.defaultAlreadyRecommendedMessage;
                           _update((s) => s.alreadyRecommendedMessage =
                               AppAlertSettings
                                   .defaultAlreadyRecommendedMessage);
@@ -242,21 +269,49 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
                   ],
                   const Divider(),
                   _toggle(
-                    label: 'SMS',
-                    hint: 'Master switch for every SMS to the admin. Alarms '
-                        'are texted too.',
+                    label: 'Notify on My Replies',
+                    hint: 'Text the admin when BSAT sends the customer the '
+                        'reply of a category picked here.',
+                    value: s.replyAlertStatuses.isNotEmpty,
+                    onChanged: (v) => _update((s) => s.replyAlertStatuses =
+                        v ? AppAlertSettings.replyCategories.keys.toSet() : {}),
+                  ),
+                  if (s.replyAlertStatuses.isNotEmpty) _replyCategories(s),
+                  const Divider(),
+                  _toggle(
+                    label: 'Messages to admin',
+                    hint: 'Master switch for every message to the admin. '
+                        'Alarms are sent too.',
                     value: s.smsEnabled,
                     onChanged: (v) => _update((s) => s.smsEnabled = v),
                   ),
-                  if (s.smsEnabled)
-                    _choiceRow<int>(
-                      label: 'Send from',
-                      value: s.smsSimSlot,
-                      options: const {0: 'SIM 1', 1: 'SIM 2'},
-                      onChanged: (v) => _update((s) => s.smsSimSlot = v),
+                  if (s.smsEnabled) ...[
+                    _choiceRow<AdminChannel>(
+                      label: 'Send by',
+                      value: s.adminChannel,
+                      options: const {
+                        AdminChannel.sms: 'SMS',
+                        AdminChannel.whatsapp: 'WhatsApp',
+                        AdminChannel.both: 'Both',
+                      },
+                      onChanged: (v) => _update((s) => s.adminChannel = v),
                     ),
+                    if (s.usesWhatsapp)
+                      _note('Uses the WhatsApp connected in BSAT (Messaging '
+                          '→ WhatsApp). If WhatsApp cannot send, the message '
+                          'goes by SMS.'),
+                    if (s.usesSms || s.usesWhatsapp)
+                      _choiceRow<int>(
+                        label: 'SMS from',
+                        value: s.smsSimSlot,
+                        options: const {0: 'SIM 1', 1: 'SIM 2'},
+                        onChanged: (v) => _update((s) => s.smsSimSlot = v),
+                      ),
+                    _relayPicker(s),
+                  ],
                 ]),
-                _sectionTitle('Network notification', Icons.signal_cellular_alt),
+                _sectionTitle(
+                    'Network notification', Icons.signal_cellular_alt),
                 _group([
                   _toggle(
                     label: 'Network pop-up',
@@ -273,23 +328,34 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
                       onValid: (n) => s.networkIntervalMinutes = n,
                     ),
                 ]),
-                _sectionTitle('Alert limits', Icons.notifications_active_outlined),
+                _sectionTitle(
+                    'Alert limits', Icons.notifications_active_outlined),
                 _group([
-                  _toggle(
-                    label: 'Monitor failed transactions',
-                    hint: 'Alarm when transactions fail several times in a '
-                        'row (error, timed out, Okoa, menu changed). A '
-                        'success starts the count again.',
-                    value: s.monitorFailed,
-                    onChanged: (v) => _update((s) => s.monitorFailed = v),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
+                    child: Text('Monitor failed transactions',
+                        style: TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.w600)),
                   ),
-                  if (s.monitorFailed)
-                    _numberField(
-                      controller: _maxFailed,
-                      label: 'Failed in a row before alarm',
-                      min: 1,
-                      onValid: (n) => s.maxFailedBeforeAlarm = n,
+                  _note('Each kind of failure has its own alarm and count. '
+                      'A successful transaction starts every count again.'),
+                  for (final e
+                      in AppAlertSettings.failedCategories.entries) ...[
+                    _toggle(
+                      label: e.value,
+                      hint: _failedHints[e.key],
+                      value: s.failedOn.contains(e.key),
+                      onChanged: (v) => _update((s) =>
+                          v ? s.failedOn.add(e.key) : s.failedOn.remove(e.key)),
                     ),
+                    if (s.failedOn.contains(e.key))
+                      _numberField(
+                        controller: _maxFailed[e.key]!,
+                        label: '${e.value} in a row before alarm',
+                        min: 1,
+                        onValid: (n) => s.failedMax[e.key] = n,
+                      ),
+                  ],
                   const Divider(),
                   _toggle(
                     label: 'App disconnect alarm',
@@ -403,8 +469,7 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
                           'the alarm: when there is no plan and the tokens '
                           'reach this level.',
                       value: s.warnAlmostEnding,
-                      onChanged: (v) =>
-                          _update((s) => s.warnAlmostEnding = v),
+                      onChanged: (v) => _update((s) => s.warnAlmostEnding = v),
                     ),
                   if (s.monitorUnits && s.warnAlmostEnding)
                     _numberField(
@@ -546,8 +611,8 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
     if (typed.isNotEmpty) {
       final nine = normalizeKenyanMobileNumber(typed);
       if (nine == null) {
-        setState(() => _adminPhoneError =
-            'Enter a Kenyan mobile number, e.g. 0712345678');
+        setState(() =>
+            _adminPhoneError = 'Enter a Kenyan mobile number, e.g. 0712345678');
         return;
       }
       saved = '0$nine';
@@ -557,16 +622,102 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
     _update((s) => s.adminPhone = saved);
     FocusScope.of(context).unfocus();
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(saved.isEmpty
-          ? 'Admin number removed'
-          : 'Admin number $saved saved'),
+      content: Text(
+          saved.isEmpty ? 'Admin number removed' : 'Admin number $saved saved'),
     ));
   }
 
   bool _needsAdminPhone(AppAlertSettings s) =>
       !s.hasAdminPhone &&
-      ((s.smsEnabled && (s.notifyAlreadyRecommended || s.anyMonitorOn)) ||
+      ((s.smsEnabled &&
+              !s.relays &&
+              (s.notifyAlreadyRecommended ||
+                  s.replyAlertStatuses.isNotEmpty ||
+                  s.anyMonitorOn)) ||
           s.callAdmin);
+
+  static const _failedHints = {
+    TransactionStatuses.error: 'Safaricom or USSD errors.',
+    TransactionStatuses.timedOut: 'No USSD reply in time.',
+    TransactionStatuses.hasOkoa: 'The customer\'s line has Okoa or a bundle '
+        'failure.',
+    TransactionStatuses.offerChanged: 'The USSD menu no longer matches the '
+        'offer.',
+  };
+
+  /// Chips for the My Replies categories that notify the admin.
+  Widget _replyCategories(AppAlertSettings s) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final e in AppAlertSettings.replyCategories.entries)
+            FilterChip(
+              label: Text(e.value),
+              selected: s.replyAlertStatuses.contains(e.key),
+              onSelected: (v) => _update((s) => v
+                  ? s.replyAlertStatuses.add(e.key)
+                  : s.replyAlertStatuses.remove(e.key)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Which phone sends the admin messages: this one, or a paired phone for a
+  /// SIM that cannot send SMS.
+  Widget _relayPicker(AppAlertSettings s) {
+    final current = s.relayDeviceName.trim();
+    final names = {..._pairedPhones, if (current.isNotEmpty) current}.toList();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DropdownButtonFormField<String>(
+            key: ValueKey(current),
+            initialValue: current,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Send admin messages from',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+            items: [
+              const DropdownMenuItem(value: '', child: Text('This phone')),
+              for (final name in names)
+                DropdownMenuItem(
+                  value: name,
+                  child: Text('$name (paired phone)',
+                      overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (v) => _update((s) => s.relayDeviceName = v ?? ''),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            current.isEmpty
+                ? 'If this SIM cannot send SMS (a notification line), pick a '
+                    'paired phone that can: it sends the admin messages for '
+                    'this phone, over LAN or Online.'
+                : '$current sends this phone\'s admin messages, over LAN when '
+                    'paired over LAN, else Online. If it cannot be reached, '
+                    'this phone sends them itself. Leave the admin number '
+                    'empty to use $current\'s admin number.',
+            style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _note(String text) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+        child: Text(text,
+            style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
+      );
 
   Widget _airtimeReadings(AppAlertSettings s) {
     final lines = [
@@ -654,8 +805,8 @@ class _AppAlertNotificationsPageState extends State<AppAlertNotificationsPage>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(label,
-              style: TextStyle(
-                  fontSize: 12, color: Theme.of(context).hintColor)),
+              style:
+                  TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
           const SizedBox(height: 6),
           SizedBox(
             width: double.infinity,

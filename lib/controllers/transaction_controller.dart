@@ -17,6 +17,7 @@ import 'package:bsat/services/lan/lan_peer_store.dart';
 import 'package:bsat/services/lan_forwarding_transport.dart';
 import 'package:bsat/services/payments.dart';
 import 'package:bsat/services/sqlite_service.dart';
+import 'package:bsat/services/picture_reply_service.dart';
 import 'package:bsat/utils/constants.dart';
 import 'package:bsat/utils/date_ops.dart';
 import 'package:bsat/utils/forwarding_mode.dart';
@@ -2493,6 +2494,15 @@ class TransactionController {
       requestResponse[1] = reconciledTransaction.first['status'];
       requestResponse[0] = reconciledTransaction.first['ussdReply'] ?? '';
     }
+    // A forwarded Second Attempt reported back to the origin phone is
+    // alerted by the origin phone (this one's SIM may not send SMS).
+    final secondAttemptGoesToOrigin =
+        requestResponse[1] == TransactionStatuses.secondAttempt &&
+            await _shouldReportForwardedSecondAttempt(
+              forwardingJobId: forwardingJobId,
+              forwardingSenderDeviceName: forwardingSenderDeviceName,
+              amount: amount,
+            );
     unawaited(AppAlertService.instance.reportTransactionResult(
       status: requestResponse[1]?.toString(),
       number: number,
@@ -2500,6 +2510,7 @@ class TransactionController {
       offerId: matchedOfferId,
       offerName: matchedOffer?['offerName']?.toString(),
       customerName: name,
+      alertAdmin: !secondAttemptGoesToOrigin,
     ));
     debugPrint(
       'FORWARDED SMS STORED: '
@@ -2529,13 +2540,7 @@ class TransactionController {
     // A forwarded Second Attempt with no alternative code stays here and is
     // reported to the origin device, which replies to the customer and
     // waits for the top-up.
-    final reportSecondAttemptToOrigin =
-        requestResponse[1] == TransactionStatuses.secondAttempt &&
-            await _shouldReportForwardedSecondAttempt(
-              forwardingJobId: forwardingJobId,
-              forwardingSenderDeviceName: forwardingSenderDeviceName,
-              amount: amount,
-            );
+    final reportSecondAttemptToOrigin = secondAttemptGoesToOrigin;
 
     if ((requestResponse[1] != TransactionStatuses.unavailableOffer ||
             forwardingJobId == null) &&
@@ -7166,6 +7171,10 @@ class TransactionController {
     int amount, {
     String? transactionKey,
   }) async {
+    // Replies → Picture for customers: decided on its own (once per number),
+    // whether or not this status has a text reply. Never waits.
+    PictureReplyService.instance.onTransactionStatus(transactionStatus, number);
+
     // A stopped offer is waiting on the owner, so without a reply of its own
     // the customer gets the Paused reply.
     final reply = await _findReplyFor(transactionStatus, amount) ??
@@ -7199,6 +7208,9 @@ class TransactionController {
           await _sendCustomerReply(number, message, viaWhatsapp: viaWhatsapp);
       if (result == 'Failed') {
         await _sqliteService.releaseCustomerReply(replyKey);
+      } else {
+        _reportReplyToAdmin(transactionStatus, number, amount,
+            '$firstName $lastName', message);
       }
       return;
     }
@@ -7217,7 +7229,31 @@ class TransactionController {
     );
     if (similar.isNotEmpty) return;
 
-    await _sendCustomerReply(number, message, viaWhatsapp: viaWhatsapp);
+    final result =
+        await _sendCustomerReply(number, message, viaWhatsapp: viaWhatsapp);
+    if (result != 'Failed') {
+      _reportReplyToAdmin(
+          transactionStatus, number, amount, '$firstName $lastName', message);
+    }
+  }
+
+  /// App Alert Notifications: a reply in a category the admin watches was
+  /// sent to the customer. Second Attempt has its own alert.
+  void _reportReplyToAdmin(
+    String status,
+    int number,
+    int amount,
+    String name,
+    String reply,
+  ) {
+    if (status == TransactionStatuses.secondAttempt) return;
+    unawaited(AppAlertService.instance.reportCustomerReply(
+      status: status,
+      number: number,
+      amount: amount,
+      name: name,
+      reply: reply,
+    ));
   }
 
   /// Sends a customer reply the way the reply is set to (Edit Reply → Using):

@@ -1,6 +1,11 @@
 import 'dart:convert';
 
+import '../../utils/constants.dart' show TransactionStatuses;
+
 enum AlarmTone { alarm, ringtone }
+
+/// How messages reach the admin.
+enum AdminChannel { sms, whatsapp, both }
 
 /// Which SIM(s) the airtime monitor dials *144# on.
 enum AirtimeSims { sim1, sim2, both }
@@ -22,19 +27,38 @@ class AppAlertSettings {
   String alreadyRecommendedMessage;
   String adminPhone;
 
-  /// Master switch for every SMS to the admin.
+  /// Master switch for every message to the admin (SMS or WhatsApp).
   bool smsEnabled;
 
   /// 0 = SIM 1, 1 = SIM 2.
   int smsSimSlot;
+
+  /// SMS, WhatsApp, or both. A WhatsApp message that cannot be sent goes by
+  /// SMS instead.
+  AdminChannel adminChannel;
+
+  /// A paired phone (LAN or Online) that sends this phone's admin messages,
+  /// for a SIM that cannot send SMS (a notification line). Empty: this phone
+  /// sends them itself. If the paired phone cannot be reached, this phone
+  /// tries itself.
+  String relayDeviceName;
+
+  /// My Replies categories ([TransactionStatuses] values) that also notify
+  /// the admin when their reply is sent to a customer. Second Attempt has
+  /// its own switch, [notifyAlreadyRecommended].
+  Set<String> replyAlertStatuses;
 
   // Network
   bool networkPopup;
   int networkIntervalMinutes;
 
   // Alert limits
-  bool monitorFailed;
-  int maxFailedBeforeAlarm;
+  /// Failed categories ([failedCategories]) that ring when they happen
+  /// [failedMax] times in a row.
+  Set<String> failedOn;
+
+  /// How many in a row before the alarm, per failed category.
+  Map<String, int> failedMax;
   bool disconnectAlarm;
   bool monitorAirtime;
   AirtimeSims airtimeSims;
@@ -74,10 +98,13 @@ class AppAlertSettings {
     this.adminPhone = '',
     this.smsEnabled = true,
     this.smsSimSlot = 0,
+    this.adminChannel = AdminChannel.sms,
+    this.relayDeviceName = '',
+    Set<String>? replyAlertStatuses,
     this.networkPopup = false,
     this.networkIntervalMinutes = 30,
-    this.monitorFailed = false,
-    this.maxFailedBeforeAlarm = 5,
+    Set<String>? failedOn,
+    Map<String, int>? failedMax,
     this.disconnectAlarm = false,
     this.monitorAirtime = false,
     this.airtimeSims = AirtimeSims.sim1,
@@ -98,9 +125,52 @@ class AppAlertSettings {
     this.vibrate = true,
     this.wakeScreen = true,
     this.callAdmin = false,
-  });
+  })  : replyAlertStatuses = replyAlertStatuses ?? {},
+        failedOn = failedOn ?? {},
+        failedMax = failedMax ?? {};
+
+  static const defaultFailedMax = 5;
+
+  /// The failed results that can each be monitored, with their labels.
+  static const failedCategories = {
+    TransactionStatuses.error: 'Errors',
+    TransactionStatuses.timedOut: 'Timed out',
+    TransactionStatuses.hasOkoa: 'Okoa',
+    TransactionStatuses.offerChanged: 'Menu changed',
+  };
+
+  /// My Replies categories that can notify the admin, in My Replies' order,
+  /// with their labels. Second Attempt is [notifyAlreadyRecommended].
+  static const replyCategories = {
+    TransactionStatuses.doneConfirmed: 'Successful (confirmed)',
+    TransactionStatuses.successfulPending: 'Successful (pending)',
+    TransactionStatuses.done: 'Pending purchase',
+    TransactionStatuses.error: 'Safaricom system error',
+    TransactionStatuses.unavailableOffer: 'Unavailable offer',
+    TransactionStatuses.blacklisted: 'Blacklisted number',
+    TransactionStatuses.paused: 'Paused',
+    TransactionStatuses.offerChanged: 'Offer changed',
+    TransactionStatuses.advancedUssd: 'Advanced',
+    TransactionStatuses.hasOkoa: 'Has Okoa',
+    TransactionStatuses.timedOut: 'Timed out',
+    TransactionStatuses.advancedQueue: 'In queue (Advanced USSD)',
+    TransactionStatuses.forwarded: 'Forwarded',
+    TransactionStatuses.forwardedPending: 'Forwarded (pending)',
+    TransactionStatuses.forwardedConfirmed: 'Forwarded (successful)',
+    TransactionStatuses.pataMore: 'Pata More',
+  };
+
+  bool get monitorFailed => failedOn.isNotEmpty;
+
+  int maxFor(String status) => failedMax[status] ?? defaultFailedMax;
 
   bool get hasAdminPhone => adminPhone.trim().isNotEmpty;
+
+  bool get relays => relayDeviceName.trim().isNotEmpty;
+
+  bool get usesWhatsapp => adminChannel != AdminChannel.sms;
+
+  bool get usesSms => adminChannel != AdminChannel.whatsapp;
 
   /// Whether any alarm (not the already-recommended SMS) is switched on.
   bool get anyMonitorOn =>
@@ -125,10 +195,13 @@ class AppAlertSettings {
         'adminPhone': adminPhone,
         'smsEnabled': smsEnabled,
         'smsSimSlot': smsSimSlot,
+        'adminChannel': adminChannel.name,
+        'relayDeviceName': relayDeviceName,
+        'replyAlertStatuses': replyAlertStatuses.toList(),
         'networkPopup': networkPopup,
         'networkIntervalMinutes': networkIntervalMinutes,
-        'monitorFailed': monitorFailed,
-        'maxFailedBeforeAlarm': maxFailedBeforeAlarm,
+        'failedOn': failedOn.toList(),
+        'failedMax': failedMax,
         'disconnectAlarm': disconnectAlarm,
         'monitorAirtime': monitorAirtime,
         'airtimeSims': airtimeSims.name,
@@ -180,6 +253,34 @@ class AppAlertSettings {
     }
 
     String s(String k, String fallback) => j[k] is String ? j[k] : fallback;
+    Set<String> strings(String k, Iterable<String> allowed) => {
+          if (j[k] is List)
+            for (final v in j[k] as List)
+              if (allowed.contains('$v')) '$v',
+        };
+
+    // Before each failed category had its own switch, one switch and one
+    // count covered them all.
+    final Set<String> failedOn;
+    final failedMax = <String, int>{};
+    if (j['failedOn'] is List) {
+      failedOn = strings('failedOn', failedCategories.keys);
+      final raw = j['failedMax'];
+      if (raw is Map) {
+        for (final e in raw.entries) {
+          final n = e.value is num ? (e.value as num).toInt() : null;
+          if (failedCategories.containsKey('${e.key}') && n != null && n > 0) {
+            failedMax['${e.key}'] = n;
+          }
+        }
+      }
+    } else {
+      failedOn = b('monitorFailed', false) ? failedCategories.keys.toSet() : {};
+      final old = i('maxFailedBeforeAlarm', defaultFailedMax, min: 1);
+      for (final k in failedCategories.keys) {
+        failedMax[k] = old;
+      }
+    }
 
     return AppAlertSettings(
       notifyAlreadyRecommended:
@@ -192,12 +293,17 @@ class AppAlertSettings {
       adminPhone: s('adminPhone', d.adminPhone),
       smsEnabled: b('smsEnabled', d.smsEnabled),
       smsSimSlot: i('smsSimSlot', d.smsSimSlot).clamp(0, 1),
+      adminChannel: AdminChannel.values.firstWhere(
+        (v) => v.name == j['adminChannel'],
+        orElse: () => d.adminChannel,
+      ),
+      relayDeviceName: s('relayDeviceName', d.relayDeviceName),
+      replyAlertStatuses: strings('replyAlertStatuses', replyCategories.keys),
       networkPopup: b('networkPopup', d.networkPopup),
       networkIntervalMinutes:
           i('networkIntervalMinutes', d.networkIntervalMinutes, min: 1),
-      monitorFailed: b('monitorFailed', d.monitorFailed),
-      maxFailedBeforeAlarm:
-          i('maxFailedBeforeAlarm', d.maxFailedBeforeAlarm, min: 1),
+      failedOn: failedOn,
+      failedMax: failedMax,
       disconnectAlarm: b('disconnectAlarm', d.disconnectAlarm),
       monitorAirtime: b('monitorAirtime', d.monitorAirtime),
       airtimeSims: AirtimeSims.values.firstWhere(
@@ -213,11 +319,9 @@ class AppAlertSettings {
       warnAlmostEnding: b('warnAlmostEnding', d.warnAlmostEnding),
       warnTokens: i('warnTokens', d.warnTokens),
       remindPlanEnd: b('remindPlanEnd', d.remindPlanEnd),
-      planEndLeadMinutes:
-          i('planEndLeadMinutes', d.planEndLeadMinutes, min: 1),
+      planEndLeadMinutes: i('planEndLeadMinutes', d.planEndLeadMinutes, min: 1),
       lanDisconnectAlarm: b('lanDisconnectAlarm', d.lanDisconnectAlarm),
-      lanIntervalMinutes:
-          i('lanIntervalMinutes', d.lanIntervalMinutes, min: 1),
+      lanIntervalMinutes: i('lanIntervalMinutes', d.lanIntervalMinutes, min: 1),
       playTone: b('playTone', d.playTone),
       tone: AlarmTone.values.firstWhere(
         (v) => v.name == j['tone'],

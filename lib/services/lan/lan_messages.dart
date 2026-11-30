@@ -86,19 +86,31 @@ enum LanMessageKind {
 
   /// Reply only: one piece of that data set.
   dataChunk,
+
+  /// Phone B to Phone A: send this message to the admin for me (Phone B's
+  /// SIM cannot send SMS) (`bsat_admin_alert`).
+  adminAlert,
+
+  /// Phone A to Phone B (reply only): the admin message was taken.
+  adminAlertReceipt,
 }
 
 /// The data sets a paired phone can download over LAN besides offers.
 class LanDataSets {
   static const replies = 'replies';
   static const clients = 'clients';
-  static const all = {replies, clients};
+
+  /// This phone's settings (Settings page, App Alert Notifications, Custom
+  /// Statuses...), to set up another phone the same way.
+  static const settings = 'settings';
+  static const all = {replies, clients, settings};
 }
 
 const String lanOffersRequestType = 'lan_offers_request';
 const String lanOffersChunkType = 'lan_offers_chunk';
 const String lanDataRequestType = 'lan_data_request';
 const String lanDataChunkType = 'lan_data_chunk';
+const String lanAdminAlertType = 'bsat_admin_alert';
 
 final RegExp _jobIdPattern = RegExp(r'^[A-Za-z0-9_\-]{4,128}$');
 final RegExp _requestIdPattern = RegExp(r'^[0-9a-f]{32}$');
@@ -200,6 +212,14 @@ const Map<LanMessageKind, Set<String>> _requiredKeys = {
     'totalParts',
     'chunk',
   },
+  LanMessageKind.adminAlert: {
+    'type',
+    'forwardingJobId',
+    'senderDeviceName',
+    'recipientDeviceName',
+    'body',
+  },
+  LanMessageKind.adminAlertReceipt: _messageAckRequiredKeys,
 };
 
 const Set<String> _messageAckRequiredKeys = {
@@ -247,6 +267,8 @@ const Map<LanMessageKind, Set<String>> _optionalKeys = {
   LanMessageKind.offersChunk: {},
   LanMessageKind.dataRequest: {},
   LanMessageKind.dataChunk: {},
+  LanMessageKind.adminAlert: {'adminPhone', 'title'},
+  LanMessageKind.adminAlertReceipt: _messageAckOptionalKeys,
 };
 
 /// Free-text fields: as long as a body, and may contain line breaks.
@@ -290,6 +312,12 @@ LanMessageKind? lanMessageKindOf(Map<String, Object?> data) {
   if (type == lanOffersChunkType) return LanMessageKind.offersChunk;
   if (type == lanDataRequestType) return LanMessageKind.dataRequest;
   if (type == lanDataChunkType) return LanMessageKind.dataChunk;
+  if (type == lanAdminAlertType) return LanMessageKind.adminAlert;
+  if (type == 'MESSAGE_ACK' &&
+      ackKind == 'admin_alert_received' &&
+      data['originalType'] == lanAdminAlertType) {
+    return LanMessageKind.adminAlertReceipt;
+  }
   return null;
 }
 
@@ -303,6 +331,7 @@ const Set<LanMessageKind> lanRequestKinds = {
   LanMessageKind.pataMoreNotice,
   LanMessageKind.offersRequest,
   LanMessageKind.dataRequest,
+  LanMessageKind.adminAlert,
 };
 
 /// Kinds a server may send as a reply to [request].
@@ -321,6 +350,7 @@ Set<LanMessageKind> lanReplyKindsFor(LanMessageKind request) =>
       LanMessageKind.pataMoreNotice => {LanMessageKind.pataMoreReceipt},
       LanMessageKind.offersRequest => {LanMessageKind.offersChunk},
       LanMessageKind.dataRequest => {LanMessageKind.dataChunk},
+      LanMessageKind.adminAlert => {LanMessageKind.adminAlertReceipt},
       _ => const {},
     };
 
@@ -436,6 +466,11 @@ LanForwardingData validateLanForwardingData(
       (data['ussdCode'] ?? '').trim().isEmpty) {
     throw const LanMessageException(
         LanRejectReasons.invalidMessage, 'empty alternative code');
+  }
+  if (kind == LanMessageKind.adminAlert &&
+      (data['body'] ?? '').trim().isEmpty) {
+    throw const LanMessageException(
+        LanRejectReasons.invalidMessage, 'empty admin message');
   }
   if (kind == LanMessageKind.forwardedSms) {
     final transactionId = int.tryParse(data['transactionId'] ?? '');

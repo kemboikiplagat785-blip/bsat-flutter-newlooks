@@ -266,7 +266,8 @@ class _MpesaPayDialogState extends State<_MpesaPayDialog> {
               kPrimaryColor,
               'Payment received',
               '${widget.planLabel} is for ${_for!.name}. It is added there '
-                  'when that phone is online, within 30 minutes.'
+                  'when that phone is online, within 30 minutes. See '
+                  '"Bought for other phones" to know when it arrived.'
                   '${r.receipt != null ? '\nM-Pesa receipt: ${r.receipt}' : ''}',
             ),
           MpesaPaymentState.paid => (

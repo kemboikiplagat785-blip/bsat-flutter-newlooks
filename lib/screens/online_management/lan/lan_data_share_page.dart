@@ -212,8 +212,10 @@ class _LanDataSharePageState extends State<LanDataSharePage> {
       final skipped = result.received - result.added;
       await showSuccessDialog(
         context,
-        text: 'Added ${result.added} ${label.toLowerCase()} from $deviceName.'
-            '${skipped > 0 ? ' $skipped already on this phone were kept as they are.' : ''}',
+        text: _dataset == LanDataSets.settings
+            ? 'Applied ${result.added} settings from $deviceName.'
+            : 'Added ${result.added} ${label.toLowerCase()} from $deviceName.'
+                '${skipped > 0 ? ' $skipped already on this phone were kept as they are.' : ''}',
       );
     } on LanDataDownloadException catch (error) {
       if (!mounted) return;
@@ -393,10 +395,17 @@ class _LanDataSharePageState extends State<LanDataSharePage> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Paired phones can always download from each other; '
-                        'nothing has to be accepted on the other phone. Only '
-                        'what this phone does not have yet is added; nothing '
-                        'here is overwritten.',
+                        _dataset == LanDataSets.settings
+                            ? 'Copies the other phone\'s settings to this '
+                                'one: Settings, App Alert Notifications, '
+                                'transaction strings and Custom Statuses. They '
+                                'replace this phone\'s. Login, subscription, '
+                                'pairings and SIMs are not copied.'
+                            : 'Paired phones can always download from each '
+                                'other; nothing has to be accepted on the '
+                                'other phone. Only what this phone does not '
+                                'have yet is added; nothing here is '
+                                'overwritten.',
                         style: hint,
                       ),
                       const SizedBox(height: kPagePadding),
@@ -411,6 +420,11 @@ class _LanDataSharePageState extends State<LanDataSharePage> {
                             value: LanDataSets.clients,
                             label: Text('Clients'),
                             icon: Icon(CupertinoIcons.person_2),
+                          ),
+                          ButtonSegment(
+                            value: LanDataSets.settings,
+                            label: Text('Settings'),
+                            icon: Icon(CupertinoIcons.gear),
                           ),
                         ],
                         selected: {_dataset},

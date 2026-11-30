@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:bsat/services/app_alerts/app_alert_settings.dart';
 import 'package:bsat/services/sqlite_service.dart';
 import 'package:bsat/utils/constants.dart';
 import 'package:whatsapp_bot_flutter/whatsapp_bot_flutter.dart';
@@ -733,9 +735,10 @@ class WhatsappService {
   Future<bool> sendMessage(String number, String text) async =>
       await sendMessageResult(number, text) == WhatsappSendResult.sent;
 
-  /// Sends [text] to [number] (254XXXXXXXXX) and says how it went.
-  Future<WhatsappSendResult> sendMessageResult(
-      String number, String text) async {
+  /// Sends [text] to [number] (254XXXXXXXXX) and says how it went. With
+  /// [imagePath] (a JPEG), sends that picture with [text] as its caption.
+  Future<WhatsappSendResult> sendMessageResult(String number, String text,
+      {String? imagePath}) async {
     final client = whatsappClient;
     if (client == null || !isConnected) {
       print("WhatsApp not connected: message to $number not sent");
@@ -746,9 +749,15 @@ class WhatsappService {
       // has not seen before have no LID (WhatsApp's newer user id) in its
       // cache, and sending to them fails with "No LID for user". The lookup
       // fills that in, and also tells us if the number has no WhatsApp.
+      String? image;
+      if (imagePath != null) {
+        final bytes = await File(imagePath).readAsBytes();
+        image = 'data:image/jpeg;base64,${base64Encode(bytes)}';
+      }
       final raw = await client.wpClient
-          .evaluateJs(_sendJs('$number@c.us', text), methodName: 'sendReply')
-          .timeout(const Duration(seconds: 40));
+          .evaluateJs(_sendJs('$number@c.us', text, image: image),
+              methodName: 'sendReply')
+          .timeout(Duration(seconds: image == null ? 40 : 200));
       Map<String, dynamic> info = const {};
       try {
         info = Map<String, dynamic>.from(jsonDecode(raw.toString()));
@@ -772,7 +781,7 @@ class WhatsappService {
   /// newer user id); otherwise it fails with "No LID for user". wa-js's own
   /// `contact.queryExists` answers from the local contact store for saved
   /// contacts and never fetches the LID, so ask WhatsApp's server directly.
-  static String _sendJs(String chatId, String text) => '''
+  static String _sendJs(String chatId, String text, {String? image}) => '''
 (async function () {
   var W = WPP.whatsapp;
   var info = { steps: [] };
@@ -804,6 +813,48 @@ class WhatsappService {
     }
   }
   try {
+    var image = ${jsonEncode(image)};
+    if (image) {
+      // A picture is uploaded before it is sent, and the upload can fail
+      // quietly: it counts as sent only with WhatsApp's tick, below. (Waiting
+      // for WhatsApp Web's "main loaded" did not help: in BSAT's WebView it
+      // never says so, and every picture waited a minute.)
+      function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+      var sent = await WPP.chat.sendFileMessage(lid || wid, image,
+          { type: 'image', caption: ${jsonEncode(text)}, createChat: true,
+            waitForAck: true });
+      info.id = sent && sent.id ? String(sent.id) : null;
+      try {
+        var outcome = await Promise.race([
+          sent && sent.sendMsgResult,
+          sleep(45000).then(function () { return 'no result after 45 s'; })
+        ]);
+        info.sendResult = String(outcome && outcome.messageSendResult || outcome);
+      } catch (e) {
+        info.sendResult = 'error: ' + e;
+      }
+      // Counted as sent only once WhatsApp's server has it (one tick).
+      // ack: -1 error, 0 still on this phone (clock), 1 server, 2+ delivered.
+      var ack = sent && typeof sent.ack === 'number' ? sent.ack : 0;
+      for (var a = 0; a < 30 && ack === 0 && info.id; a++) {
+        await sleep(1000);
+        try {
+          var msg = await WPP.chat.getMessageById(info.id);
+          if (msg && typeof msg.ack === 'number') ack = msg.ack;
+        } catch (e) {}
+      }
+      info.ack = ack;
+      info.to = String(lid || wid);
+      if (ack >= 1) {
+        info.result = 'sent';
+      } else {
+        info.result = 'failed';
+        info.error = ack < 0
+            ? 'WhatsApp rejected the picture'
+            : 'the picture never reached WhatsApp (still uploading)';
+      }
+      return JSON.stringify(info);
+    }
     await WPP.chat.sendTextMessage(lid || wid, ${jsonEncode(text)},
         { createChat: true });
     info.result = 'sent';
@@ -825,8 +876,9 @@ class WhatsappService {
   /// retrying purchases) are handed to it. A second WhatsApp Web session for
   /// the same account would take over the first ("open in another window")
   /// and both would stop sending.
-  Future<WhatsappSendResult> sendReply(String number, String text) async {
-    if (_isOwner) return _sendReplyHere(number, text);
+  Future<WhatsappSendResult> sendReply(String number, String text,
+      {String? imagePath}) async {
+    if (_isOwner) return _sendReplyHere(number, text, imagePath: imagePath);
 
     final owner = IsolateNameServer.lookupPortByName(_ownerPortName);
     if (owner == null) {
@@ -835,8 +887,10 @@ class WhatsappService {
     }
     final answer = ReceivePort();
     try {
-      owner.send([number, text, answer.sendPort]);
-      final name = await answer.first.timeout(const Duration(seconds: 150));
+      owner.send([number, text, answer.sendPort, imagePath]);
+      // A picture may wait for WhatsApp Web to load, upload, then its tick.
+      final name = await answer.first.timeout(
+          Duration(seconds: imagePath == null ? 150 : 330));
       return WhatsappSendResult.values.firstWhere((r) => r.name == name,
           orElse: () => WhatsappSendResult.failed);
     } catch (e) {
@@ -847,7 +901,8 @@ class WhatsappService {
     }
   }
 
-  Future<WhatsappSendResult> _sendReplyHere(String number, String text) async {
+  Future<WhatsappSendResult> _sendReplyHere(String number, String text,
+      {String? imagePath}) async {
     if (!isConnected) {
       try {
         // Reconnecting with the saved session takes about a minute.
@@ -859,7 +914,7 @@ class WhatsappService {
     if (!isConnected || qrImage.value != null || linkCode.value != null) {
       return WhatsappSendResult.failed;
     }
-    return sendMessageResult(number, text);
+    return sendMessageResult(number, text, imagePath: imagePath);
   }
 
   static const _ownerPortName = 'bsat_whatsapp_owner';
@@ -876,13 +931,15 @@ class WhatsappService {
     IsolateNameServer.removePortNameMapping(_ownerPortName);
     IsolateNameServer.registerPortWithName(port.sendPort, _ownerPortName);
     port.listen((message) async {
-      if (message is! List || message.length != 3) return;
+      if (message is! List || message.length < 3) return;
       final reply = message[2];
       if (reply is! SendPort) return;
+      final imagePath = message.length > 3 ? message[3] as String? : null;
       var result = WhatsappSendResult.failed;
       try {
-        result =
-            await _sendReplyHere(message[0] as String, message[1] as String);
+        result = await _sendReplyHere(
+            message[0] as String, message[1] as String,
+            imagePath: imagePath);
       } catch (e) {
         print("WhatsApp reply for another isolate failed: $e");
       }
@@ -894,8 +951,14 @@ class WhatsappService {
       try {
         final n = await SQLiteService().getCount('replies',
             appendQuery: 'WHERE dialSim = ?', args: [kReplyViaWhatsapp]);
-        if (n > 0 && !isConnected) {
-          print("WhatsApp: $n replies use WhatsApp; connecting");
+        final prefs = await SharedPreferences.getInstance();
+        final alerts = AppAlertSettings.decode(
+            prefs.getString(AppAlertSettings.prefsKey));
+        final adminUsesWhatsapp =
+            alerts.smsEnabled && alerts.usesWhatsapp && alerts.hasAdminPhone;
+        if ((n > 0 || adminUsesWhatsapp) && !isConnected) {
+          print("WhatsApp: $n replies use WhatsApp"
+              "${adminUsesWhatsapp ? ', admin alerts too' : ''}; connecting");
           await ensureConnected();
         }
       } catch (e) {

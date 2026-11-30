@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'backend_service.dart';
@@ -29,6 +31,125 @@ class PayablePhone {
   final bool lan;
 
   const PayablePhone({required this.name, required this.lan});
+}
+
+/// A plan or token pack this phone paid for another phone, as last seen on
+/// the server: whether M-Pesa took the money and whether that phone has
+/// applied it yet.
+class GiftPurchase {
+  final String paymentId;
+
+  /// The phone it was bought for.
+  final String deviceName;
+
+  /// `subscription` or `tokens`.
+  final String purpose;
+  final int createdAtMillis;
+  final MpesaPaymentState state;
+
+  /// The other phone applied it (claimed it on the server).
+  final bool claimed;
+
+  /// When it was claimed; null on servers that do not report it.
+  final int? claimedAtMillis;
+  final int? amount;
+  final int? tokens;
+  final String? tier;
+  final int? days;
+  final String? receipt;
+
+  const GiftPurchase({
+    required this.paymentId,
+    required this.deviceName,
+    required this.purpose,
+    required this.createdAtMillis,
+    this.state = MpesaPaymentState.pending,
+    this.claimed = false,
+    this.claimedAtMillis,
+    this.amount,
+    this.tokens,
+    this.tier,
+    this.days,
+    this.receipt,
+  });
+
+  bool get isTokens => purpose == 'tokens';
+
+  /// Paid and not yet applied by the other phone: worth checking again.
+  bool get awaitingDelivery =>
+      !claimed &&
+      (state == MpesaPaymentState.pending || state == MpesaPaymentState.paid);
+
+  /// "Online · 7 days", "250 tokens", or a plain fallback before the
+  /// server has answered.
+  String get label {
+    if (isTokens) return tokens != null ? '$tokens tokens' : 'Tokens';
+    if (tier != null && days != null) {
+      return '$tier · $days ${days == 1 ? 'day' : 'days'}';
+    }
+    return 'Plan';
+  }
+
+  /// This entry updated from the server's view of the payment.
+  GiftPurchase withServerView(Map<String, dynamic> p) {
+    int? asInt(Object? v) => v is num ? v.toInt() : null;
+    final claimedNow = p['claimed'] == true;
+    return GiftPurchase(
+      paymentId: paymentId,
+      deviceName: deviceName,
+      purpose: p['purpose']?.toString() ?? purpose,
+      createdAtMillis: createdAtMillis,
+      state: MpesaService._stateOf(p['status']),
+      claimed: claimedNow,
+      claimedAtMillis: claimedNow
+          ? asInt(p['claimedAt']) ?? claimedAtMillis
+          : null,
+      amount: asInt(p['amount']) ?? amount,
+      tokens: asInt(p['tokens']) ?? tokens,
+      tier: p['tier']?.toString() ?? tier,
+      days: asInt(p['days']) ?? days,
+      receipt: p['receipt']?.toString() ?? receipt,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'paymentId': paymentId,
+        'deviceName': deviceName,
+        'purpose': purpose,
+        'createdAt': createdAtMillis,
+        'state': state.name,
+        'claimed': claimed,
+        if (claimedAtMillis != null) 'claimedAt': claimedAtMillis,
+        if (amount != null) 'amount': amount,
+        if (tokens != null) 'tokens': tokens,
+        if (tier != null) 'tier': tier,
+        if (days != null) 'days': days,
+        if (receipt != null) 'receipt': receipt,
+      };
+
+  static GiftPurchase? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final id = json['paymentId'];
+    final name = json['deviceName'];
+    if (id is! String || name is! String) return null;
+    int? asInt(Object? v) => v is num ? v.toInt() : null;
+    return GiftPurchase(
+      paymentId: id,
+      deviceName: name,
+      purpose: json['purpose']?.toString() ?? 'subscription',
+      createdAtMillis: asInt(json['createdAt']) ?? 0,
+      state: MpesaPaymentState.values.firstWhere(
+          (s) => s.name == json['state'],
+          orElse: () => MpesaPaymentState.pending),
+      claimed: json['claimed'] == true,
+      claimedAtMillis: asInt(json['claimedAt']),
+      amount: asInt(json['amount']),
+      tokens: asInt(json['tokens']),
+      tier: json['tier']?.toString(),
+      days: asInt(json['days']),
+      receipt: json['receipt']?.toString(),
+    );
+  }
 }
 
 /// Pays for BSAT subscriptions and token packs with M-Pesa (STK push to
@@ -82,7 +203,8 @@ class MpesaService {
     String? forDeviceName,
   }) =>
       _start('/api/mpesa/subscription/stk',
-          {'planId': planId, ..._forDevice(forDeviceName)}, phone);
+          {'planId': planId, ..._forDevice(forDeviceName)}, phone,
+          purpose: 'subscription');
 
   /// Sends the M-Pesa PIN prompt for token pack [packId] (`kTokens` id).
   /// The server sets the price and the number of tokens.
@@ -92,7 +214,8 @@ class MpesaService {
     String? forDeviceName,
   }) =>
       _start('/api/mpesa/tokens/stk',
-          {'packId': packId, ..._forDevice(forDeviceName)}, phone);
+          {'packId': packId, ..._forDevice(forDeviceName)}, phone,
+          purpose: 'tokens');
 
   static Map<String, dynamic> _forDevice(String? deviceName) =>
       (deviceName ?? '').trim().isEmpty
@@ -139,7 +262,8 @@ class MpesaService {
   }
 
   Future<Map<String, dynamic>> _start(
-      String endpoint, Map<String, dynamic> body, String phone) async {
+      String endpoint, Map<String, dynamic> body, String phone,
+      {required String purpose}) async {
     final normalized = normalizePhone(phone);
     if (normalized == null) {
       return {
@@ -152,7 +276,17 @@ class MpesaService {
     if (res['success'] == true) {
       (await SharedPreferences.getInstance())
           .setString(_lastPhoneKey, '0${normalized.substring(3)}');
-      return {'success': true, 'paymentId': res['data']['paymentId']};
+      final paymentId = res['data']['paymentId'];
+      final forDevice = body['forDeviceName'];
+      if (forDevice is String && paymentId != null) {
+        await _saveGift(GiftPurchase(
+          paymentId: paymentId.toString(),
+          deviceName: forDevice,
+          purpose: purpose,
+          createdAtMillis: DateTime.now().millisecondsSinceEpoch,
+        ));
+      }
+      return {'success': true, 'paymentId': paymentId};
     }
     return {'success': false, 'message': _friendlyError(res)};
   }
@@ -172,7 +306,9 @@ class MpesaService {
       final state = _stateOf(p['status']);
       if (state != MpesaPaymentState.pending) {
         // A plan bought for another phone is applied there, not here.
-        if (state == MpesaPaymentState.paid && p['forAnotherDevice'] != true) {
+        if (p['forAnotherDevice'] == true) {
+          await _updateGift(paymentId, p);
+        } else if (state == MpesaPaymentState.paid) {
           await _apply(p);
         }
         return MpesaPaymentResult(state,
@@ -244,6 +380,87 @@ class MpesaService {
     await _backend.post('/api/mpesa/payments/$id/claim',
         body: deviceName.isEmpty ? null : {'deviceName': deviceName});
     return didApply;
+  }
+
+  // ------------------------------------------- bought for other phones
+
+  static const _giftPurchasesKey = 'mpesa_gift_purchases';
+
+  /// How many purchases for other phones are kept, newest first.
+  static const maxGiftPurchases = 30;
+
+  /// Plans and token packs this phone bought for other phones, newest first,
+  /// as last checked. No network.
+  Future<List<GiftPurchase>> giftPurchases() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_giftPurchasesKey);
+    if (raw == null) return [];
+    try {
+      final list = jsonDecode(raw);
+      if (list is! List) return [];
+      return [
+        for (final item in list)
+          if (GiftPurchase.fromJson(item) case final gift?) gift
+      ];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> _storeGifts(List<GiftPurchase> gifts) async {
+    final prefs = await SharedPreferences.getInstance();
+    final kept = gifts.length > maxGiftPurchases
+        ? gifts.sublist(0, maxGiftPurchases)
+        : gifts;
+    await prefs.setString(
+        _giftPurchasesKey, jsonEncode([for (final g in kept) g.toJson()]));
+  }
+
+  Future<void> _saveGift(GiftPurchase gift) async {
+    final gifts = await giftPurchases()
+      ..removeWhere((g) => g.paymentId == gift.paymentId);
+    await _storeGifts([gift, ...gifts]);
+  }
+
+  Future<void> _updateGift(String paymentId, Map<String, dynamic> p) async {
+    final gifts = await giftPurchases();
+    final i = gifts.indexWhere((g) => g.paymentId == paymentId);
+    if (i < 0) return;
+    gifts[i] = gifts[i].withServerView(p);
+    await _storeGifts(gifts);
+  }
+
+  /// Asks the server about every purchase for another phone that is not yet
+  /// applied there, and saves the answers. [complete] is false when any could
+  /// not be checked (offline); the list then holds the last known state.
+  Future<({List<GiftPurchase> gifts, bool complete})>
+      refreshGiftPurchases() async {
+    final gifts = await giftPurchases();
+    var complete = true;
+    var changed = false;
+    for (var i = 0; i < gifts.length; i++) {
+      if (!gifts[i].awaitingDelivery) continue;
+      Map<String, dynamic> res;
+      try {
+        res = await _backend.get('/api/mpesa/payments/${gifts[i].paymentId}');
+      } catch (_) {
+        complete = false;
+        continue;
+      }
+      if (res['success'] != true) {
+        complete = false;
+        continue;
+      }
+      final p = res['data']?['payment'];
+      if (p is! Map) {
+        complete = false;
+        continue;
+      }
+      gifts[i] = gifts[i].withServerView(Map<String, dynamic>.from(p));
+      changed = true;
+    }
+    if (changed) await _storeGifts(gifts);
+    return (gifts: gifts, complete: complete);
   }
 
   static const _giftCheckKey = 'mpesa_gift_checked_at_ms';

@@ -5,6 +5,7 @@ import 'package:bsat/components/dialogs/success_dialog.dart';
 import 'package:bsat/components/transaction_list_item.dart';
 import 'package:bsat/screens/home/dashboard/dashboard_tools.dart';
 import 'package:bsat/screens/home/home.dart';
+import 'package:bsat/screens/settings/how_to_use.dart';
 import 'package:bsat/screens/settings/updater.dart';
 import 'package:bsat/screens/stats/statistics.dart';
 import 'package:bsat/screens/transactions/transaction_history.dart';
@@ -118,6 +119,21 @@ class _DashBoardPageState extends State<DashBoardPage>
                           ),
                         ),
                         const SizedBox(width: 12),
+                        IconButton(
+                          tooltip: 'How to use BSAT',
+                          onPressed: () => Navigator.of(context)
+                              .push(appRoute(const HowToUsePage())),
+                          style: IconButton.styleFrom(
+                            backgroundColor: theme.cardColor,
+                            foregroundColor: theme.colorScheme.primary,
+                            minimumSize: const Size(44, 44),
+                            side: BorderSide(color: hairlineColor(context)),
+                          ),
+                          icon: const Icon(
+                              CupertinoIcons.question_circle_fill,
+                              size: 24),
+                        ),
+                        const SizedBox(width: 8),
                         Container(
                           width: 50,
                           height: 50,

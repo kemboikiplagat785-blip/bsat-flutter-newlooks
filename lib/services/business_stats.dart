@@ -52,6 +52,28 @@ class Sale {
   double get profit => salesProfit + rateProfit;
 }
 
+/// A customer whose first purchase from this phone was in the period shown.
+class NewClient {
+  /// 9 digits, without the leading 0.
+  final int number;
+  final String name;
+
+  /// What the first purchase was: the amount paid and its offer.
+  final int amount;
+  final String offerName;
+  final DateTime time;
+
+  const NewClient({
+    required this.number,
+    required this.name,
+    required this.amount,
+    required this.offerName,
+    required this.time,
+  });
+
+  String get phone => '0$number';
+}
+
 /// A rate the user bought airtime at, from [from] until the next rate.
 class AirtimeRate {
   final DateTime from;
@@ -498,6 +520,86 @@ class BusinessStats {
       ));
     }
     return sales;
+  }
+
+  /// Customers whose first sale on this phone falls between [startMs] and
+  /// [endMs], newest first, each with what they bought. A customer already
+  /// in Clients before [startMs] (whose older sales were deleted from
+  /// History) is not new.
+  static Future<List<NewClient>> newClientsBetween(
+      int startMs, int endMs) async {
+    const day = 86400000;
+    final rows = await SQLiteService().rawQueryInput('''
+      SELECT t.number AS number, t.amount AS amount, t.timeStamp AS at,
+             t.source AS source, c.firstName AS firstName,
+             c.lastName AS lastName
+      FROM transactions t
+      JOIN (
+        SELECT number, MIN(timeStamp) AS firstAt
+        FROM transactions
+        WHERE $saleStatusSql AND number IS NOT NULL
+        GROUP BY number
+      ) f ON t.number = f.number AND t.timeStamp = f.firstAt
+      LEFT JOIN clients c ON c.phoneNumber = CAST(t.number AS TEXT)
+      WHERE f.firstAt >= ? AND f.firstAt < ?
+        AND t.$saleStatusSql
+        AND (c.id IS NULL OR c.createdAt >= ?)
+      GROUP BY t.number
+      ORDER BY t.timeStamp DESC
+    ''', [startMs, endMs, startMs - day]);
+
+    final offers = await SQLiteService().rawQueryInput(
+        'SELECT amount, offerName FROM ussdCodes ORDER BY enabled DESC, id ASC',
+        const []);
+    final offerByAmount = <int, String>{};
+    for (final o in offers) {
+      final amount = int.tryParse(o['amount']?.toString() ?? '');
+      final name = o['offerName']?.toString().trim() ?? '';
+      if (amount != null && name.isNotEmpty) {
+        offerByAmount.putIfAbsent(amount, () => name);
+      }
+    }
+
+    final clients = <NewClient>[];
+    for (final row in rows) {
+      final number = int.tryParse(row['number']?.toString() ?? '');
+      final amount = int.tryParse(row['amount']?.toString() ?? '');
+      final at = int.tryParse(row['at']?.toString() ?? '');
+      if (number == null || number <= 0 || amount == null || at == null) {
+        continue;
+      }
+      final saved = '${row['firstName'] ?? ''} ${row['lastName'] ?? ''}'
+          .replaceAll(RegExp(r'\bClient$'), '')
+          .trim();
+      final source = row['source']?.toString().trim() ?? '';
+      final fromSms = const {'manual', 'scheduled', 'unknown', 'null', ''}
+              .contains(source.toLowerCase())
+          ? ''
+          : source;
+      clients.add(NewClient(
+        number: number,
+        name: saved.isNotEmpty && saved != 'Unknown' ? saved : fromSms,
+        amount: amount,
+        offerName: offerByAmount[amount] ?? 'Ksh $amount offer',
+        time: DateTime.fromMillisecondsSinceEpoch(at),
+      ));
+    }
+    return clients;
+  }
+
+  /// New clients of [period] and of the period before it.
+  static Future<({List<NewClient> current, int previous})> newClientsOf(
+      Period period) async {
+    final current = await newClientsBetween(
+      period.start.millisecondsSinceEpoch,
+      period.endExclusive.millisecondsSinceEpoch,
+    );
+    final previous = period.previous;
+    final before = await newClientsBetween(
+      previous.start.millisecondsSinceEpoch,
+      previous.endExclusive.millisecondsSinceEpoch,
+    );
+    return (current: current, previous: before.length);
   }
 
   /// The sales of [period] and of the period before it, from one query.

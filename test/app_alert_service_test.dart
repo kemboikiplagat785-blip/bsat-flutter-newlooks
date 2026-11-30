@@ -42,6 +42,25 @@ class FakeDevice implements AppAlertDevice {
     return true;
   }
 
+  final whatsapp = <({String to, String message})>[];
+  bool whatsappWorks = true;
+  @override
+  Future<bool> sendWhatsapp(String to, String message) async {
+    if (!whatsappWorks) return false;
+    whatsapp.add((to: to, message: message));
+    return true;
+  }
+
+  final relayed = <({String device, String adminPhone, String message})>[];
+  bool relayWorks = true;
+  @override
+  Future<bool> relayToDevice(
+      String deviceName, String adminPhone, String message) async {
+    if (!relayWorks) return false;
+    relayed.add((device: deviceName, adminPhone: adminPhone, message: message));
+    return true;
+  }
+
   @override
   Future<bool> placeCall(String number) async {
     calls.add(number);
@@ -106,10 +125,12 @@ void main() {
             amount: 19,
             time: DateTime(2026, 1, 1, 7, 5),
           );
-      expect(fill('JOHN DOE'),
+      expect(
+          fill('JOHN DOE'),
           'BSAT alert: JOHN DOE 0115452664 was already recommended 1GB 1hr '
           '(Ksh 19) at 07:05.');
-      expect(fill('manual'),
+      expect(
+          fill('manual'),
           'BSAT alert: 0115452664 was already recommended 1GB 1hr '
           '(Ksh 19) at 07:05.');
     });
@@ -128,8 +149,7 @@ void main() {
 
     test('failed streak counts failures, resets on success, ignores others',
         () {
-      var r = AppAlertService.nextFailedStreak(
-          0, TransactionStatuses.error, 3);
+      var r = AppAlertService.nextFailedStreak(0, TransactionStatuses.error, 3);
       expect(r, (streak: 1, alarm: false));
       r = AppAlertService.nextFailedStreak(
           r.streak, TransactionStatuses.secondAttempt, 3);
@@ -137,15 +157,14 @@ void main() {
       r = AppAlertService.nextFailedStreak(
           r.streak, TransactionStatuses.done, 3);
       expect(r, (streak: 0, alarm: false));
-      r = AppAlertService.nextFailedStreak(
-          2, TransactionStatuses.timedOut, 3);
+      r = AppAlertService.nextFailedStreak(2, TransactionStatuses.timedOut, 3);
       expect(r, (streak: 0, alarm: true));
     });
 
     test('reads airtime from *144# replies, null when there is none', () {
       expect(AppAlertService.parseAirtime('Bal:23.50KSH. Bonga: 12'), 23);
-      expect(AppAlertService.parseAirtime('Your balance is Ksh 1,204.00'),
-          1204);
+      expect(
+          AppAlertService.parseAirtime('Your balance is Ksh 1,204.00'), 1204);
       expect(AppAlertService.parseAirtime('Connection problem or invalid MMI'),
           isNull);
     });
@@ -172,7 +191,7 @@ void main() {
 
       final broken = AppAlertSettings.decode(
           '{"maxFailedBeforeAlarm":0,"volume":"loud","tone":"x"}');
-      expect(broken.maxFailedBeforeAlarm, 5);
+      expect(broken.maxFor(TransactionStatuses.error), 5);
       expect(broken.volume, 0.8);
       expect(broken.tone, AlarmTone.alarm);
       expect(AppAlertSettings.decode('not json').smsEnabled, isTrue);
@@ -216,8 +235,8 @@ void main() {
     test('alarm after N failures in a row, then texts and calls admin',
         () async {
       await save(AppAlertSettings(
-        monitorFailed: true,
-        maxFailedBeforeAlarm: 3,
+        failedOn: {TransactionStatuses.error, TransactionStatuses.timedOut},
+        failedMax: {TransactionStatuses.error: 3},
         adminPhone: '0711000000',
         callAdmin: true,
       ));
@@ -226,7 +245,9 @@ void main() {
         TransactionStatuses.error,
         TransactionStatuses.done, // resets
         TransactionStatuses.error,
-        TransactionStatuses.timedOut,
+        TransactionStatuses.timedOut, // its own count
+        TransactionStatuses.hasOkoa, // not monitored
+        TransactionStatuses.error,
       ]) {
         await service.reportTransactionResult(
             status: status, number: 712345678, amount: 20);
@@ -234,17 +255,62 @@ void main() {
       expect(device.rings, isEmpty);
 
       await service.reportTransactionResult(
-          status: TransactionStatuses.hasOkoa, number: 712345678, amount: 20);
-      expect(device.rings.single.alert.kind, AppAlertService.kFailed);
+          status: TransactionStatuses.error, number: 712345678, amount: 20);
+      final kind = AppAlertService.failedKind(TransactionStatuses.error);
+      expect(device.rings.single.alert.kind, kind);
+      expect(device.rings.single.alert.title, 'Transactions failing: Errors');
       expect(device.rings.single.loud, isTrue);
       expect(device.sms.single.message, startsWith('BSAT Shop A: '));
       expect(device.calls, ['0711000000']);
-      expect((await AppAlertService.activeAlert())?.kind,
-          AppAlertService.kFailed);
+      expect((await AppAlertService.activeAlert())?.kind, kind);
+    });
+
+    test('each failed category rings at its own count', () async {
+      await save(AppAlertSettings(
+        failedOn: {TransactionStatuses.timedOut, TransactionStatuses.hasOkoa},
+        failedMax: {
+          TransactionStatuses.timedOut: 2,
+          TransactionStatuses.hasOkoa: 1,
+        },
+      ));
+      await service.reportTransactionResult(
+          status: TransactionStatuses.timedOut, number: 1, amount: 1);
+      await service.reportTransactionResult(
+          status: TransactionStatuses.hasOkoa, number: 1, amount: 1);
+      expect(device.rings.single.alert.kind,
+          AppAlertService.failedKind(TransactionStatuses.hasOkoa));
+      await service.reportTransactionResult(
+          status: TransactionStatuses.timedOut, number: 1, amount: 1);
+      expect(device.rings.last.alert.kind,
+          AppAlertService.failedKind(TransactionStatuses.timedOut));
+      expect(device.rings, hasLength(2));
+    });
+
+    test('the old single failed switch turns every category on', () {
+      final old = AppAlertSettings.decode(
+          '{"monitorFailed":true,"maxFailedBeforeAlarm":4}');
+      expect(old.failedOn, AppAlertSettings.failedCategories.keys.toSet());
+      expect(old.maxFor(TransactionStatuses.offerChanged), 4);
+      expect(AppAlertSettings.decode('{}').monitorFailed, isFalse);
+    });
+
+    test('a forwarded Second Attempt left to Phone A is not texted here',
+        () async {
+      await save(AppAlertSettings(
+          notifyAlreadyRecommended: true, adminPhone: '0711000000'));
+      await service.reportTransactionResult(
+        status: TransactionStatuses.secondAttempt,
+        number: 712345678,
+        amount: 20,
+        alertAdmin: false,
+      );
+      expect(device.sms, isEmpty);
     });
 
     test('the same alarm is not raised again within the cooldown', () async {
-      await save(AppAlertSettings(monitorFailed: true, maxFailedBeforeAlarm: 1));
+      await save(AppAlertSettings(
+          failedOn: {TransactionStatuses.error},
+          failedMax: {TransactionStatuses.error: 1}));
       await service.reportTransactionResult(
           status: TransactionStatuses.error, number: 1, amount: 1);
       now = now.add(const Duration(minutes: 5));
@@ -310,7 +376,8 @@ void main() {
 
     test('units: low tokens without a subscription; ending subscription',
         () async {
-      await save(AppAlertSettings(monitorUnits: true, minTokens: 10, minHours: 6));
+      await save(
+          AppAlertSettings(monitorUnits: true, minTokens: 10, minHours: 6));
       device.tokens = 3;
       device.subscriptionEnds = 0;
       await service.tick();
@@ -328,7 +395,8 @@ void main() {
     });
 
     test('ending subscription is quiet when tokens can carry on', () async {
-      await save(AppAlertSettings(monitorUnits: true, minTokens: 10, minHours: 6));
+      await save(
+          AppAlertSettings(monitorUnits: true, minTokens: 10, minHours: 6));
       device.tokens = 500;
       device.subscriptionEnds =
           now.add(const Duration(hours: 1)).millisecondsSinceEpoch;
@@ -362,9 +430,8 @@ void main() {
       expect(device.rings, hasLength(1));
 
       // Renewed for another day: the next end rings again.
-      device.subscriptionEnds = now
-          .add(const Duration(days: 1, minutes: 40))
-          .millisecondsSinceEpoch;
+      device.subscriptionEnds =
+          now.add(const Duration(days: 1, minutes: 40)).millisecondsSinceEpoch;
       now = now.add(const Duration(minutes: 1));
       await service.tick();
       expect(device.rings, hasLength(1));
@@ -438,10 +505,40 @@ void main() {
 
         device.reach['Shop B'] = true;
         now = now.add(const Duration(minutes: 2));
+        expect(device.stops, 0);
         await check();
         expect(device.rings, hasLength(2));
         expect(device.rings.last.loud, isFalse);
         expect(device.rings.last.alert.title, 'LAN back with Shop B');
+        expect(device.stops, 1, reason: 'back: the alarm stops by itself');
+        expect(await AppAlertService.activeAlert(), isNull);
+      });
+
+      test('while down it is checked every 30 seconds', () async {
+        device.reach['Shop B'] = false;
+        await check();
+        now = now.add(const Duration(minutes: 2));
+        await check();
+        expect(device.rings, hasLength(1));
+        device.reach['Shop B'] = true;
+        now = now.add(const Duration(seconds: 30));
+        await check();
+        expect(device.rings.last.alert.title, 'LAN back with Shop B');
+        expect(device.stops, 1);
+      });
+
+      test('another alarm still ringing is not stopped', () async {
+        device.reach['Shop B'] = false;
+        await check();
+        now = now.add(const Duration(minutes: 2));
+        await check();
+        await service.test(AppAlertSettings());
+        device.reach['Shop B'] = true;
+        now = now.add(const Duration(minutes: 2));
+        await check();
+        expect(device.stops, 0);
+        expect(
+            (await AppAlertService.activeAlert())?.kind, AppAlertService.kTest);
       });
 
       test('a reached check in between starts the count again', () async {
@@ -484,8 +581,8 @@ void main() {
     });
 
     test('tokens almost finished without a plan: a quiet notice', () async {
-      await save(AppAlertSettings(
-          monitorUnits: true, minTokens: 10, warnTokens: 30));
+      await save(
+          AppAlertSettings(monitorUnits: true, minTokens: 10, warnTokens: 30));
       device.tokens = 20;
       device.subscriptionEnds = 0;
       await service.tick();
@@ -511,7 +608,8 @@ void main() {
 
     test('network pop-up is quiet and repeats each interval while weak',
         () async {
-      await save(AppAlertSettings(networkPopup: true, networkIntervalMinutes: 30));
+      await save(
+          AppAlertSettings(networkPopup: true, networkIntervalMinutes: 30));
       device.signals = const [
         SimSignal(slot: 0, subscriptionId: 11, carrier: 'Safaricom', level: 1),
         SimSignal(slot: 1, subscriptionId: 22, carrier: 'Airtel', level: 4),
@@ -540,5 +638,103 @@ void main() {
     await service.dismissActive();
     expect(device.stops, 1);
     expect(await AppAlertService.activeAlert(), isNull);
+  });
+
+  group('admin messages', () {
+    test('a reply in a watched My Replies category texts the admin', () async {
+      await save(AppAlertSettings(
+        adminPhone: '0711000000',
+        replyAlertStatuses: {TransactionStatuses.unavailableOffer},
+      ));
+      await service.reportCustomerReply(
+        status: TransactionStatuses.timedOut,
+        number: 712345678,
+        amount: 20,
+        reply: 'Try again later',
+      );
+      expect(device.sms, isEmpty, reason: 'category not picked');
+      await service.reportCustomerReply(
+        status: TransactionStatuses.unavailableOffer,
+        number: 712345678,
+        amount: 20,
+        name: 'JOHN DOE',
+        reply: 'Add Ksh 5 for the 1GB offer',
+      );
+      expect(
+          device.sms.single.message,
+          'BSAT Shop A: Unavailable offer - JOHN DOE 0712345678, Ksh 20 at '
+          '10:30. Reply sent: "Add Ksh 5 for the 1GB offer"');
+    });
+
+    test('WhatsApp, both, and SMS when WhatsApp cannot send', () async {
+      await save(AppAlertSettings(
+        notifyAlreadyRecommended: true,
+        adminPhone: '0711000000',
+        adminChannel: AdminChannel.whatsapp,
+      ));
+      Future<void> report() => service.reportTransactionResult(
+          status: TransactionStatuses.secondAttempt, number: 1, amount: 1);
+      await report();
+      expect(device.whatsapp.single.to, '0711000000');
+      expect(device.sms, isEmpty);
+
+      await save(AppAlertSettings(
+        notifyAlreadyRecommended: true,
+        adminPhone: '0711000000',
+        adminChannel: AdminChannel.both,
+      ));
+      await report();
+      expect(device.whatsapp, hasLength(2));
+      expect(device.sms, hasLength(1));
+
+      await save(AppAlertSettings(
+        notifyAlreadyRecommended: true,
+        adminPhone: '0711000000',
+        adminChannel: AdminChannel.whatsapp,
+      ));
+      device.whatsappWorks = false;
+      await report();
+      expect(device.sms, hasLength(2), reason: 'WhatsApp failed: SMS');
+    });
+
+    test('a relay phone sends it; this phone only if it cannot', () async {
+      await save(AppAlertSettings(
+        notifyAlreadyRecommended: true,
+        relayDeviceName: 'Shop A main',
+      ));
+      Future<void> report() => service.reportTransactionResult(
+          status: TransactionStatuses.secondAttempt, number: 1, amount: 1);
+      await report();
+      expect(device.relayed.single.device, 'Shop A main');
+      expect(device.relayed.single.adminPhone, '',
+          reason: 'no number here: the relay phone uses its own');
+      expect(device.sms, isEmpty);
+
+      await save(AppAlertSettings(
+        notifyAlreadyRecommended: true,
+        relayDeviceName: 'Shop A main',
+        adminPhone: '0711000000',
+      ));
+      device.relayWorks = false;
+      await report();
+      expect(device.sms.single.to, '0711000000');
+    });
+
+    test('for a paired phone: sent here, never relayed again', () async {
+      await save(AppAlertSettings(
+        adminPhone: '0722000000',
+        relayDeviceName: 'Elsewhere',
+        smsEnabled: false,
+      ));
+      expect(
+          await service.sendForPairedPhone(
+              from: 'Shop B', adminPhone: '', message: 'hello'),
+          isTrue);
+      expect(device.relayed, isEmpty);
+      expect(device.sms.single.to, '0722000000');
+      await service.sendForPairedPhone(
+          from: 'Shop B', adminPhone: '0733000000', message: 'hi');
+      expect(device.sms.last.to, '0733000000');
+    });
   });
 }

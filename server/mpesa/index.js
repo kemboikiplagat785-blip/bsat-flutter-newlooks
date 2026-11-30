@@ -121,6 +121,7 @@ module.exports = (db, JWT_SECRET, options = {}) => {
       receipt: row.mpesa_receipt,
       message: row.result_desc,
       claimed: !!row.claimed_at_millis,
+      claimedAt: row.claimed_at_millis ? Number(row.claimed_at_millis) : null,
       createdAt: Number(row.created_at_millis),
       // Paid for another phone: the payer's phone must not apply it.
       forAnotherDevice: row.for_device_id != null,

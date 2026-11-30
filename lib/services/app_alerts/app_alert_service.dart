@@ -6,7 +6,10 @@ import 'package:bsat_alarm/bsat_alarm.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../screens/messaging/whatsapp.dart'
+    show WhatsappSendResult, whatsappService;
 import '../../utils/constants.dart';
+import '../../utils/forwarding_mode.dart' show normalizeKenyanMobileNumber;
 import '../lan/lan_forwarding_service.dart' show LanReachability;
 import '../lan/lan_peer_store.dart';
 import '../lan_forwarding_transport.dart';
@@ -14,6 +17,7 @@ import '../payments.dart';
 import '../phone_service.dart';
 import '../shared_preferences_service.dart';
 import '../sqlite_service.dart';
+import 'admin_alert_relay.dart';
 import 'app_alert_settings.dart';
 
 export 'app_alert_settings.dart';
@@ -74,6 +78,14 @@ abstract class AppAlertDevice {
   /// No USSD session running and no transaction in the last two minutes.
   Future<bool> isPhoneIdle();
   Future<bool> sendSms(String to, String message, int simSlot);
+
+  /// Sends [message] to [to] (07...) with BSAT's WhatsApp; true once sent.
+  Future<bool> sendWhatsapp(String to, String message);
+
+  /// Hands [message] to the paired phone [deviceName], which sends it to
+  /// [adminPhone] (empty: its own admin). True once it was accepted.
+  Future<bool> relayToDevice(
+      String deviceName, String adminPhone, String message);
   Future<bool> placeCall(String number);
   Future<int> deliveryTokens();
 
@@ -127,6 +139,11 @@ class AppAlertService {
   static const kTest = 'test';
 
   static const _failedStreakKey = 'app_alert_failed_streak';
+  static const _ringingKindKey = 'app_alert_ringing_kind';
+
+  /// While a LAN-paired phone is down, how often it is checked, so its alarm
+  /// stops soon after it is back.
+  static const _lanCheckWhileDown = Duration(seconds: 30);
   static const _latchedKey = 'app_alert_latched';
   static const _lastRaisedPrefix = 'app_alert_last_raised_';
   static const _lastNetworkCheckKey = 'app_alert_last_network_check';
@@ -193,8 +210,9 @@ class AppAlertService {
     final who = name.trim();
     var filled = template;
     if (who.isEmpty) {
-      filled = filled.replaceAll(RegExp(r' ?@name ?'), ' ').replaceAll(
-          RegExp(r'^ | $'), '');
+      filled = filled
+          .replaceAll(RegExp(r' ?@name ?'), ' ')
+          .replaceAll(RegExp(r'^ | $'), '');
     }
     return filled
         .replaceAll('@name', who)
@@ -221,7 +239,9 @@ class AppAlertService {
       return (streak: current, alarm: false);
     }
     final next = current + 1;
-    return next >= max ? (streak: 0, alarm: true) : (streak: next, alarm: false);
+    return next >= max
+        ? (streak: 0, alarm: true)
+        : (streak: next, alarm: false);
   }
 
   /// The airtime in a *144# reply, in whole shillings; null if none is found.
@@ -264,12 +284,14 @@ class AppAlertService {
     int? offerId,
     String? offerName,
     String? customerName,
+    bool alertAdmin = true,
   }) async {
     if (status == null) return;
     try {
       final settings = await loadSettings();
 
-      if (status == TransactionStatuses.secondAttempt &&
+      if (alertAdmin &&
+          status == TransactionStatuses.secondAttempt &&
           settings.notifyAlreadyRecommended) {
         var offer = (offerName ?? '').trim();
         if (offer.isEmpty && offerId != null) {
@@ -289,26 +311,31 @@ class AppAlertService {
         );
       }
 
+      // Each failed category counts on its own; any success ends them all.
       if (settings.monitorFailed) {
         final prefs = await _prefs();
-        final current = prefs.getInt(_failedStreakKey) ?? 0;
-        final next = nextFailedStreak(
-            current, status, settings.maxFailedBeforeAlarm);
-        if (next.streak != current) {
-          await prefs.setInt(_failedStreakKey, next.streak);
-        }
-        if (next.alarm) {
-          await _raise(
-            settings,
-            AppAlert(
-              kind: kFailed,
-              title: 'Transactions are failing',
-              body: '${settings.maxFailedBeforeAlarm} transactions failed in '
-                  'a row. Last: Ksh $amount to 0$number '
-                  '(${_statusLabel(status)}).',
-              atMs: _now().millisecondsSinceEpoch,
-            ),
-          );
+        if (successStatuses.contains(status)) {
+          for (final category in failureStatuses) {
+            await prefs.remove(_failedStreakKeyFor(category));
+          }
+        } else if (settings.failedOn.contains(status)) {
+          final key = _failedStreakKeyFor(status);
+          final max = settings.maxFor(status);
+          final next = nextFailedStreak(prefs.getInt(key) ?? 0, status, max);
+          await prefs.setInt(key, next.streak);
+          if (next.alarm) {
+            final label = AppAlertSettings.failedCategories[status] ?? status;
+            await _raise(
+              settings,
+              AppAlert(
+                kind: failedKind(status),
+                title: 'Transactions failing: $label',
+                body: '$max transactions in a row ${_statusLabel(status)}. '
+                    'Last: Ksh $amount to 0$number.',
+                atMs: _now().millisecondsSinceEpoch,
+              ),
+            );
+          }
         }
       }
     } catch (e, st) {
@@ -318,10 +345,75 @@ class AppAlertService {
 
   static String _statusLabel(String status) => switch (status) {
         TransactionStatuses.timedOut => 'timed out',
-        TransactionStatuses.hasOkoa => 'Okoa or bundle failure',
-        TransactionStatuses.offerChanged => 'USSD menu changed',
-        _ => 'error',
+        TransactionStatuses.hasOkoa => 'had Okoa or a bundle failure',
+        TransactionStatuses.offerChanged => 'found the USSD menu changed',
+        _ => 'ended in an error',
       };
+
+  /// The alarm kind for a failed category: each has its own cooldown.
+  static String failedKind(String status) => '$kFailed:$status';
+
+  static String _failedStreakKeyFor(String status) =>
+      '$_failedStreakKey:$status';
+
+  /// Called once a My Replies reply was sent to a customer: texts the admin
+  /// when [status]'s category is switched on. Not awaited by callers.
+  Future<void> reportCustomerReply({
+    required String status,
+    required int number,
+    required int amount,
+    String name = '',
+    required String reply,
+  }) async {
+    try {
+      final settings = await loadSettings();
+      if (!settings.replyAlertStatuses.contains(status)) return;
+      final label = AppAlertSettings.replyCategories[status] ?? status;
+      final time = _now();
+      final hh = time.hour.toString().padLeft(2, '0');
+      final mm = time.minute.toString().padLeft(2, '0');
+      final who = [customerName(name), '0$number']
+          .where((part) => part.trim().isNotEmpty)
+          .join(' ');
+      final text = reply.trim();
+      final shortReply =
+          text.length > 120 ? '${text.substring(0, 117)}...' : text;
+      final device = (await _device.deviceName()).trim();
+      await _smsAdmin(
+        settings,
+        '${device.isEmpty ? 'BSAT' : 'BSAT $device'}: $label - $who, '
+        'Ksh $amount at $hh:$mm. Reply sent: "$shortReply"',
+      );
+    } catch (e, st) {
+      debugPrint('AppAlert: customer reply not reported: $e\n$st');
+    }
+  }
+
+  /// Phone A: a paired phone ([from]) asked this one to send [message] to
+  /// the admin [adminPhone] (empty: this phone's admin). Sent the way this
+  /// phone sends its own admin messages, never relayed again.
+  Future<bool> sendForPairedPhone({
+    required String from,
+    required String adminPhone,
+    required String message,
+  }) async {
+    try {
+      final settings = await loadSettings();
+      final to = adminPhone.trim().isNotEmpty
+          ? adminPhone.trim()
+          : settings.adminPhone.trim();
+      if (to.isEmpty || message.trim().isEmpty) {
+        debugPrint('AppAlert: $from asked to message the admin, but there is '
+            'no admin number');
+        return false;
+      }
+      debugPrint('AppAlert: sending an admin message for $from');
+      return await _deliver(settings, to, message, allowRelay: false);
+    } catch (e) {
+      debugPrint('AppAlert: admin message for $from failed: $e');
+      return false;
+    }
+  }
 
   // --- Timed checks --------------------------------------------------------
 
@@ -343,18 +435,24 @@ class AppAlertService {
 
       // Every minute, so a reminder 10 minutes before the end is on time.
       if (settings.remindPlanEnd &&
-          isDue(prefs.getInt(_lastPlanEndCheckKey), _planEndCheckEvery,
-              nowMs)) {
+          isDue(
+              prefs.getInt(_lastPlanEndCheckKey), _planEndCheckEvery, nowMs)) {
         await prefs.setInt(_lastPlanEndCheckKey, nowMs);
         await _checkPlanEnd(settings, prefs);
       }
 
       // A phone that does not answer takes up to a minute to give up on, so
       // this runs on its own and the tick goes on.
+      final anyLanDown = (prefs.getStringList(_latchedKey) ?? const [])
+          .any((k) => k.startsWith(kLanPrefix));
       if (settings.lanDisconnectAlarm &&
           !_lanCheckRunning &&
-          isDue(prefs.getInt(_lastLanCheckKey),
-              Duration(minutes: settings.lanIntervalMinutes), nowMs)) {
+          isDue(
+              prefs.getInt(_lastLanCheckKey),
+              anyLanDown
+                  ? _lanCheckWhileDown
+                  : Duration(minutes: settings.lanIntervalMinutes),
+              nowMs)) {
         await prefs.setInt(_lastLanCheckKey, nowMs);
         _lanCheck = _checkLan(settings, prefs);
       }
@@ -422,6 +520,8 @@ class AppAlertService {
           ),
         );
         if (wasDown && reached) {
+          // Back: its alarm is no longer needed.
+          await _stopAlarmOf(prefs, key);
           await _notify(
             settings,
             AppAlert(
@@ -438,6 +538,19 @@ class AppAlertService {
     } finally {
       _lanCheckRunning = false;
     }
+  }
+
+  /// Stops the alarm and closes its pulse dialog if [kind] is what rings.
+  Future<void> _stopAlarmOf(SharedPreferences prefs, String kind) async {
+    final ringing = prefs.getString(_ringingKindKey);
+    final active = AppAlert.decode(prefs.getString(activeAlertKey));
+    if (ringing != kind && active?.kind != kind) return;
+    debugPrint('AppAlert: $kind cleared, stopping its alarm');
+    if (ringing == kind) {
+      await _safely('stop', _device.stopRinging);
+      await prefs.remove(_ringingKindKey);
+    }
+    if (active?.kind == kind) await prefs.remove(activeAlertKey);
   }
 
   bool _isLatched(SharedPreferences prefs, String key) =>
@@ -563,10 +676,8 @@ class AppAlertService {
   }) async {
     final now = _now();
     final fewTokens = tokens < settings.warnTokens;
-    final tokensSoon = !subscribed &&
-        fewTokens &&
-        tokens > 0 &&
-        tokens >= settings.minTokens;
+    final tokensSoon =
+        !subscribed && fewTokens && tokens > 0 && tokens >= settings.minTokens;
     await _latched(
       prefs,
       kTokensSoon,
@@ -698,8 +809,7 @@ class AppAlertService {
       {bool ignoreCooldown = false}) async {
     final prefs = await _prefs();
     final key = '$_lastRaisedPrefix${alert.kind}';
-    if (!ignoreCooldown &&
-        !isDue(prefs.getInt(key), cooldown, alert.atMs)) {
+    if (!ignoreCooldown && !isDue(prefs.getInt(key), cooldown, alert.atMs)) {
       debugPrint('AppAlert: ${alert.kind} in cooldown, not raised again');
       return;
     }
@@ -709,6 +819,7 @@ class AppAlertService {
     if (settings.wakeScreen) {
       await prefs.setString(activeAlertKey, jsonEncode(alert.toJson()));
     }
+    await prefs.setString(_ringingKindKey, alert.kind);
     await _safely('ring', () => _device.ring(alert, settings, loud: true));
 
     if (alert.kind != kTest) {
@@ -725,13 +836,55 @@ class AppAlertService {
     }
   }
 
+  /// Every message to the admin goes through here: the master switch, then
+  /// [_deliver]. With a relay phone set the admin number may be left empty:
+  /// the relay phone uses its own.
   Future<void> _smsAdmin(AppAlertSettings settings, String message) async {
-    if (!settings.smsEnabled || !settings.hasAdminPhone) return;
-    await _safely(
-      'sms',
-      () => _device.sendSms(
-          settings.adminPhone.trim(), message, settings.smsSimSlot),
-    );
+    if (!settings.smsEnabled) return;
+    if (!settings.hasAdminPhone && !settings.relays) return;
+    await _deliver(settings, settings.adminPhone.trim(), message);
+  }
+
+  /// Through the relay phone if one is set (and takes it), else with this
+  /// phone's WhatsApp and/or SMS. A WhatsApp message that cannot be sent goes
+  /// by SMS. True once one way worked.
+  Future<bool> _deliver(
+    AppAlertSettings settings,
+    String to,
+    String message, {
+    bool allowRelay = true,
+  }) async {
+    if (allowRelay && settings.relays) {
+      final relayed = await _attempt(
+          'relay',
+          () => _device.relayToDevice(
+              settings.relayDeviceName.trim(), to, message));
+      if (relayed) return true;
+      debugPrint('AppAlert: ${settings.relayDeviceName} did not take the '
+          'admin message; sending it from this phone');
+    }
+    if (to.isEmpty) return false;
+    var sent = false;
+    if (settings.usesWhatsapp) {
+      sent =
+          await _attempt('whatsapp', () => _device.sendWhatsapp(to, message));
+      if (sent && !settings.usesSms) return true;
+    }
+    if (settings.usesSms || !sent) {
+      final bySms = await _attempt(
+          'sms', () => _device.sendSms(to, message, settings.smsSimSlot));
+      sent = sent || bySms;
+    }
+    return sent;
+  }
+
+  Future<bool> _attempt(String what, Future<bool> Function() action) async {
+    try {
+      return await action();
+    } catch (e) {
+      debugPrint('AppAlert: $what failed: $e');
+      return false;
+    }
   }
 
   Future<void> _safely(String what, Future<Object?> Function() action) async {
@@ -767,6 +920,7 @@ class AppAlertService {
     await _safely('stop', _device.stopRinging);
     final prefs = await _prefs();
     await prefs.remove(activeAlertKey);
+    await prefs.remove(_ringingKindKey);
   }
 }
 
@@ -841,6 +995,20 @@ class PlatformAppAlertDevice implements AppAlertDevice {
     );
     return true;
   }
+
+  @override
+  Future<bool> sendWhatsapp(String to, String message) async {
+    final nine = normalizeKenyanMobileNumber(to);
+    if (nine == null) return false;
+    return await whatsappService.sendReply('254$nine', message) ==
+        WhatsappSendResult.sent;
+  }
+
+  @override
+  Future<bool> relayToDevice(
+          String deviceName, String adminPhone, String message) =>
+      relayAdminAlert(
+          deviceName: deviceName, adminPhone: adminPhone, message: message);
 
   @override
   Future<bool> placeCall(String number) => BsatAlarm.placeCall(number);

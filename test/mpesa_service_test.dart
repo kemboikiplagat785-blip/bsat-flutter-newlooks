@@ -305,6 +305,100 @@ void main() {
           ['GET /api/mpesa/subscription/unclaimed?deviceName=Shop+B']);
     });
 
+    test('a purchase for another phone is tracked until that phone claims it',
+        () async {
+      final backend = FakeBackend({
+        'POST /api/mpesa/subscription/stk {planId: 3, forDeviceName: Shop B, phone: 254712345678}':
+            [ok({'success': true, 'paymentId': 'p9'})],
+        'GET /api/mpesa/payments/p9': [
+          ok({
+            'payment': {
+              'id': 'p9',
+              'purpose': 'subscription',
+              'status': 'paid',
+              'amount': 20,
+              'days': 1,
+              'planId': 3,
+              'tier': 'Online',
+              'receipt': 'ABC123',
+              'claimed': false,
+              'forAnotherDevice': true,
+            }
+          }),
+          ok({
+            'payment': {
+              'id': 'p9',
+              'purpose': 'subscription',
+              'status': 'paid',
+              'amount': 20,
+              'days': 1,
+              'planId': 3,
+              'tier': 'Online',
+              'claimed': true,
+              'claimedAt': 1700000000000,
+              'forAnotherDevice': true,
+            }
+          }),
+        ],
+      });
+      final mpesa = MpesaService(backend: backend);
+      await mpesa.startSubscription(
+          planId: 3, phone: '0712345678', forDeviceName: 'Shop B');
+
+      var gifts = await mpesa.giftPurchases();
+      expect(gifts.single.deviceName, 'Shop B');
+      expect(gifts.single.state, MpesaPaymentState.pending);
+
+      // The dialog's wait records that M-Pesa took the money.
+      await mpesa.waitForPayment('p9', interval: Duration.zero);
+      gifts = await mpesa.giftPurchases();
+      expect(gifts.single.state, MpesaPaymentState.paid);
+      expect(gifts.single.claimed, isFalse);
+      expect(gifts.single.label, 'Online · 1 day');
+      expect(gifts.single.receipt, 'ABC123');
+
+      // Later Shop B claims it.
+      final r = await mpesa.refreshGiftPurchases();
+      expect(r.complete, isTrue);
+      expect(r.gifts.single.claimed, isTrue);
+      expect(r.gifts.single.claimedAtMillis, 1700000000000);
+      expect(r.gifts.single.receipt, 'ABC123'); // kept from earlier
+
+      // Claimed: not asked about again.
+      backend.calls.clear();
+      await mpesa.refreshGiftPurchases();
+      expect(backend.calls, isEmpty);
+    });
+
+    test('purchases for this phone are not tracked as gifts', () async {
+      final backend = FakeBackend({
+        'POST /api/mpesa/tokens/stk {packId: 1, phone: 254712345678}': [
+          ok({'success': true, 'paymentId': 't1'})
+        ],
+      });
+      final mpesa = MpesaService(backend: backend);
+      await mpesa.startTokens(packId: 1, phone: '0712345678');
+      expect(await mpesa.giftPurchases(), isEmpty);
+    });
+
+    test('offline: the last known state is kept and reported incomplete',
+        () async {
+      final backend = FakeBackend({
+        'POST /api/mpesa/tokens/stk {packId: 1, forDeviceName: Shop B, phone: 254712345678}':
+            [ok({'success': true, 'paymentId': 't9'})],
+        'GET /api/mpesa/payments/t9': [
+          {'success': false, 'message': 'Network error', 'statusCode': 0}
+        ],
+      });
+      final mpesa = MpesaService(backend: backend);
+      await mpesa.startTokens(
+          packId: 1, phone: '0712345678', forDeviceName: 'Shop B');
+      final r = await mpesa.refreshGiftPurchases();
+      expect(r.complete, isFalse);
+      expect(r.gifts.single.state, MpesaPaymentState.pending);
+      expect(r.gifts.single.label, 'Tokens');
+    });
+
     test('a phone not registered Online does not ask', () async {
       await SharedPreferencesService().setDeviceName('Shop B');
       final backend = FakeBackend({});

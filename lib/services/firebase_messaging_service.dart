@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
 
@@ -5,6 +6,8 @@ import 'package:bsat/controllers/transaction_controller.dart';
 import 'package:bsat/utils/top_up.dart';
 import 'package:bsat/main.dart';
 import 'package:bsat/screens/online_management/paired_devices.dart';
+import 'package:bsat/services/app_alerts/admin_alert_relay.dart';
+import 'package:bsat/services/app_alerts/app_alert_service.dart';
 import 'package:bsat/services/backend_service.dart';
 import 'package:bsat/services/contacts_service.dart';
 import 'package:bsat/services/forwarding_transport.dart';
@@ -142,6 +145,7 @@ const Set<String> _lanDeliverableTypes = {
   'process_alt_request',
   'forwarded_alt_result',
   'forwarded_sms_pata_more',
+  adminAlertType,
 };
 
 /// Requests (not acknowledgements) the LAN transport may deliver.
@@ -150,6 +154,7 @@ const Set<String> _lanRequestTypes = {
   'process_alt_request',
   'forwarded_alt_result',
   'forwarded_sms_pata_more',
+  adminAlertType,
 };
 
 /// Handles one forwarding message.
@@ -219,11 +224,43 @@ Future<void> handleRemoteMessage(
       (type ?? '').toUpperCase() != 'PROCESS_ALT_REQUEST' &&
       (type ?? '').toUpperCase() != 'FORWARDED_ALT_RESULT' &&
       (type ?? '').toUpperCase() != 'FORWARDED_SMS_PATA_MORE' &&
+      type != adminAlertType &&
       (type ?? '').toLowerCase() != 'forwarded_sms') {
     await _sendImmediateAck(message, originalType: type);
   }
 
   switch (type) {
+    case adminAlertType:
+      // Phone B cannot send SMS: this phone messages the admin for it.
+      final from = message.data['senderDeviceName']?.toString() ?? '';
+      final trustedSender = receivedOverLan
+          ? authenticatedSenderDeviceName!.trim()
+          : from.trim();
+      final adminPhone = relayAdminNumber(message.data['adminPhone']);
+      if (adminPhone == null ||
+          !await mayRelayFor(trustedSender, overLan: receivedOverLan)) {
+        debugPrint('ADMIN ALERT: refused from "$from" (not paired, or not '
+            'a mobile number)');
+        break;
+      }
+      // The receipt first: it tells Phone B this phone has it, so Phone B
+      // does not wait (WhatsApp may take a minute to reconnect) or send it
+      // again from a SIM that cannot.
+      await _sendImmediateAck(
+        message,
+        originalType: adminAlertType,
+        ackKind: 'admin_alert_received',
+        replySink: replySink,
+      );
+      final sent = await AppAlertService.instance.sendForPairedPhone(
+        from: trustedSender,
+        adminPhone: adminPhone,
+        message: message.data['body']?.toString() ?? '',
+      );
+      debugPrint('ADMIN ALERT: for $trustedSender '
+          '${sent ? 'sent' : 'NOT sent'}');
+      break;
+
     case 'process_alt_request':
       String ussdCode = message.data['ussdCode'] ?? '';
       int amount = getAmount(message.data['smsMessage'] ?? '');
@@ -2088,6 +2125,28 @@ Future<void> handleForwardedSmsAcknowledgement(
     message,
     ackScope: 'forwarded_sms',
   );
+
+  // Phone B found the customer already recommended and this phone now holds
+  // the job as Second Attempt: this phone alerts the admin (Phone B may have
+  // a SIM that cannot send SMS). Once, when the row changed.
+  if (updatedRows > 0 && isSecondAttempt) {
+    // The offer bought, not the Second Attempt reply's top-up target.
+    final offerRows = await SQLiteService().queryCustom(
+      'ussdCodes',
+      'amount = ?',
+      [unavailableAmount],
+      columns: ['offerName'],
+      limit: 1,
+    );
+    unawaited(AppAlertService.instance.reportTransactionResult(
+      status: TransactionStatuses.secondAttempt,
+      number: int.tryParse(sourceTransaction['number']?.toString() ?? '') ?? 0,
+      amount: unavailableAmount,
+      offerName:
+          offerRows.isEmpty ? null : offerRows.first['offerName']?.toString(),
+      customerName: sourceTransaction['source']?.toString(),
+    ));
+  }
 
   if (updatedRows > 0 &&
       unavailableNumber != null &&

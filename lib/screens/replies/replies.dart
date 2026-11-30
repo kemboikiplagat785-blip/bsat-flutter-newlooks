@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:bsat/components/dialogs/confirm_delete_dialog.dart';
 import 'package:bsat/components/dialogs/loading_dialog.dart';
 import 'package:bsat/screens/replies/edit_reply.dart';
+import 'package:bsat/screens/replies/picture_reply_page.dart';
 import 'package:bsat/screens/online_management/lan/lan_data_share_page.dart';
 import 'package:bsat/services/lan/lan_messages.dart';
 import 'package:flutter/cupertino.dart';
@@ -272,6 +273,13 @@ class _RepliesPageState extends State<RepliesPage> {
             icon: const Icon(Icons.checklist),
             onPressed: () => _startSelecting(),
           ),
+        IconButton(
+          tooltip: 'Picture for customers',
+          icon: const Icon(Icons.add_photo_alternate_outlined),
+          onPressed: () => Navigator.of(context).push(
+            CupertinoPageRoute(builder: (context) => const PictureReplyPage()),
+          ),
+        ),
         IconButton(
           tooltip: 'Share / Download',
           icon: const Icon(CupertinoIcons.arrow_up_arrow_down_circle),

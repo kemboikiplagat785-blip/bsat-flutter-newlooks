@@ -16,6 +16,8 @@ import '../../utils/constants.dart';
 import '../../utils/theme.dart';
 import '../../utils/ui.dart';
 import '../offers/download_offers_page.dart';
+import '../online_management/lan/lan_data_share_page.dart';
+import '../../services/lan/lan_messages.dart' show LanDataSets;
 import 'app_alert_notifications.dart';
 import 'custom_statuses.dart';
 import 'updater.dart';
@@ -345,6 +347,27 @@ class _SettingsPageState extends State<SettingsPage> {
                     builder: (context) => const DownloadOffersPage(),
                   ),
                 );
+              },
+            ),
+            const Divider(),
+            ListTile(
+              title: const Text('Copy settings from another BSAT phone',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: const Text(
+                  'Set this phone up like a paired phone, over LAN or Online: '
+                  'Settings, App Alert Notifications and Custom Statuses.'),
+              trailing: const Icon(CupertinoIcons.arrow_down_circle,
+                  color: kPrimaryColor, size: 20),
+              onTap: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const LanDataSharePage(
+                        initialDataset: LanDataSets.settings),
+                  ),
+                );
+                // Settings may have been replaced while away.
+                if (mounted) _loadSettings();
               },
             ),
             Divider(

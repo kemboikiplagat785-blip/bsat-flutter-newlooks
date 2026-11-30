@@ -181,7 +181,9 @@ class _SingleTransactionPageState extends State<SingleTransactionPage> {
                             color: Theme.of(context).cardColor,
                             borderRadius: BorderRadius.circular(kBorderRadius),
                             border: Border.all(
-                                  color: Theme.of(context).colorScheme.outlineVariant),
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .outlineVariant),
                             image: const DecorationImage(
                               image: AssetImage(
                                   'assets/images/mesh_distorted.png'),
@@ -423,38 +425,51 @@ class _SingleTransactionPageState extends State<SingleTransactionPage> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Row(
-                                children: [
-                                  Text(
-                                    '${_details["ussdDialed"]}',
-                                  ),
-                                  GestureDetector(
-                                    onTap: () {
-                                      Clipboard.setData(
-                                        ClipboardData(
-                                          text: '${_details["ussdDialed"]}',
+                              // A long code (*544*6*8*0701135362*00*1*0*1*1#)
+                              // shrinks to fit the row at any font size.
+                              Expanded(
+                                child: Row(
+                                  children: [
+                                    Flexible(
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        alignment: Alignment.centerLeft,
+                                        child: Text(
+                                          '${_details["ussdDialed"]}',
+                                          maxLines: 1,
+                                          softWrap: false,
                                         ),
-                                      );
-                                      ScaffoldMessenger.of(context)
-                                          .showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            '${_details["ussdDialed"]} copied to clipboard',
-                                          ),
-                                        ),
-                                      );
-                                    },
-                                    child: Padding(
-                                      padding: const EdgeInsets.all(
-                                          kPagePadding / 3),
-                                      child: Icon(
-                                        Icons.copy_rounded,
-                                        size: 13,
                                       ),
                                     ),
-                                  ),
-                                ],
+                                    GestureDetector(
+                                      onTap: () {
+                                        Clipboard.setData(
+                                          ClipboardData(
+                                            text: '${_details["ussdDialed"]}',
+                                          ),
+                                        );
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              '${_details["ussdDialed"]} copied to clipboard',
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(
+                                            kPagePadding / 3),
+                                        child: Icon(
+                                          Icons.copy_rounded,
+                                          size: 13,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
+                              const SizedBox(width: 8),
                               Text(
                                 'KSH ${_details["amount"]}',
                                 style: TextStyle(
@@ -471,11 +486,13 @@ class _SingleTransactionPageState extends State<SingleTransactionPage> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Text(
-                                '${_details["time"]} $interpunct ${_details["date"]}',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    color: Theme.of(context).hintColor),
+                              Flexible(
+                                child: Text(
+                                  '${_details["time"]} $interpunct ${_details["date"]}',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      color: Theme.of(context).hintColor),
+                                ),
                               ),
                               const SizedBox(width: kPagePadding / 2),
                               // One label and colour per status, shared with
@@ -824,7 +841,8 @@ class _SingleTransactionPageState extends State<SingleTransactionPage> {
                                       return;
                                     }
                                     showLoadingDialog(dialogContext);
-                                    await _sqliteService.deleteTransaction(_details["id"]);
+                                    await _sqliteService
+                                        .deleteTransaction(_details["id"]);
                                     if (!mounted || !dialogContext.mounted) {
                                       return;
                                     }
@@ -1156,7 +1174,8 @@ class _SingleTransactionPageState extends State<SingleTransactionPage> {
                                         if (!context.mounted) return;
 
                                         showLoadingDialog(context);
-                                        await _sqliteService.deleteTransaction(_details["id"]);
+                                        await _sqliteService
+                                            .deleteTransaction(_details["id"]);
 
                                         if (!context.mounted) return;
 
@@ -1199,7 +1218,8 @@ class _SingleTransactionPageState extends State<SingleTransactionPage> {
                                 () async {
                                   showLoadingDialog(context);
 
-                                  await _sqliteService.deleteTransaction(_details["id"]);
+                                  await _sqliteService
+                                      .deleteTransaction(_details["id"]);
 
                                   if (!context.mounted) return;
 

@@ -5,6 +5,8 @@ import 'package:another_telephony/telephony.dart';
 import 'package:bsat/services/sqlite_service.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../settings_transfer.dart';
+
 import 'lan_forwarding_service.dart';
 import 'lan_messages.dart';
 
@@ -26,8 +28,11 @@ class LanDataImportResult {
   const LanDataImportResult({required this.received, required this.added});
 }
 
-String lanDataSetLabel(String dataset) =>
-    dataset == LanDataSets.replies ? 'My Replies' : 'Clients';
+String lanDataSetLabel(String dataset) => switch (dataset) {
+      LanDataSets.replies => 'My Replies',
+      LanDataSets.settings => 'Settings',
+      _ => 'Clients',
+    };
 
 /// Where a download of My Replies or Clients is.
 enum DataTransferStage {
@@ -81,7 +86,8 @@ class DataTransferProgress {
   /// 0..1, or null while the size is unknown (an indeterminate bar).
   double? get fraction => switch (stage) {
         DataTransferStage.done => 1,
-        DataTransferStage.receiving || DataTransferStage.adding when total > 0 =>
+        DataTransferStage.receiving ||
+        DataTransferStage.adding when total > 0 =>
           (done / total).clamp(0.0, 1.0),
         _ => null,
       };
@@ -98,9 +104,11 @@ class DataTransferProgress {
       DataTransferStage.receiving => total > 0
           ? 'Receiving $label from $deviceName: part $done of $total'
           : 'Downloading $label from $deviceName…',
-      DataTransferStage.adding => total > 0
-          ? 'Adding $items: $done of $total'
-          : 'Adding $items…',
+      DataTransferStage.adding =>
+        total > 0 ? 'Adding $items: $done of $total' : 'Adding $items…',
+      DataTransferStage.done when dataset == LanDataSets.settings =>
+        'Applied $added settings from $deviceName. Restart BSAT if a screen '
+            'still shows the old ones.',
       DataTransferStage.done => total > added
           ? 'Added $added $items from $deviceName. '
               '${total - added} already on this phone were kept.'
@@ -151,6 +159,9 @@ class LanDataTransferService {
   }
 
   Future<String> exportJson(String dataset) async {
+    if (dataset == LanDataSets.settings) {
+      return jsonEncode(await SettingsTransfer.export());
+    }
     if (dataset == LanDataSets.replies) {
       await _ensureReplyColumns();
       final offers = await _sqlite.queryAll('ussdCodes');
@@ -202,9 +213,14 @@ class LanDataTransferService {
     }
     final items = decoded.whereType<Map>().toList();
     onProgress?.call(0, items.length);
-    final result = dataset == LanDataSets.replies
-        ? await _importReplies(items, onProgress)
-        : await _importClients(items, onProgress);
+    final result = switch (dataset) {
+      LanDataSets.settings => LanDataImportResult(
+          received: items.length,
+          added: await SettingsTransfer.import(items, onProgress: onProgress),
+        ),
+      LanDataSets.replies => await _importReplies(items, onProgress),
+      _ => await _importClients(items, onProgress),
+    };
     onProgress?.call(items.length, items.length);
     return result;
   }
@@ -452,8 +468,8 @@ Future<LanDataImportResult> downloadDataOverLan({
       '$label from $deviceName arrived incomplete. Please try again.',
     );
   }
-  final imported = await (transferService ?? LanDataTransferService())
-      .importJson(
+  final imported =
+      await (transferService ?? LanDataTransferService()).importJson(
     dataset,
     json,
     onProgress: (done, total) => report(progress.copyWith(

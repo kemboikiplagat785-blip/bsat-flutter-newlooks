@@ -186,4 +186,64 @@ void main() {
     expect(BusinessStats.total(sales, 7, count), 2);
     expect(BusinessStats.total(sales, 30, count), 4);
   });
+
+  group('new clients', () {
+    Future<void> buy(int number, int amount, DateTime at,
+        {String status = TransactionStatuses.doneConfirmed,
+        String source = 'JANE WANJIKU'}) async {
+      await (await h.db).insert('transactions', {
+        'amount': amount,
+        'number': number,
+        'status': status,
+        'source': source,
+        'ussdDialed': '*180*5*2*0$number*2*1#',
+        'date': getNormalDate(at),
+        'timeStamp': at.millisecondsSinceEpoch,
+      });
+    }
+
+    Future<void> client(int number, DateTime createdAt) async {
+      await (await h.db).insert('clients', {
+        'firstName': 'Old',
+        'lastName': 'Client',
+        'phoneNumber': '$number',
+        'createdAt': createdAt.millisecondsSinceEpoch,
+        'noOfPurchases': 3,
+      });
+    }
+
+    test('first purchase in the period, with the bundle bought', () async {
+      final offerId = await offer(20, '*180*5*2*n*2*1#');
+      await (await h.db).update('ussdCodes', {'offerName': '1GB 1hr'},
+          where: 'id = ?', whereArgs: [offerId]);
+      final today = Period.current(Timeframe.day);
+      final noon = DateTime(today.end.year, today.end.month, today.end.day, 12);
+      final yesterday = noon.subtract(const Duration(days: 1));
+
+      await buy(711111111, 20, noon); // new today
+      await buy(711111111, 50, noon.add(const Duration(hours: 1)));
+      await buy(722222222, 50, yesterday); // new yesterday, again today
+      await buy(722222222, 20, noon);
+      await buy(733333333, 20, noon,
+          status: TransactionStatuses.error); // never bought
+      // Old client whose earlier sales were deleted from History.
+      await client(744444444, noon.subtract(const Duration(days: 40)));
+      await buy(744444444, 20, noon);
+
+      final result = await BusinessStats.newClientsOf(today);
+      final c = result.current.single;
+      expect(c.phone, '0711111111');
+      expect(c.amount, 20);
+      expect(c.offerName, '1GB 1hr');
+      expect(c.name, 'JANE WANJIKU');
+      expect(result.previous, 1, reason: '0722222222 was new yesterday');
+
+      final week = await BusinessStats.newClientsOf(
+          Period.current(Timeframe.week));
+      expect(week.current.map((c) => c.phone),
+          unorderedEquals(['0711111111', '0722222222']));
+      expect(
+          week.current.singleWhere((c) => c.phone == '0722222222').amount, 50);
+    });
+  });
 }

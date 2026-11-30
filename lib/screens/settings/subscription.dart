@@ -71,6 +71,164 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
     MpesaService().applyPaidSubscriptions().then((applied) {
       if (applied > 0 && mounted) _recheckPlanExpiry();
     });
+
+    _loadGifts();
+  }
+
+  // ------------------------------------------- bought for other phones
+
+  List<GiftPurchase> _gifts = const [];
+  bool _giftsChecking = false;
+
+  /// False when the last check could not reach BSAT for every purchase.
+  bool _giftsUpToDate = true;
+
+  /// Shows the saved list at once, then asks the server what changed.
+  Future<void> _loadGifts() async {
+    final mpesa = MpesaService();
+    final saved = await mpesa.giftPurchases();
+    if (!mounted) return;
+    setState(() {
+      _gifts = saved;
+      _giftsChecking = saved.any((g) => g.awaitingDelivery);
+    });
+    if (!_giftsChecking) return;
+    final result = await mpesa.refreshGiftPurchases();
+    if (!mounted) return;
+    setState(() {
+      _gifts = result.gifts;
+      _giftsUpToDate = result.complete;
+      _giftsChecking = false;
+    });
+  }
+
+  /// After the pay dialog: it returns false for a purchase for another
+  /// phone, so the list is reloaded either way.
+  Future<void> _afterPayDialog(bool paid) async {
+    if (!mounted) return;
+    if (paid) await _recheckPlanExpiry();
+    await _loadGifts();
+  }
+
+  static String _when(int millis) {
+    final t = DateTime.fromMillisecondsSinceEpoch(millis);
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${t.year}-${two(t.month)}-${two(t.day)} '
+        '${two(t.hour)}:${two(t.minute)}';
+  }
+
+  Widget _giftsSection() {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: kPagePadding),
+      child: Container(
+        decoration: BoxDecoration(
+          color: theme.cardColor,
+          borderRadius: BorderRadius.circular(kBorderRadius),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 4, 0),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Bought for other phones',
+                      style:
+                          TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                    ),
+                  ),
+                  if (_giftsChecking)
+                    const Padding(
+                      padding: EdgeInsets.all(14),
+                      child: SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    )
+                  else
+                    IconButton(
+                      tooltip: 'Check again',
+                      icon: const Icon(CupertinoIcons.refresh),
+                      onPressed: _loadGifts,
+                    ),
+                ],
+              ),
+            ),
+            if (!_giftsUpToDate)
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 4),
+                child: Text(
+                  'Could not reach BSAT. Showing the last known status.',
+                  style: TextStyle(fontSize: 12, color: kWarningColor),
+                ),
+              ),
+            for (final gift in _gifts) _giftTile(gift),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _giftTile(GiftPurchase gift) {
+    final (String status, Color color, String detail) = switch (gift) {
+      GiftPurchase(claimed: true) => (
+          'Received',
+          kPrimaryColor,
+          gift.claimedAtMillis != null
+              ? '${gift.deviceName} added it on '
+                  '${_when(gift.claimedAtMillis!)}.'
+              : '${gift.deviceName} has added it.',
+        ),
+      GiftPurchase(state: MpesaPaymentState.paid) => (
+          'Waiting',
+          kWarningColor,
+          'Paid. ${gift.deviceName} adds it the next time it is online '
+              '(within 30 minutes).',
+        ),
+      GiftPurchase(state: MpesaPaymentState.pending) => (
+          'Not confirmed',
+          kWarningColor,
+          'M-Pesa has not confirmed this payment yet.',
+        ),
+      _ => (
+          'Not paid',
+          kGrayColor,
+          'The M-Pesa prompt was not paid. No money was taken.',
+        ),
+    };
+    return ListTile(
+      dense: true,
+      leading: Icon(
+        gift.isTokens
+            ? CupertinoIcons.ticket
+            : CupertinoIcons.device_phone_portrait,
+        color: color,
+      ),
+      title: Text('${gift.label} for ${gift.deviceName}',
+          style: const TextStyle(fontWeight: FontWeight.w600)),
+      subtitle: Text([
+        'Bought ${_when(gift.createdAtMillis)}'
+            '${gift.amount != null ? ' · KSH ${gift.amount}' : ''}',
+        if (gift.receipt != null) 'M-Pesa receipt: ${gift.receipt}',
+        detail,
+      ].join('\n')),
+      isThreeLine: true,
+      trailing: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(kBorderRadius),
+        ),
+        child: Text(status,
+            style: TextStyle(
+                color: color, fontWeight: FontWeight.w700, fontSize: 12)),
+      ),
+    );
   }
 
   Widget _autoRenewSettings() {
@@ -132,6 +290,10 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
             const SizedBox(height: kPagePadding),
             subscriptionStatus(),
             const SizedBox(height: kPagePadding),
+            if (_gifts.isNotEmpty) ...[
+              _giftsSection(),
+              const SizedBox(height: kPagePadding),
+            ],
 
             const Padding(
               padding: EdgeInsets.symmetric(horizontal: kPagePadding),
@@ -158,7 +320,7 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
                           amount: s['value'],
                           planLabel: '${s['amount']} tokens',
                         );
-                        if (paid && mounted) await _recheckPlanExpiry();
+                        await _afterPayDialog(paid);
                       },
                       child: Padding(
                         padding: const EdgeInsets.all(3.0),
@@ -313,7 +475,7 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
                                   planLabel:
                                       '${tier['tier']} · $days ${days == 1 ? 'day' : 'days'}',
                                 );
-                                if (paid && mounted) await _recheckPlanExpiry();
+                                await _afterPayDialog(paid);
                               }
                             },
                             child: Container(
