@@ -623,12 +623,14 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
     showLoadingDialog(context, text: "Updating Link...");
     final result = await AuthService()
         .updateLinkExtension(newLinkExtension: _linkController.text);
+    if (!mounted) return;
     Navigator.pop(context); // close loading
     if (result['success']) {
       final saved = result['linkExtension'] as String? ?? _linkController.text;
       await _prefs.setLinkExtension(saved);
       _linkController.text = saved;
       oldlinkExtension = saved;
+      if (!mounted) return;
       showSuccessDialog(context, text: "Identity updated.");
       setState(() {});
     } else {
@@ -649,9 +651,10 @@ class _MyOnlinePresencePageState extends State<MyOnlinePresencePage> {
 
   void _deleteOffer(int id) async {
     final confirmed = await showConfirmDeleteDialog(context) ?? false;
-    if (confirmed) {
+    if (confirmed && mounted) {
       showLoadingDialog(context, text: "Removing...");
       final response = await AuthService().deleteOnlineOffer(id);
+      if (!mounted) return;
       Navigator.pop(context);
       if (response['success']) {
         showSuccessDialog(context, text: "Offer removed.");

@@ -34,7 +34,8 @@ class _SearchDevicePageState extends State<SearchDevicePage> {
     String myDeviceName =
         await SharedPreferencesService().getDeviceName() ?? "Unknown Device";
 
-    if (!isSignedIn && mounted) {
+    if (!mounted) return;
+    if (!isSignedIn) {
       // Navigate to login if not signed in
       Navigator.of(context).pushReplacement(
         CupertinoPageRoute(
@@ -193,7 +194,7 @@ class _SearchDevicePageState extends State<SearchDevicePage> {
                               ) ??
                               false;
 
-                          if (!confirmed) return;
+                          if (!confirmed || !context.mounted) return;
                           Navigator.of(context).pop(device);
                           // Handle device selection
                           //print("Selected Device: ${device['device_name']}");

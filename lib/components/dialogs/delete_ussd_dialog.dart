@@ -20,7 +20,7 @@ Future<bool?> deleteUssdDialog(
           IconButton(
             onPressed: () async {
               sqliteService.deleteStuff(id, table).then((value) {
-                Navigator.pop(context, true);
+                if (context.mounted) Navigator.pop(context, true);
               });
             },
             icon: const Icon(

@@ -273,6 +273,7 @@ class _SignupPageState extends State<SignupPage> {
         );
         // Offer saving credentials to Google / platform autofill providers.
         TextInput.finishAutofillContext(shouldSave: true);
+        if (!mounted) return;
         Navigator.of(context).pop(); // Close loading dialog
         if (result['success']) {
           //print('Signup successful');
@@ -289,6 +290,7 @@ class _SignupPageState extends State<SignupPage> {
           });
         }
       } catch (error) {
+        if (!mounted) return;
         Navigator.of(context).pop();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Error: ${error.toString()}')),

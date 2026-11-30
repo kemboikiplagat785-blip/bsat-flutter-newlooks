@@ -1142,7 +1142,9 @@ class _EditOfferPageState extends State<EditOfferPage> {
                   onPressed: () =>
                       deleteUssdDialog(context, widget.ruleId, 'ussdCodes')
                           .then(
-                    (value) => Navigator.pop(context),
+                    (value) {
+                      if (context.mounted) Navigator.pop(context);
+                    },
                   ),
                 ),
             ],
@@ -1551,7 +1553,9 @@ class _EditOfferPageState extends State<EditOfferPage> {
                       onPressed: () {
                         // HapticFeedback.mediumImpact();
                         checkForErrorsAndProceed().then(
-                          (value) => value ? Navigator.pop(context) : null,
+                          (value) {
+                            if (value && context.mounted) Navigator.pop(context);
+                          },
                         );
                       },
                       child: const Text('Save Rule',
@@ -1917,7 +1921,7 @@ class _EditOfferPageState extends State<EditOfferPage> {
                       ),
                     );
 
-                    if (device != null) {
+                    if (device != null && context.mounted) {
                       Navigator.pop(context); // close the picker dialog
                       setState(() {
                         controller.text = device['device_name'];

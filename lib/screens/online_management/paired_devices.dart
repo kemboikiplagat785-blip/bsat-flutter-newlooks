@@ -312,6 +312,7 @@ class _PairedDevicesState extends State<PairedDevices> {
     // get data from endpoint /whitelisted
     // then update whitelistedDevices with the new data
     await _loadPendingPairings();
+    if (!mounted) return;
     showLoadingDialog(context, text: "Fetching paired devices...");
     pairedDevices = await backendService
         .get('/api/device/whitelisted')
@@ -338,6 +339,7 @@ class _PairedDevicesState extends State<PairedDevices> {
     });
     if (pairedDevices.isEmpty) _selectingDevices = false;
 
+    if (!mounted) return;
     Navigator.of(context).pop(); // Hide loading
 
     setState(() {});
@@ -523,6 +525,7 @@ class _PairedDevicesState extends State<PairedDevices> {
     myDeviceName =
         await SharedPreferencesService().getDeviceName() ?? "Unknown";
     if (myDeviceName == "Loading..." || myDeviceName == "Unknown") return;
+    if (!mounted) return;
 
     showLoadingDialog(context, text: "Loading pending pairings...");
 
@@ -539,6 +542,7 @@ class _PairedDevicesState extends State<PairedDevices> {
       debugPrint("Error loading pending pairings: $e");
     }
 
+    if (!mounted) return;
     Navigator.of(context).pop(); // Hide loading
     setState(() {}); // Refresh UI with new pending pairings
   }

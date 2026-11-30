@@ -83,6 +83,7 @@ Future<void> makeOfferPromptDialog(BuildContext context) {
                 // }
               )
                   .then((value) {
+                if (!context.mounted) return;
                 // Navigator.pop(context);
                 Navigator.popUntil(context, (route) => route.isFirst);
                 // Navigator.pop(context);

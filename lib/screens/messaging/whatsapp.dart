@@ -919,6 +919,8 @@ class WhatsappService {
 
   static const _ownerPortName = 'bsat_whatsapp_owner';
   bool _isOwner = false;
+  // Held for the app's lifetime: the port must stay open to serve replies.
+  // ignore: unused_field
   ReceivePort? _ownerPort;
 
   /// Call once from the app's main isolate (main.dart): WhatsApp Web runs

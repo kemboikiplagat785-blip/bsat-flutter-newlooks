@@ -314,9 +314,10 @@ class _TaskManagerPageState extends State<TaskManagerPage> {
                                 'Are you sure you want to delete the selected tasks?',
                           ).then(
                             (value) async {
-                              if (value == true) {
+                              if (value == true && context.mounted) {
                                 showLoadingDialog(context, text: 'Deleting tasks...');
                                 await _deleteSelected(selectedIds);
+                                if (!context.mounted) return;
                                 Navigator.pop(context);
                                 Navigator.pop(context);
                               }

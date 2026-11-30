@@ -51,6 +51,7 @@ class _ShareDataPageState extends State<ShareDataPage> {
         "device_id": device['id'],
       },
     );
+    if (!mounted) return;
     Navigator.of(context).pop();
     if (response['success']) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -97,7 +98,8 @@ class _ShareDataPageState extends State<ShareDataPage> {
           },
         );
 
-        if (mounted) Navigator.of(context).pop();
+        if (!mounted) return;
+        Navigator.of(context).pop();
 
         if (response['success'] == true) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -111,7 +113,8 @@ class _ShareDataPageState extends State<ShareDataPage> {
           );
         }
       } catch (e) {
-        if (mounted) Navigator.of(context).pop();
+        if (!mounted) return;
+        Navigator.of(context).pop();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text("Error processing request: $e")),
         );

@@ -109,11 +109,13 @@ class _EditOnlineOfferState extends State<EditOnlineOffer> {
       );
     }
     // Call your API or service to save the updated data
+    if (!mounted) return;
     Navigator.pop(context);
 
     if (response['success']) {
       // Successfully updated
       await showSuccessDialog(context, text: "Offer saved successfully");
+      if (!mounted) return;
       Navigator.of(context).pop(); // Go back after saving
     } else {
       // Handle error

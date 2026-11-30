@@ -227,6 +227,7 @@ class _SingleClientPageState extends State<SingleClientPage> {
                                             ClipboardData(
                                                 text: _client!.formattedPhone),
                                           );
+                                          if (!context.mounted) return;
                                           ScaffoldMessenger.of(context)
                                               .showSnackBar(
                                             SnackBar(

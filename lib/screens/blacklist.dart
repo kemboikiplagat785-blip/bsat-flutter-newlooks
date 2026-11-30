@@ -100,6 +100,7 @@ class _BlacklistPageState extends State<BlacklistPage> {
                                 text: "0${items[index]['number']}",
                               ),
                             );
+                            if (!context.mounted) return;
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
                                 content: Text(

@@ -127,7 +127,7 @@ class _CustomStatusesPageState extends State<CustomStatusesPage> {
                     );
                   }
 
-                  if (!mounted) return;
+                  if (!context.mounted) return;
                   Navigator.pop(context);
                   await _loadCodes();
                 },

@@ -241,6 +241,7 @@ class _ImportFromFilePageState extends State<ImportFromFilePage> {
       bool isCancelled = false;
       ValueNotifier<int> itemsLeftNotifier = ValueNotifier(totalCards);
 
+      if (!mounted) return;
       showDialog(
         context: context,
         barrierDismissible: false,

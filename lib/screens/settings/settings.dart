@@ -696,6 +696,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _handleSendLogs() async {
     try {
       final isLoggedIn = await AuthService().isLoggedIn();
+      if (!mounted) return;
       if (!isLoggedIn) {
         showDialog(
           context: context,
@@ -724,8 +725,12 @@ class _SettingsPageState extends State<SettingsPage> {
         return;
       }
 
-      if (BsatLogger.logFile != null && await BsatLogger.logFile!.exists()) {
+      final hasLogs =
+          BsatLogger.logFile != null && await BsatLogger.logFile!.exists();
+      if (!mounted) return;
+      if (hasLogs) {
         String content = await BsatLogger.logFile!.readAsString();
+        if (!mounted) return;
         if (content.isEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Log file is empty.')),
@@ -747,6 +752,7 @@ class _SettingsPageState extends State<SettingsPage> {
             'logs': content,
           },
         );
+        if (!mounted) return;
 
         if (response['success'] == true) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -770,6 +776,7 @@ class _SettingsPageState extends State<SettingsPage> {
         );
       }
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Error: $e')),
       );

@@ -133,6 +133,7 @@ class _EditForwarderState extends State<EditForwarder> {
         'forwardingDevices',
       );
     }
+    if (!mounted) return;
     Navigator.of(context).pop(); // Close loading dialog
   }
 
@@ -274,6 +275,7 @@ class _EditForwarderState extends State<EditForwarder> {
                               'id = ?',
                               [widget.dbId],
                             );
+                            if (!context.mounted) return;
                             Navigator.of(context).pop();
                           },
                           style: OutlinedButton.styleFrom(
@@ -296,9 +298,10 @@ class _EditForwarderState extends State<EditForwarder> {
                         onPressed: () async {
                           bool save =
                               await confirmationDialog(context, "Add device?");
-                          if (!save) return;
+                          if (!save || !context.mounted) return;
                           showLoadingDialog(context);
                           await postData();
+                          if (!context.mounted) return;
                           Navigator.of(context).pop();
                           Navigator.of(context).pop();
                         },

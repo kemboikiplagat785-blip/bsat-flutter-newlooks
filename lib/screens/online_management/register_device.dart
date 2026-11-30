@@ -170,7 +170,7 @@ class _RegisterDevicePageState extends State<RegisterDevicePage> {
 
                                 await FirebaseMessaging.instance.getToken();
 
-
+                                if (!context.mounted) return;
                                 Navigator.of(context).pushReplacement(
                                   CupertinoPageRoute(
                                     builder: (context) =>
@@ -212,6 +212,7 @@ class _RegisterDevicePageState extends State<RegisterDevicePage> {
           deviceName,
         );
 
+        if (!mounted) return;
         Navigator.of(context).pop(); // Close loading dialog
         if (!response['success']) {
           setState(() {
@@ -230,6 +231,7 @@ class _RegisterDevicePageState extends State<RegisterDevicePage> {
           ),
         );
       } catch (e) {
+        if (!mounted) return;
         Navigator.of(context).pop(); // Close loading dialog
         setState(() {
           error = 'Failed to register device: ${e.toString()}';

@@ -812,7 +812,7 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
     final device = await Navigator.of(context).push<Map<String, dynamic>>(
       MaterialPageRoute(builder: (context) => const SearchDevicePage()),
     );
-    if (device == null) return;
+    if (device == null || !mounted) return;
 
     final recipientDeviceName = (device['device_name'] ?? '').toString().trim();
     if (recipientDeviceName.isEmpty) return;
@@ -1295,7 +1295,7 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
     bool? val = await showConfirmDeleteDialog(context,
         title: 'Retry Transactions',
         message: 'Retry these ${_selectedTransactionIds.length} transactions?');
-    if (val == true) {
+    if (val == true && mounted) {
       final selectedCount = _selectedTransactionIds.length;
       // Captured before the retries run: they dial USSD and can outlast the
       // page, after which [context] can no longer find them.
@@ -1323,7 +1323,7 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
     bool? val = await showConfirmDeleteDialog(context,
         message:
             'Delete these ${_selectedTransactionIds.length} transactions?');
-    if (val == true) {
+    if (val == true && mounted) {
       final navigator = Navigator.of(context);
       showLoadingDialog(context);
       await databaseHelper.deleteTransactionsWhere(
@@ -1340,7 +1340,7 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
         title: 'Schedule',
         message: 'Add ${_selectedTransactionIds.length} to automated?',
         btnText: 'Add');
-    if (val == true) {
+    if (val == true && mounted) {
       final navigator = Navigator.of(context);
       showLoadingDialog(context);
       await TransactionController()
@@ -1639,7 +1639,7 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
                                 'Delete $numberOfItems items?',
                               );
 
-                              if (!delete) return;
+                              if (!delete || !context.mounted) return;
 
 // Build parameterized WHERE clause pieces and args
                               final List<String> whereParts = [];

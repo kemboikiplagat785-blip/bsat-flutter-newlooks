@@ -325,6 +325,7 @@ class _ForwardSmsPageState extends State<ForwardSmsPage> {
                                                     "Error updating paused state: $e");
                                               }
                                               _getData();
+                                              if (!context.mounted) return;
                                               ScaffoldMessenger.of(context)
                                                   .showSnackBar(
                                                 SnackBar(
@@ -349,7 +350,9 @@ class _ForwardSmsPageState extends State<ForwardSmsPage> {
                                                       ) ??
                                                       false;
 
-                                              if (!delete) return;
+                                              if (!delete || !context.mounted) {
+                                                return;
+                                              }
                                               showLoadingDialog(context);
                                               await _sqliteService.deleteWhere(
                                                 'forwarded',
@@ -357,7 +360,9 @@ class _ForwardSmsPageState extends State<ForwardSmsPage> {
                                                 [forward['id']],
                                               );
                                               _getData();
-                                              Navigator.pop(context);
+                                              if (context.mounted) {
+                                                Navigator.pop(context);
+                                              }
                                             },
                                           ),
                                         ],
@@ -631,6 +636,7 @@ class _ForwardSmsPageState extends State<ForwardSmsPage> {
                 } else {
                   await _addToForwardedDB();
                 }
+                if (!context.mounted) return;
                 Navigator.pop(context);
                 Navigator.pop(context);
                 showSuccessDialog(context,

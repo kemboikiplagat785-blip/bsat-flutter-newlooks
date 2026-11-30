@@ -629,7 +629,7 @@ class _OffersPageState extends State<OffersPage> {
                                   );
                                 }
 
-                                if (mounted) {
+                                if (context.mounted) {
                                   showSuccessDialog(
                                     context,
                                     text: 'Deleted offers successfully',

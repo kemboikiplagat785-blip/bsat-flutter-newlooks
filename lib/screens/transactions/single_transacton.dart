@@ -321,7 +321,7 @@ class _SingleTransactionPageState extends State<SingleTransactionPage> {
                                           );
                                         },
                                       );
-                                      if (!mounted) return;
+                                      if (!context.mounted) return;
                                       ScaffoldMessenger.of(context)
                                           .showSnackBar(
                                         SnackBar(
@@ -355,6 +355,7 @@ class _SingleTransactionPageState extends State<SingleTransactionPage> {
                                           await TransactionController()
                                               .changeBlackListStatus(
                                                   _details['number']);
+                                      if (!mounted || !context.mounted) return;
                                       setState(() {
                                         _isBlacklisted = nowBlacklisted;
                                       });
@@ -613,7 +614,7 @@ class _SingleTransactionPageState extends State<SingleTransactionPage> {
                                       status,
                                     );
 
-                                    if (!mounted) return;
+                                    if (!mounted || !context.mounted) return;
 
                                     showSuccessDialog(context,
                                         text: 'Category changed to $status');
@@ -861,12 +862,12 @@ class _SingleTransactionPageState extends State<SingleTransactionPage> {
                               ),
                               toolButton(
                                 () async {
-                                  String? senderDeviceName =
-                                      await SharedPreferencesService()
-                                          .getDeviceName();
                                   final currentContext = context;
                                   final navigator =
                                       Navigator.of(currentContext);
+                                  String? senderDeviceName =
+                                      await SharedPreferencesService()
+                                          .getDeviceName();
                                   final device = await navigator.push(
                                       MaterialPageRoute(
                                           builder: (context) =>
@@ -884,7 +885,8 @@ class _SingleTransactionPageState extends State<SingleTransactionPage> {
                                           'Do you want to forward this transaction to ${device['device_name']} ?',
                                     );
 
-                                    if (confirmed ?? false) {
+                                    if ((confirmed ?? false) &&
+                                        currentContext.mounted) {
                                       showLoadingDialog(currentContext);
                                     } else {
                                       return;
@@ -1106,6 +1108,7 @@ class _SingleTransactionPageState extends State<SingleTransactionPage> {
                                 () async {
                                   await showSuccessDialog(context,
                                       text: "Forwarding to 334");
+                                  if (!context.mounted) return;
                                   await tillDoneDialogue(
                                       context, Text("Reversing message"),
                                       () async {

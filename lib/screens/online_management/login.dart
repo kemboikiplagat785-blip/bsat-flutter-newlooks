@@ -308,6 +308,7 @@ class _LoginPageState extends State<LoginPage> {
           password: password,
         );
 
+        if (!mounted) return;
         Navigator.of(context).pop(); // Close loading dialog
 
         if (result['success']) {
@@ -327,6 +328,7 @@ class _LoginPageState extends State<LoginPage> {
           );
         }
       } catch (error) {
+        if (!mounted) return;
         Navigator.of(context).pop();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Error: ${error.toString()}')),

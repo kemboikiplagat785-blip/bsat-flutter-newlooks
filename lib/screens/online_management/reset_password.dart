@@ -82,12 +82,13 @@ class _ResetPasswordPageState extends State<ResetPasswordPage> {
                   email: widget.email, // Provide the email associated with the account
                   resetToken: widget.resetToken,
                 );
+                if (!context.mounted) return;
 
                 if (response['success']) {
                   // Navigate to login or home page after successful reset
                   await showSuccessDialog(context, text: "Password reset successful. Log in to continue");
                   // Navigator.of(context).popUntil((route) => route.isFirst);
-                  Navigator.pop(context);
+                  if (context.mounted) Navigator.pop(context);
                 } else {
                   setState(() {
                     error = response['message'] ?? 'Password reset failed';

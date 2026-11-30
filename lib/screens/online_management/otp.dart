@@ -220,6 +220,7 @@ class _OtpVerificationPageState extends State<OtpVerificationPage> {
       //print('Verifying OTP: $otp for email: $email');
 
       final result = await AuthService().verifyOTP(email: email, otp: otp);
+      if (!mounted) return;
 
       if (result['success']) {
         // OTP verified successfully

@@ -101,7 +101,8 @@ class _OnlineManagementScreenState extends State<OnlineManagementScreen> {
     myDeviceName =
         await SharedPreferencesService().getDeviceName() ?? "Unknown Device";
 
-    if (!isSignedIn && mounted) {
+    if (!mounted) return;
+    if (!isSignedIn) {
       // Navigate to login if not signed in
       Navigator.of(context).pushReplacement(
         CupertinoPageRoute(
@@ -218,7 +219,7 @@ class _OnlineManagementScreenState extends State<OnlineManagementScreen> {
             ) ??
             false;
 
-        if (!confirmed) return;
+        if (!confirmed || !context.mounted) return;
         showLoadingDialog(
           context,
           text: "Signing out...",
@@ -226,6 +227,7 @@ class _OnlineManagementScreenState extends State<OnlineManagementScreen> {
 
         await AuthService().logout();
 
+        if (!context.mounted) return;
         Navigator.of(context).popUntil((route) => route.isFirst);
       },
       child: Container(

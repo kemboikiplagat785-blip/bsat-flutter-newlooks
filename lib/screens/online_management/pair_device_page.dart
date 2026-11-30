@@ -89,7 +89,7 @@ class _PairDevicePageState extends State<PairDevicePage> {
       if (response['success']) {
         if (mounted) {
           await showSuccessDialog(context, text: "Pairing request sent!");
-          Navigator.of(context).pop();
+          if (mounted) Navigator.of(context).pop();
         }
       } else {
         if (mounted) {

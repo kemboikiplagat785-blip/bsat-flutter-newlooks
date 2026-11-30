@@ -420,7 +420,7 @@ class _SyncDataPageState extends State<SyncDataPage> {
                 subtitle: "Save all clients to a CSV file.",
                 onTap: () async {
                   String path = await FileService.downloadClientsToCsv();
-                  if (path.isNotEmpty && mounted) {
+                  if (path.isNotEmpty && context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(content: Text('Saved to $path')),
                     );
@@ -439,7 +439,7 @@ class _SyncDataPageState extends State<SyncDataPage> {
                   print("Exporting clients to VCF...");
                   String path = await FileService.downloadClientsToVcf();
                   print(path);
-                  if (path.isNotEmpty && mounted) {
+                  if (path.isNotEmpty && context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(content: Text('Saved to $path')),
                     );
@@ -456,7 +456,7 @@ class _SyncDataPageState extends State<SyncDataPage> {
                 subtitle: "Save all clients to a JSON file.",
                 onTap: () async {
                   String path = await FileService.downloadClientsToJson();
-                  if (path.isNotEmpty && mounted) {
+                  if (path.isNotEmpty && context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(content: Text('Saved to $path')),
                     );

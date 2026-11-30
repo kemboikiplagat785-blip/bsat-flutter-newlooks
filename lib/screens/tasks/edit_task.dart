@@ -539,7 +539,7 @@ class _EditTaskPageState extends State<EditTaskPage> {
                                         context, widget.taskId, 'tasks')
                                     .then(
                                   (value) {
-                                    Navigator.pop(context);
+                                    if (context.mounted) Navigator.pop(context);
                                   },
                                 );
                               },
@@ -554,11 +554,14 @@ class _EditTaskPageState extends State<EditTaskPage> {
                         onPressed: () async {
                           await _checkAndSave().then((value) {
                             // debugPrint('$value');
+                            if (!context.mounted) return;
                             if (value) {
                               showSuccessDialog(context,
                                       text: 'Saved Sucessfully')
                                   .then(
-                                (value) => Navigator.pop(context),
+                                (value) {
+                                  if (context.mounted) Navigator.pop(context);
+                                },
                               );
                             } else {
                               showErrorDialog(

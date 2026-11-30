@@ -16,6 +16,8 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+    # Vendored third-party packages: not our code, so their lints are noise.
+    - packages/**
 include: package:flutter_lints/flutter.yaml
 
 linter:
