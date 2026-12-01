@@ -88,6 +88,8 @@ class TransactionController {
   static const String _pausedForwardingReply =
       'Paired device forwarding is configured but currently on pause. '
       'Will retry after initiation play';
+  static const String _bsatPausedReply =
+      'BSAT was paused on this phone. Retry it from History when you resume.';
   static const Duration _pausedOfferResumeClaimLease = Duration(seconds: 60);
   static const Duration _forwardingSubmissionClaimLease = Duration(minutes: 2);
   final PhoneService _phoneService;
@@ -1470,6 +1472,31 @@ class TransactionController {
         debugPrint(
             'AI SMS: read Ksh $amount (code ${mpesaCode.isEmpty ? '-' : mpesaCode})');
       }
+    }
+
+    // BSAT paused on this phone (Home → Pause BSAT): keep the payment as
+    // Paused, without dialing or forwarding it. Jobs from a paired phone and
+    // retries the user starts still run; top-up parts follow their payment.
+    if (forwardingJobId == null &&
+        retryTransactionId == null &&
+        parentTransactionId == null &&
+        await _sharedPreferencesService.isBsatPaused()) {
+      debugPrint('BSAT PAUSED: kept $mpesaCode (Ksh $amount) as Paused');
+      if (number >= 100000000) {
+        await _sendPausedReply(number, name, amount, mpesaCode);
+      }
+      return dontProcess(
+        smsMessage.body ?? '',
+        mpesaCode,
+        number,
+        '',
+        amount,
+        -1,
+        status: TransactionStatuses.paused,
+        reply: _bsatPausedReply,
+        canRetry: false,
+        source: name,
+      );
     }
 
     Client client = Client.fromMpesaMessage(smsMessage.body ?? "");
@@ -6300,7 +6327,10 @@ class TransactionController {
     await _resumeReservedAlternativeRequests();
     await _recoverSuccessfulPendingAlternativeResults();
     await _retryPendingForwardedAlternativeResults();
-    await _resumeEligiblePausedOfferTransactions();
+    // A paused offer coming back on must not dial while BSAT is paused.
+    if (!isAutoRetrying || !await _sharedPreferencesService.isBsatPaused()) {
+      await _resumeEligiblePausedOfferTransactions();
+    }
 
     // Alternative routing has its own delay and must not be blocked by normal
     // retry settings or the offer-change guard.
@@ -6309,7 +6339,10 @@ class TransactionController {
     bool mightHaveChanged =
         await _sharedPreferencesService.getOffersMightHaveChanged() ?? false;
 
-    if (isAutoRetrying && mightHaveChanged) {
+    // Paused: deliveries already handed to a paired phone (above) finish,
+    // but nothing new is dialed by itself.
+    if (isAutoRetrying &&
+        (mightHaveChanged || await _sharedPreferencesService.isBsatPaused())) {
       return;
     }
 

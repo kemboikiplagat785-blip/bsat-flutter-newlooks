@@ -2,6 +2,7 @@ import 'package:bsat/utils/permission_request.dart';
 import 'dart:async';
 
 import 'package:bsat/controllers/transaction_controller.dart';
+import 'package:bsat/services/app_alerts/app_alert_service.dart';
 import 'package:bsat/services/background_service.dart';
 import 'package:bsat/services/payments.dart';
 import 'package:bsat/services/phone_service.dart';
@@ -39,6 +40,10 @@ class DashboardViewModel extends ChangeNotifier {
   bool hasActiveSubscription = true;
   bool autoRetry = true;
   bool offersMightHaveChanged = false;
+
+  /// When BSAT was paused on this phone; null while it runs.
+  DateTime? bsatPausedAt;
+  bool bsatPaused = false;
 
   // Financials
   String airtimeBalance = '...';
@@ -111,6 +116,8 @@ class DashboardViewModel extends ChangeNotifier {
     final tokenBal = await _sharedPreferencesService.getDeliveryTokens() ?? 0;
     offersMightHaveChanged =
         await _sharedPreferencesService.getOffersMightHaveChanged() ?? false;
+    bsatPaused = await _sharedPreferencesService.isBsatPaused();
+    bsatPausedAt = await _sharedPreferencesService.bsatPausedAt();
 
     autoRetry = (await _sharedPreferencesService.canAutoRetrySms() ?? true) ||
         (await _sharedPreferencesService.canAutoRetryData() ?? false);
@@ -215,6 +222,14 @@ class DashboardViewModel extends ChangeNotifier {
     await _sharedPreferencesService.setOffersMightHaveChanged(false);
     offersMightHaveChanged = false;
     notifyListeners();
+  }
+
+  /// Pauses or resumes BSAT on this phone only. Pausing also stops an alarm
+  /// that is ringing: nothing should ring while BSAT is off.
+  Future<void> setBsatPaused(bool paused) async {
+    await _sharedPreferencesService.setBsatPaused(paused);
+    if (paused) await AppAlertService.instance.dismissActive();
+    await reload();
   }
 
   Future<void> setAppActive(bool isActive) async {

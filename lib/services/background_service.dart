@@ -131,8 +131,13 @@ void onStart(ServiceInstance serviceInstance) async {
             }
           }
 
+          // Paused on this phone (Home → Pause BSAT): nothing that dials or
+          // rings runs by itself. Uploads, shop reports and gifts still run.
+          final paused = await sharedPreferencesService.isBsatPaused();
+
           // check if time between midnight and midnight + retryAfter (seconds)
-          if (DateTime.now().hour == 0 &&
+          if (!paused &&
+              DateTime.now().hour == 0 &&
               DateTime.now().minute == 0 &&
               DateTime.now().second <= retryAfter) {
             if ((await sharedPreferencesService.getAutoScheduleFailed() ??
@@ -146,9 +151,10 @@ void onStart(ServiceInstance serviceInstance) async {
           // Payment SMS still unprocessed after the user's auto-retry delay
           // (20 minutes by default; red in Check transactions); checked once
           // a minute.
-          if (lastUnprocessedSmsCheck == null ||
-              now.difference(lastUnprocessedSmsCheck!) >=
-                  const Duration(minutes: 1)) {
+          if (!paused &&
+              (lastUnprocessedSmsCheck == null ||
+                  now.difference(lastUnprocessedSmsCheck!) >=
+                      const Duration(minutes: 1))) {
             lastUnprocessedSmsCheck = now;
             try {
               final result = await UnprocessedSmsRetry().runInBackground();
@@ -166,19 +172,23 @@ void onStart(ServiceInstance serviceInstance) async {
           } catch (e) {
             log.warn('Shop order reporting failed: $e');
           }
-          await transactionController.checkSkipped();
-          await transactionController.runScheduled();
+          if (!paused) {
+            await transactionController.checkSkipped();
+            await transactionController.runScheduled();
 
-          // App alerts: accessibility, units, network and airtime checks
-          // that are due (Settings → App Alert Notifications). Never throws.
-          await AppAlertService.instance.tick();
+            // App alerts: accessibility, units, network and airtime checks
+            // that are due (Settings → App Alert Notifications). Never throws.
+            await AppAlertService.instance.tick();
+          }
 
           // A plan or token pack another paired phone bought for this one.
           await MpesaService().applyGiftsIfDue();
 
           serviceInstance.setForegroundNotificationInfo(
-            title: 'BSAT Active',
-            content: 'Working in the background',
+            title: paused ? 'BSAT Paused' : 'BSAT Active',
+            content: paused
+                ? 'Payments are kept as Paused. Open BSAT to resume.'
+                : 'Working in the background',
           );
         }
       }

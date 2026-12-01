@@ -18,6 +18,7 @@ No new npm packages are needed (uses `express`, `jsonwebtoken`, `mysql2` already
 | `daraja.js` | Safaricom client: OAuth token, STK push, STK query |
 | `secrets.js` | AES-256-GCM encryption of agents' Daraja keys |
 | `plans.js` | Server-side plan and token-pack prices (must match `kSubscriptionTiers` and `kTokens` in the app) |
+| `daily_report.js` | E-mails yesterday's Till income every morning (see *Daily till report*) |
 | `migration.sql` | Creates `mpesa_payments` and `agent_mpesa_config` |
 | `.env.example` | Settings to add to the server's `.env` |
 
@@ -154,6 +155,58 @@ STK payments land in the **Till**. B2C pays from a **B2C shortcode** (Bulk Disbu
 cPanel note: Passenger may stop an idle Node app. The scheduler catches up the next time the app wakes
 (any request), so a missed hour only delays a payout. To be exact, add a cPanel cron job every
 15 minutes: `curl -s -X POST -H "X-Admin-Token: <token>" https://api.bsat.co.ke/api/mpesa/earnings/run`.
+
+## Daily till report
+
+`daily_report.js` e-mails what BSAT's Till received the day before (00:00 to 23:59 Kenyan time) to
+up to 10 people, about 30 minutes after midnight. Example e-mail:
+
+```
+Subject: BSAT Till 2026-11-30: KES 4,870
+
+BSAT Till report for Monday 30 November 2026, 00:00 to 23:59
+
+Total received in the Till: KES 4,870
+BSAT income (plans + tokens): KES 4,420 (+KES 310 on the day before)
+
+Plans: 23 payments, KES 4,240
+  Offline 1 day: 9 x, KES 90
+  Online 5 days: 14 x, KES 1,400
+  ...
+Token packs: 6 payments, KES 180
+Shop sales for agents: 3 payments, KES 450 (owed to the agents)
+
+BSAT income this month so far: KES 96,300
+```
+
+Only `paid` payments count, by the day the PIN prompt was sent (the same rule as the earnings split).
+Shop sales paid into BSAT's Till for agents are listed apart because that money is owed to them.
+
+Setup:
+
+1. Create a mailbox for sending, e.g. `reports@bsat.co.ke` (cPanel -> *Email Accounts*). Its
+   *Connect Devices* page shows the SMTP server and port.
+2. In the API folder run `npm install nodemailer` (cPanel -> *Setup Node.js App* -> *Run NPM Install*
+   after adding `"nodemailer": "^6.9.0"` to `package.json`).
+3. Run `migration.sql` again (adds `daily_reports`).
+4. Add the `DAILY_REPORT_*` and `SMTP_*` values from `.env.example`, with `DAILY_REPORT_ENABLED=1`,
+   and set `EARNINGS_ADMIN_TOKEN` if it is not set yet. Restart.
+5. Test now (sends yesterday's report even if it was sent already):
+   ```
+   curl -X POST -H "X-Admin-Token: <EARNINGS_ADMIN_TOKEN>" https://api.bsat.co.ke/api/mpesa/report/daily/send
+   ```
+
+Each day is sent once; a failed send is retried every 15 minutes, up to 3 times. If the server was
+asleep, missed days (up to 7) are sent when it wakes. To stop the reports, set `DAILY_REPORT_ENABLED=0`
+and restart. The same cPanel cron job as for the earnings split keeps it on time:
+`curl -s -X POST -H "X-Admin-Token: <token>" https://api.bsat.co.ke/api/mpesa/report/daily/run`.
+
+| Method & path | Auth | Purpose |
+|---|---|---|
+| `GET  /api/mpesa/report/daily/preview?date=YYYY-MM-DD` | `X-Admin-Token` | The report for a day (default yesterday; today = so far), not sent |
+| `POST /api/mpesa/report/daily/send` `{date}` | `X-Admin-Token` | E-mail a day's report now (default yesterday) |
+| `GET  /api/mpesa/report/daily` | `X-Admin-Token` | Last 30 reports and whether they were sent |
+| `POST /api/mpesa/report/daily/run` | `X-Admin-Token` | Run the scheduler now |
 
 ## Shop orders for another number
 

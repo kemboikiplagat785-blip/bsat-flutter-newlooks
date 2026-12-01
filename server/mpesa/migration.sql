@@ -144,3 +144,17 @@ ALTER TABLE mpesa_payments
   ADD COLUMN IF NOT EXISTS for_device_id INT NULL AFTER user_id,     -- devices.id
   ADD COLUMN IF NOT EXISTS for_user_id INT NULL AFTER for_device_id, -- that phone's account
   ADD INDEX IF NOT EXISTS idx_for_user_status (for_user_id, status);
+
+-- ---------------------------------------------------------------------------
+-- v8: daily Till report (daily_report.js). One row per Kenyan day e-mailed.
+CREATE TABLE IF NOT EXISTS daily_reports (
+  report_date DATE PRIMARY KEY,            -- the Kenyan day reported (00:00-23:59)
+  status ENUM('sending', 'sent', 'failed') NOT NULL,
+  attempts INT NOT NULL DEFAULT 0,
+  claim_id CHAR(36) NOT NULL,              -- the server process sending it
+  income_total INT NULL,                   -- plans + token packs
+  till_total INT NULL,                     -- plus shop sales collected for agents
+  error VARCHAR(255) NULL,
+  sent_at_millis BIGINT NULL,
+  updated_at_millis BIGINT NOT NULL
+);

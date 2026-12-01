@@ -34,6 +34,40 @@ class SharedPreferencesService {
     // return true;
   }
 
+  /// Pause BSAT on this phone only (Home and Settings). While paused, new
+  /// payments are kept as Paused and nothing runs by itself: no auto-retry,
+  /// scheduled tasks or alarms. Not synced to other phones.
+  static const _bsatPausedKey = 'bsat_paused';
+  static const _bsatPausedAtKey = 'bsat_paused_at';
+
+  Future<bool> isBsatPaused() async {
+    final prefs = await SharedPreferences.getInstance();
+    // The background service and SMS handler run in other isolates.
+    await prefs.reload();
+    return prefs.getBool(_bsatPausedKey) ?? false;
+  }
+
+  /// When BSAT was paused, or null when it is running.
+  Future<DateTime?> bsatPausedAt() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    if (!(prefs.getBool(_bsatPausedKey) ?? false)) return null;
+    final ms = prefs.getInt(_bsatPausedAtKey);
+    return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  Future<void> setBsatPaused(bool paused) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    await prefs.setBool(_bsatPausedKey, paused);
+    if (paused) {
+      await prefs.setInt(
+          _bsatPausedAtKey, DateTime.now().millisecondsSinceEpoch);
+    } else {
+      await prefs.remove(_bsatPausedAtKey);
+    }
+  }
+
   Future<bool?> getCostAware() async {
     SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.reload();

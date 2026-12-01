@@ -730,5 +730,8 @@ module.exports = (db, JWT_SECRET, options = {}) => {
   // Automatic 4:3:3 (or any) split of BSAT's income at the end of each week/month.
   require('./earnings')(db, router, { normalizePhone });
 
+  // E-mails yesterday's Till income (00:00-23:59 Kenyan time) every morning.
+  require('./daily_report')(db, router);
+
   return router;
 };

@@ -78,6 +78,42 @@ class _DashBoardPageState extends State<DashBoardPage>
         .then((value) => vm.reload());
   }
 
+  /// "21:04", or "Mon 21:04" when it was not today.
+  static String _pausedSince(DateTime at) {
+    final now = DateTime.now();
+    final hm = '${at.hour.toString().padLeft(2, '0')}:'
+        '${at.minute.toString().padLeft(2, '0')}';
+    final today = at.year == now.year &&
+        at.month == now.month &&
+        at.day == now.day;
+    if (today) return hm;
+    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    return '${days[at.weekday - 1]} ${at.day}/${at.month} $hm';
+  }
+
+  Future<void> _togglePause(DashboardViewModel vm) async {
+    if (vm.bsatPaused) {
+      await vm.setBsatPaused(false);
+      if (!mounted) return;
+      showSuccessDialog(context,
+          text: 'BSAT resumed. Payments kept as Paused are in History, '
+              'ready to retry.');
+      return;
+    }
+    final confirmed = await showConfirmDeleteDialog(
+      context,
+      title: 'Pause BSAT on this phone?',
+      message: 'Until you resume:\n'
+          '- New payments are not dialed or forwarded. They are kept in '
+          'History as Paused and the customer gets your Paused reply.\n'
+          '- Auto-retry, scheduled tasks and alarms stop.\n\n'
+          'Other phones are not affected.',
+      btnText: 'Pause',
+    );
+    if (confirmed != true) return;
+    await vm.setBsatPaused(true);
+  }
+
   @override
   Widget build(BuildContext context) {
     return ChangeNotifierProvider<DashboardViewModel>.value(
@@ -119,6 +155,26 @@ class _DashBoardPageState extends State<DashBoardPage>
                           ),
                         ),
                         const SizedBox(width: 12),
+                        IconButton(
+                          tooltip: vm.bsatPaused ? 'Resume BSAT' : 'Pause BSAT',
+                          onPressed: () => _togglePause(vm),
+                          style: IconButton.styleFrom(
+                            backgroundColor: vm.bsatPaused
+                                ? kWarningColor
+                                : theme.cardColor,
+                            foregroundColor: vm.bsatPaused
+                                ? Colors.white
+                                : theme.colorScheme.primary,
+                            minimumSize: const Size(44, 44),
+                            side: BorderSide(color: hairlineColor(context)),
+                          ),
+                          icon: Icon(
+                              vm.bsatPaused
+                                  ? CupertinoIcons.play_fill
+                                  : CupertinoIcons.pause_fill,
+                              size: 22),
+                        ),
+                        const SizedBox(width: 8),
                         IconButton(
                           tooltip: 'How to use BSAT',
                           onPressed: () => Navigator.of(context)
@@ -168,6 +224,16 @@ class _DashBoardPageState extends State<DashBoardPage>
                                 vm.reload();
                               },
                             ),
+                          ),
+                        if (vm.bsatPaused)
+                          appPausedButton(
+                            context,
+                            text: vm.bsatPausedAt == null
+                                ? 'BSAT is paused. Tap to resume'
+                                : 'BSAT paused since '
+                                    '${_pausedSince(vm.bsatPausedAt!)}. '
+                                    'Tap to resume',
+                            onTap: () => _togglePause(vm),
                           ),
                         if (!vm.hasActiveSubscription) noBalanceButton(context),
                         if (vm.offersMightHaveChanged)
