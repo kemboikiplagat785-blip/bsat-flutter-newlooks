@@ -1,6 +1,7 @@
 import 'package:bsat/screens/dialpad.dart';
 import 'package:bsat/screens/foward_sms.dart';
 import 'package:bsat/screens/home/home.dart';
+import 'package:bsat/screens/messaging/bulk_sms.dart';
 import 'package:bsat/screens/online_management/lan/lan_management.dart';
 import 'package:bsat/screens/online_management/online_management.dart';
 import 'package:bsat/screens/replies/replies.dart';
@@ -66,6 +67,16 @@ class _ToolsPageState extends State<ToolsPage> {
                 onTap: () => _open(const RepliesPage()),
                 icon: const Icon(CupertinoIcons.chat_bubble_text_fill,
                     color: kIndigoColor),
+              ),
+              const SizedBox(height: 28),
+              sectionHeader('Messaging'),
+              buttonDescriptive(
+                context,
+                title: 'Send one message to your new or old clients',
+                subtitle: 'Bulk SMS',
+                onTap: () => _open(const BulkSmsPage()),
+                icon: const Icon(CupertinoIcons.chat_bubble_2_fill,
+                    color: kPrimaryColor),
               ),
               const SizedBox(height: 28),
               sectionHeader('Forwarding messages'),

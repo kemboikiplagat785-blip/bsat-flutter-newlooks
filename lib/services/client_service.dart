@@ -77,10 +77,11 @@ class ClientService {
   // Get client by phone number
   Future<Client?> getClientByPhone(String phoneNumber) async {
     await _ensureAlternativePhoneNumberColumn();
+    // Clients are saved as 07XXXXXXXX; callers may pass 712345678 or 2547...
     final maps = await _sqliteService.queryCustom(
       'clients',
       'phoneNumber = ?',
-      [phoneNumber],
+      [Client.formatPhone(phoneNumber)],
     );
     if (maps.isNotEmpty) {
       return Client.fromMap(maps.first);

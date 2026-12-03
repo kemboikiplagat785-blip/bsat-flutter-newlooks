@@ -31,6 +31,10 @@ class _ConfirmTransactionsPageState extends State<ConfirmTransactionsPage> {
   /// Message keys currently being retried, to block double taps.
   final Set<String> _retrying = {};
 
+  /// Selection mode, for deleting several messages at once.
+  bool _selecting = false;
+  final Set<String> _selected = {};
+
   final _service = UnprocessedSmsRetry();
 
   /// When each shown message was auto-retried (by this screen or the
@@ -137,8 +141,7 @@ class _ConfirmTransactionsPageState extends State<ConfirmTransactionsPage> {
           void submit() {
             final value = int.tryParse(controller.text.trim());
             if (value == null || value < min || value > max) {
-              setDialogState(
-                  () => error = 'Enter a number from $min to $max');
+              setDialogState(() => error = 'Enter a number from $min to $max');
               return;
             }
             Navigator.of(context).pop(value);
@@ -213,6 +216,9 @@ class _ConfirmTransactionsPageState extends State<ConfirmTransactionsPage> {
       if (!mounted) return;
       setState(() {
         _items = mapped;
+        // Drop selections for messages no longer shown.
+        final keys = mapped.map((e) => e.key).toSet();
+        _selected.removeWhere((k) => !keys.contains(k));
         _autoRetried = autoRetried;
         _error = null;
         _loading = false;
@@ -245,15 +251,67 @@ class _ConfirmTransactionsPageState extends State<ConfirmTransactionsPage> {
   }
 
   /// Deletes [item] from this list after asking. Undo is offered.
-  Future<void> _deleteOne(UnprocessedSmsItem item) async {
+  Future<void> _deleteOne(UnprocessedSmsItem item) => _deleteItems([item]);
+
+  void _startSelecting([UnprocessedSmsItem? first]) {
+    setState(() {
+      _selecting = true;
+      if (first != null) _selected.add(first.key);
+    });
+  }
+
+  void _stopSelecting() {
+    setState(() {
+      _selecting = false;
+      _selected.clear();
+    });
+  }
+
+  void _toggleSelected(UnprocessedSmsItem item) {
+    setState(() {
+      if (!_selected.remove(item.key)) _selected.add(item.key);
+    });
+  }
+
+  bool get _allSelected =>
+      _items.isNotEmpty && _items.every((e) => _selected.contains(e.key));
+
+  void _toggleSelectAll() {
+    setState(() {
+      if (_allSelected) {
+        _selected.clear();
+      } else {
+        _selected.addAll(_items.map((e) => e.key));
+      }
+    });
+  }
+
+  Future<void> _deleteSelected() async {
+    // Messages being processed right now are left alone.
+    final items = _items
+        .where((e) => _selected.contains(e.key) && !_retrying.contains(e.key))
+        .toList();
+    if (items.isEmpty) return;
+    final deleted = await _deleteItems(items);
+    if (deleted && mounted) _stopSelecting();
+  }
+
+  /// Deletes [items] from this list after asking. Undo is offered. Returns
+  /// true if they were deleted.
+  Future<bool> _deleteItems(List<UnprocessedSmsItem> items) async {
+    final single = items.length == 1;
+    final anyUnmatched = items.any((e) => e.unmatched);
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Delete this message?'),
+        title: Text(single
+            ? 'Delete this message?'
+            : 'Delete ${items.length} messages?'),
         content: Text(
-          '${item.unmatched ? 'It will not be processed or auto-retried. ' : ''}'
-          'It is removed from Check transactions only: the SMS stays in your '
-          'inbox and History is not changed.',
+          '${anyUnmatched ? (single ? 'It will not be processed or auto-retried. ' : 'Unprocessed ones will not be processed or auto-retried. ') : ''}'
+          '${single ? 'It is' : 'They are'} removed from Check transactions '
+          'only: the SMS stay${single ? 's' : ''} in your inbox and History '
+          'is not changed.',
         ),
         actions: [
           TextButton(
@@ -267,25 +325,31 @@ class _ConfirmTransactionsPageState extends State<ConfirmTransactionsPage> {
         ],
       ),
     );
-    if (ok != true || !mounted) return;
-    await _service.dismiss([item]);
-    if (!mounted) return;
-    setState(() => _items.removeWhere((e) => e.key == item.key));
+    if (ok != true || !mounted) return false;
+    await _service.dismiss(items);
+    if (!mounted) return true;
+    final keys = items.map((e) => e.key).toSet();
+    setState(() {
+      _items.removeWhere((e) => keys.contains(e.key));
+      _selected.removeAll(keys);
+    });
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
-        content: const Text('Message deleted'),
+        content: Text(
+            single ? 'Message deleted' : '${items.length} messages deleted'),
         // A SnackBar with an action persists by default; let it time out.
         persist: false,
         duration: const Duration(seconds: 5),
         action: SnackBarAction(
           label: 'Undo',
           onPressed: () async {
-            await _service.restore([item]);
+            await _service.restore(items);
             if (mounted) await _reload(silent: true);
           },
         ),
       ));
+    return true;
   }
 
   Future<void> _retryOne(UnprocessedSmsItem item) async {
@@ -438,237 +502,293 @@ class _ConfirmTransactionsPageState extends State<ConfirmTransactionsPage> {
   Widget build(BuildContext context) {
     final unprocessedCount = _items.where((e) => e.unmatched).length;
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Check transactions')),
-      body: Column(
-        children: [
-          Padding(
-            padding: kPagePaddingInsets,
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                OutlinedButton(
-                  onPressed: () => _pickDateTime(isStart: true),
-                  child: Text(
-                      'From: ${getNormalDate(_start)} ${getNormalTime(_start)}'),
-                ),
-                OutlinedButton(
-                  onPressed: () => _pickDateTime(isStart: false),
-                  child: Text(_endPinned
-                      ? 'To: ${getNormalDate(_end)} ${getNormalTime(_end)}'
-                      : 'To: Now'),
-                ),
-                if (_endPinned)
-                  IconButton(
-                    tooltip: 'Set end time to now',
-                    onPressed: _loading ? null : _unpinEnd,
-                    icon: const Icon(Icons.close),
-                  ),
-                FilledButton.icon(
-                  onPressed: (_loading ||
-                          _retryingAll ||
-                          _autoRetrying ||
-                          unprocessedCount == 0)
-                      ? null
-                      : _retryAllUnprocessed,
-                  icon: _retryingAll
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.refresh),
-                  label: Text('Retry all unprocessed ($unprocessedCount)'),
-                ),
-                FilledButton(
-                  onPressed: (_loading || _retryingAll) ? null : _reload,
-                  child: const Text('Refresh'),
-                ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Switch(
-                      value: _autoRetryEnabled,
-                      onChanged: _setAutoRetryEnabled,
-                    ),
-                    TextButton.icon(
-                      onPressed: _editAutoRetryMinutes,
-                      icon: const Icon(Icons.edit, size: 16),
-                      label: Text('Auto-retry after $_autoRetryMinutes min'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          if (_loading)
-            const Expanded(child: Center(child: CircularProgressIndicator()))
-          else if (_error != null)
-            Expanded(
-              child: Center(
-                child: Padding(
-                  padding: kPagePaddingInsets,
-                  child: Text(
-                    _error!,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.red),
-                  ),
-                ),
-              ),
-            )
-          else if (_items.isEmpty)
-            const Expanded(
-              child: Center(
-                child: Text('No received messages in this period'),
-              ),
-            )
-          else
-            Expanded(
-              child: ListView.separated(
-                padding: kPagePaddingInsets,
-                itemCount: _items.length,
-                separatorBuilder: (_, __) => const SizedBox(height: 8),
-                itemBuilder: (context, i) {
-                  final item = _items[i];
-                  final unmatched = item.unmatched;
-                  final busy = _retrying.contains(item.key);
-                  // Red: not processed. Green: processed successfully.
-                  // Purple: processed, then deleted from History.
-                  // No border: processed with any other outcome.
-                  final borderColor = unmatched
-                      ? Colors.red
-                      : item.deleted
-                          ? kDeletedTransactionColor
-                          : item.successful
-                              ? Colors.green
-                              : Colors.transparent;
-                  final message = item.message;
+    final canSelect = !_loading && _items.isNotEmpty;
 
-                  return Container(
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).cardColor,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: borderColor,
-                        width: borderColor == Colors.transparent ? 0 : 1.8,
-                      ),
+    return PopScope(
+      // Back leaves selection mode first.
+      canPop: !_selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selecting) _stopSelecting();
+      },
+      child: Scaffold(
+        appBar: _selecting
+            ? AppBar(
+                leading: IconButton(
+                  tooltip: 'Cancel selection',
+                  onPressed: _stopSelecting,
+                  icon: const Icon(Icons.close),
+                ),
+                title: Text('${_selected.length} selected'),
+                actions: [
+                  IconButton(
+                    tooltip: _allSelected ? 'Deselect all' : 'Select all',
+                    onPressed: _items.isEmpty ? null : _toggleSelectAll,
+                    icon:
+                        Icon(_allSelected ? Icons.deselect : Icons.select_all),
+                  ),
+                  IconButton(
+                    tooltip: 'Delete selected',
+                    onPressed: _selected.isEmpty || _retryingAll
+                        ? null
+                        : _deleteSelected,
+                    icon: const Icon(CupertinoIcons.delete, color: kErrorColor),
+                  ),
+                ],
+              )
+            : AppBar(
+                title: const Text('Check transactions'),
+                actions: [
+                  IconButton(
+                    tooltip: 'Select messages',
+                    onPressed: canSelect ? () => _startSelecting() : null,
+                    icon: const Icon(Icons.checklist),
+                  ),
+                ],
+              ),
+        body: Column(
+          children: [
+            Padding(
+              padding: kPagePaddingInsets,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  OutlinedButton(
+                    onPressed: () => _pickDateTime(isStart: true),
+                    child: Text(
+                        'From: ${getNormalDate(_start)} ${getNormalTime(_start)}'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => _pickDateTime(isStart: false),
+                    child: Text(_endPinned
+                        ? 'To: ${getNormalDate(_end)} ${getNormalTime(_end)}'
+                        : 'To: Now'),
+                  ),
+                  if (_endPinned)
+                    IconButton(
+                      tooltip: 'Set end time to now',
+                      onPressed: _loading ? null : _unpinEnd,
+                      icon: const Icon(Icons.close),
                     ),
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  FilledButton.icon(
+                    onPressed: (_loading ||
+                            _retryingAll ||
+                            _autoRetrying ||
+                            unprocessedCount == 0)
+                        ? null
+                        : _retryAllUnprocessed,
+                    icon: _retryingAll
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh),
+                    label: Text('Retry all unprocessed ($unprocessedCount)'),
+                  ),
+                  FilledButton(
+                    onPressed: (_loading || _retryingAll) ? null : _reload,
+                    child: const Text('Refresh'),
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Switch(
+                        value: _autoRetryEnabled,
+                        onChanged: _setAutoRetryEnabled,
+                      ),
+                      TextButton.icon(
+                        onPressed: _editAutoRetryMinutes,
+                        icon: const Icon(Icons.edit, size: 16),
+                        label: Text('Auto-retry after $_autoRetryMinutes min'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            if (_loading)
+              const Expanded(child: Center(child: CircularProgressIndicator()))
+            else if (_error != null)
+              Expanded(
+                child: Center(
+                  child: Padding(
+                    padding: kPagePaddingInsets,
+                    child: Text(
+                      _error!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.red),
+                    ),
+                  ),
+                ),
+              )
+            else if (_items.isEmpty)
+              const Expanded(
+                child: Center(
+                  child: Text('No received messages in this period'),
+                ),
+              )
+            else
+              Expanded(
+                child: ListView.separated(
+                  padding: kPagePaddingInsets,
+                  itemCount: _items.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  itemBuilder: (context, i) {
+                    final item = _items[i];
+                    final unmatched = item.unmatched;
+                    final busy = _retrying.contains(item.key);
+                    // Red: not processed. Green: processed successfully.
+                    // Purple: processed, then deleted from History.
+                    // No border: processed with any other outcome.
+                    final borderColor = unmatched
+                        ? Colors.red
+                        : item.deleted
+                            ? kDeletedTransactionColor
+                            : item.successful
+                                ? Colors.green
+                                : Colors.transparent;
+                    final message = item.message;
+                    final selected = _selected.contains(item.key);
+
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _selecting ? () => _toggleSelected(item) : null,
+                      onLongPress:
+                          _selecting ? null : () => _startSelecting(item),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: Theme.of(context).cardColor,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: borderColor,
+                            width: borderColor == Colors.transparent ? 0 : 1.8,
+                          ),
+                        ),
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Flexible(
-                              child: Text(
-                                  'Code: ${item.code.isEmpty ? "N/A" : item.code}',
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold)),
-                            ),
                             Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                // Only unprocessed messages can be retried;
-                                // retrying a processed one would resend it.
-                                if (unmatched)
-                                  busy
-                                      ? const Padding(
-                                          padding: EdgeInsets.all(12),
-                                          child: SizedBox(
-                                            width: 20,
-                                            height: 20,
-                                            child: CircularProgressIndicator(
-                                                strokeWidth: 2),
-                                          ),
-                                        )
-                                      : IconButton(
-                                          tooltip: 'Process this message',
-                                          onPressed: _retryingAll
-                                              ? null
-                                              : () => _retryOne(item),
-                                          icon: const Icon(
-                                              CupertinoIcons.refresh),
-                                        ),
-                                if (item.phoneNumber.isNotEmpty)
-                                  IconButton(
-                                    tooltip: 'Copy number',
-                                    onPressed: () {
-                                      Clipboard.setData(ClipboardData(
-                                          text: item.phoneNumber));
-                                      _showSnack(
-                                          'Copied ${item.phoneNumber} to clipboard');
-                                    },
-                                    icon: const Icon(CupertinoIcons.phone),
+                                if (_selecting)
+                                  Checkbox(
+                                    value: selected,
+                                    onChanged: (_) => _toggleSelected(item),
                                   ),
-                                IconButton(
-                                  tooltip: 'Copy message',
-                                  onPressed: () {
-                                    if (message.isEmpty) return;
-                                    Clipboard.setData(
-                                        ClipboardData(text: message));
-                                    _showSnack('Copied message to clipboard');
-                                  },
-                                  icon: const Icon(CupertinoIcons.doc),
+                                Expanded(
+                                  child: Text(
+                                      'Code: ${item.code.isEmpty ? "N/A" : item.code}',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.bold)),
                                 ),
-                                IconButton(
-                                  tooltip: 'Delete message',
-                                  onPressed: busy || _retryingAll
-                                      ? null
-                                      : () => _deleteOne(item),
-                                  icon: const Icon(CupertinoIcons.delete,
-                                      color: kErrorColor),
+                                Row(
+                                  children: [
+                                    // Only unprocessed messages can be retried;
+                                    // retrying a processed one would resend it.
+                                    if (unmatched)
+                                      busy
+                                          ? const Padding(
+                                              padding: EdgeInsets.all(12),
+                                              child: SizedBox(
+                                                width: 20,
+                                                height: 20,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                        strokeWidth: 2),
+                                              ),
+                                            )
+                                          : IconButton(
+                                              tooltip: 'Process this message',
+                                              onPressed: _retryingAll
+                                                  ? null
+                                                  : () => _retryOne(item),
+                                              icon: const Icon(
+                                                  CupertinoIcons.refresh),
+                                            ),
+                                    if (item.phoneNumber.isNotEmpty)
+                                      IconButton(
+                                        tooltip: 'Copy number',
+                                        onPressed: () {
+                                          Clipboard.setData(ClipboardData(
+                                              text: item.phoneNumber));
+                                          _showSnack(
+                                              'Copied ${item.phoneNumber} to clipboard');
+                                        },
+                                        icon: const Icon(CupertinoIcons.phone),
+                                      ),
+                                    IconButton(
+                                      tooltip: 'Copy message',
+                                      onPressed: () {
+                                        if (message.isEmpty) return;
+                                        Clipboard.setData(
+                                            ClipboardData(text: message));
+                                        _showSnack(
+                                            'Copied message to clipboard');
+                                      },
+                                      icon: const Icon(CupertinoIcons.doc),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Delete message',
+                                      onPressed: busy || _retryingAll
+                                          ? null
+                                          : () => _deleteOne(item),
+                                      icon: const Icon(CupertinoIcons.delete,
+                                          color: kErrorColor),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
+                            if (item.phoneNumber.isNotEmpty)
+                              Text('Number: ${item.phoneNumber}')
+                            else if (item.numberIsMasked)
+                              Text(
+                                'Number: masked (not unmasked yet)',
+                                style: TextStyle(
+                                    color: Theme.of(context).hintColor),
+                              ),
+                            const SizedBox(height: 4),
+                            // The unmasked message once the number is known.
+                            Text(message),
+                            const SizedBox(height: 8),
+                            if (item.deleted)
+                              Text(
+                                _deletedNote(item),
+                                style: const TextStyle(
+                                  color: kDeletedTransactionColor,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              )
+                            else
+                              Text(
+                                item.transaction == null
+                                    ? 'No coupled transaction'
+                                    : 'Matched tx #${item.transaction!['id']} | ${item.transaction!['status']} | Ksh ${item.transaction!['amount']}',
+                              ),
+                            if (_autoRetryNote(item) case final note?)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Text(
+                                  note,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Theme.of(context).hintColor,
+                                  ),
+                                ),
+                              ),
                           ],
                         ),
-                        if (item.phoneNumber.isNotEmpty)
-                          Text('Number: ${item.phoneNumber}')
-                        else if (item.numberIsMasked)
-                          Text(
-                            'Number: masked (not unmasked yet)',
-                            style:
-                                TextStyle(color: Theme.of(context).hintColor),
-                          ),
-                        const SizedBox(height: 4),
-                        // The unmasked message once the number is known.
-                        Text(message),
-                        const SizedBox(height: 8),
-                        if (item.deleted)
-                          Text(
-                            _deletedNote(item),
-                            style: const TextStyle(
-                              color: kDeletedTransactionColor,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          )
-                        else
-                          Text(
-                            item.transaction == null
-                                ? 'No coupled transaction'
-                                : 'Matched tx #${item.transaction!['id']} | ${item.transaction!['status']} | Ksh ${item.transaction!['amount']}',
-                          ),
-                        if (_autoRetryNote(item) case final note?)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text(
-                              note,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Theme.of(context).hintColor,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  );
-                },
+                      ),
+                    );
+                  },
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }

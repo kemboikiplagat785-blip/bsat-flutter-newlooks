@@ -66,7 +66,8 @@ UPDATE mpesa_payments SET collected_by = 'agent' WHERE purpose = 'shop' AND coll
 -- ---------------------------------------------------------------------------
 -- v3: token packs (offline/online requests) are paid with M-Pesa too.
 ALTER TABLE mpesa_payments
-  MODIFY purpose ENUM('subscription', 'shop', 'tokens') NOT NULL,
+  -- 'sms' = bulk SMS top-up (server/sms); listed here too so re-running this file keeps those rows.
+  MODIFY purpose ENUM('subscription', 'shop', 'tokens', 'sms') NOT NULL,
   ADD COLUMN IF NOT EXISTS tokens INT NULL AFTER days;  -- tokens: how many were bought
 
 -- ---------------------------------------------------------------------------
@@ -157,4 +158,36 @@ CREATE TABLE IF NOT EXISTS daily_reports (
   error VARCHAR(255) NULL,
   sent_at_millis BIGINT NULL,
   updated_at_millis BIGINT NOT NULL
+);
+
+-- ---------------------------------------------------------------------------
+-- v9: moving a subscription to a new phone (transfer.js). Each phone reports the
+-- plans and tokens it holds; a phone of the same account can take them over.
+CREATE TABLE IF NOT EXISTS subscription_transfers (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  public_id CHAR(36) NOT NULL,
+  user_id INT NOT NULL,
+  from_device_id INT NOT NULL,             -- devices.id of the old phone
+  to_device_id INT NOT NULL,               -- devices.id of the new phone
+  plans JSON NOT NULL,                     -- [{tier, planId, till}] moved
+  tokens INT NOT NULL DEFAULT 0,           -- tokens moved
+  created_at_millis BIGINT NOT NULL,
+  applied_at_millis BIGINT NULL,           -- the new phone applied it
+  source_cleared_at_millis BIGINT NULL,    -- the old phone removed its copy
+  UNIQUE KEY uniq_public_id (public_id),
+  INDEX idx_user_created (user_id, created_at_millis),
+  INDEX idx_to_applied (to_device_id, applied_at_millis),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS device_entitlements (
+  device_id INT PRIMARY KEY,               -- devices.id
+  user_id INT NOT NULL,
+  plans JSON NOT NULL,                     -- [{tier, planId, till}] as last reported
+  tokens INT NOT NULL DEFAULT 0,
+  reported_at_millis BIGINT NOT NULL,
+  moved_out_transfer_id INT NULL,          -- moved away; set until the phone clears its copy
+  INDEX idx_user (user_id),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (moved_out_transfer_id) REFERENCES subscription_transfers(id) ON DELETE SET NULL
 );

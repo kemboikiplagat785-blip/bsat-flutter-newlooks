@@ -78,6 +78,31 @@ pushes `{ type: 'subscription_gift' }` to a phone that another phone bought a pl
 (Subscription screen → "Buy for another phone"; migration v7), so it applies it at once. Without it
 the phone applies it at its next check (within 30 minutes while the app runs).
 
+## Moving a subscription to a new phone
+
+`transfer.js` (mounted by `index.js`; tables in migration **v9**). Plans and tokens live on the
+phone once claimed, so every BSAT Online phone reports what it holds every 30 minutes and when the
+Subscription screen opens. On a new phone, Subscription screen → **Move from my old phone** lists the
+account's other phones that hold a running plan or tokens; **Move here** moves the old phone's last
+report to the new phone. The old phone removes its copy (plans bought before the move, and the moved
+tokens) the next time it is online.
+
+| Endpoint | Who | What |
+|---|---|---|
+| `POST /api/mpesa/subscription/entitlement` `{deviceName, plans, tokens}` | user | Phone: report what it holds; answered with `movedOut` when it must clear a move |
+| `POST /api/mpesa/subscription/entitlement/cleared` `{deviceName, moveId}` | user | Old phone: it cleared what was moved |
+| `GET  /api/mpesa/subscription/movable?deviceName=` | user | New phone: the account's other phones and what they hold |
+| `POST /api/mpesa/subscription/move` `{fromDeviceName, toDeviceName}` | user | New phone: move it |
+| `GET  /api/mpesa/subscription/moves/pending?deviceName=` | user | New phone: moves not yet applied (app closed mid-way) |
+| `POST /api/mpesa/subscription/moves/:id/applied` `{deviceName}` | user | New phone: it applied the move |
+
+Limits: both phones on the same account; one move per account every 30 days; never more than the
+account paid for (plan days per tier in the last 400 days, tokens bought). A phone that is never
+online again keeps its local copy, but it cannot be moved a second time.
+
+Optional: `onSubscriptionMoved: async ({ deviceId }) => { /* FCM { type: 'subscription_moved' } to devices.id = deviceId */ }`
+tells the old phone at once. Without it the old phone clears its copy at its next 30-minute check.
+
 ## Income statistics
 
 Everything BSAT's own Till received (subscriptions and tokens), by month:

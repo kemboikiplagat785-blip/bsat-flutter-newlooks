@@ -93,11 +93,15 @@ class _DashBoardPageState extends State<DashBoardPage>
 
   Future<void> _togglePause(DashboardViewModel vm) async {
     if (vm.bsatPaused) {
-      await vm.setBsatPaused(false);
+      final retrying = await vm.setBsatPaused(false);
       if (!mounted) return;
       showSuccessDialog(context,
-          text: 'BSAT resumed. Payments kept as Paused are in History, '
-              'ready to retry.');
+          text: switch (retrying) {
+            0 => 'BSAT resumed.',
+            1 => 'BSAT resumed. The payment kept as Paused is being retried.',
+            _ => 'BSAT resumed. The $retrying payments kept as Paused are '
+                'being retried, oldest first.',
+          });
       return;
     }
     final confirmed = await showConfirmDeleteDialog(
@@ -105,7 +109,8 @@ class _DashBoardPageState extends State<DashBoardPage>
       title: 'Pause BSAT on this phone?',
       message: 'Until you resume:\n'
           '- New payments are not dialed or forwarded. They are kept in '
-          'History as Paused and the customer gets your Paused reply.\n'
+          'History as Paused and the customer gets your Paused reply. '
+          'They are retried when you resume.\n'
           '- Auto-retry, scheduled tasks and alarms stop.\n\n'
           'Other phones are not affected.',
       btnText: 'Pause',

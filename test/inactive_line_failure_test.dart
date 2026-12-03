@@ -1,8 +1,9 @@
 // Safaricom's "Purchase failed, the customer line is inactive" SMS names no
 // customer. It is held and given to the Successful(Pending) transaction it
-// belongs to (same SIM, dialed shortly before), which moves to Okoa without
-// an SMS to the customer; Phone A is told for a forwarded job. Synthetic
-// data only; no SMS, USSD or network request may happen (asserted).
+// belongs to (same SIM, dialed shortly before), which moves to Okoa; the
+// customer gets the Has Okoa reply when one is set, and Phone A is told for
+// a forwarded job. Synthetic data only; no USSD or network request may
+// happen, and no SMS unless a reply is set (asserted).
 import 'package:bsat/controllers/transaction_controller.dart';
 import 'package:bsat/models/transaction_message.dart';
 import 'package:bsat/services/firebase_messaging_service.dart';
@@ -10,6 +11,7 @@ import 'package:bsat/services/sqlite_service.dart';
 import 'package:bsat/utils/constants.dart';
 import 'package:bsat/utils/inactive_line_failure.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/stage0_harness.dart';
@@ -188,8 +190,8 @@ void main() {
               notifyReplies: isInactiveLineFailureMessage(body),
             ));
 
-    test('the only pending purchase on that SIM moves to Okoa; no SMS is '
-        'sent to the customer', () async {
+    test('the only pending purchase on that SIM moves to Okoa; with no Has '
+        'Okoa reply set, no SMS is sent', () async {
       await phoneB();
       final now = DateTime.now().millisecondsSinceEpoch;
       final id = await pending(dialedAt: now - _minute);
@@ -201,6 +203,37 @@ void main() {
       expect(updated['ussdReply'], startsWith(_failure));
       expect(online.submissions, isEmpty, reason: 'not a forwarded job');
       h.expectNoExternalEffects();
+    });
+
+    test('with a Has Okoa reply set, the customer gets it once', () async {
+      await phoneB();
+      await (await h.db).insert('replies', {
+        'reply': 'Your line has Okoa, clear it and we retry',
+        'condition': TransactionStatuses.hasOkoaMap.keys.first,
+        'conditionAmount': 1,
+        'dialSim': 14,
+        'amounts': '[]',
+      });
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final id = await pending(dialedAt: now - _minute);
+
+      // The telephony plugin refuses to send off Android, and says so: that
+      // line is the reply's send attempt.
+      final logs = <String>[];
+      final originalDebugPrint = debugPrint;
+      debugPrint = (message, {wrapWidth}) => logs.add(message ?? '');
+      try {
+        await receive(_failure, now);
+        await receive(_failure, now + 1000);
+      } finally {
+        debugPrint = originalDebugPrint;
+      }
+
+      expect((await row(id))['status'], TransactionStatuses.hasOkoa);
+      expect(logs.where((l) => l.startsWith('SMS sending error')),
+          hasLength(1),
+          reason: 'the Has Okoa reply is sent to the customer, once');
+      expect(h.ussdCalls, isEmpty);
     });
 
     test('a forwarded job tells Phone A it went to Okoa', () async {

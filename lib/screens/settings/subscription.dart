@@ -3,6 +3,8 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../../components/dialogs/mpesa_pay_dialog.dart';
+import '../../components/dialogs/move_subscription_dialog.dart';
+import '../../services/subscription_move_service.dart';
 import '../../services/mpesa_service.dart';
 import '../../components/header.dart';
 import '../../services/payments.dart';
@@ -70,6 +72,12 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
     // Apply M-Pesa plans and tokens paid while the app was closed mid-payment.
     MpesaService().applyPaidSubscriptions().then((applied) {
       if (applied > 0 && mounted) _recheckPlanExpiry();
+    });
+
+    // A subscription moved to or away from this phone, and this phone's
+    // report for "Move from my old phone".
+    SubscriptionMoveService().sync().then((_) {
+      if (mounted) _recheckPlanExpiry();
     });
 
     _loadGifts();
@@ -289,6 +297,25 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
             header(context, "Payments & subscriptions"),
             const SizedBox(height: kPagePadding),
             subscriptionStatus(),
+            const SizedBox(height: kPagePadding),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: kPagePadding),
+              child: Card(
+                margin: EdgeInsets.zero,
+                child: ListTile(
+                  leading: const Icon(Icons.phonelink_setup),
+                  title: const Text('Move from my old phone'),
+                  subtitle: const Text(
+                      'New phone? Bring your plan and tokens with you.'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () async {
+                    if (await showMoveSubscriptionDialog(context)) {
+                      await _recheckPlanExpiry();
+                    }
+                  },
+                ),
+              ),
+            ),
             const SizedBox(height: kPagePadding),
             if (_gifts.isNotEmpty) ...[
               _giftsSection(),

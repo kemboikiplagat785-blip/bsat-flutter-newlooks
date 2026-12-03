@@ -89,7 +89,18 @@ class TransactionController {
       'Paired device forwarding is configured but currently on pause. '
       'Will retry after initiation play';
   static const String _bsatPausedReply =
+      'BSAT was paused on this phone. It is retried when you resume.';
+
+  /// [_bsatPausedReply] as rows saved by earlier versions have it.
+  static const String _bsatPausedReplyBefore =
       'BSAT was paused on this phone. Retry it from History when you resume.';
+
+  /// How far before the pause began a kept payment still counts as kept by
+  /// it (clock drift, the pause tapped while a payment was being saved).
+  static const Duration _bsatPauseSlack = Duration(minutes: 1);
+
+  /// With no pause time saved, only payments this recent are retried.
+  static const Duration _bsatPauseFallbackWindow = Duration(hours: 24);
   static const Duration _pausedOfferResumeClaimLease = Duration(seconds: 60);
   static const Duration _forwardingSubmissionClaimLease = Duration(minutes: 2);
   final PhoneService _phoneService;
@@ -1575,7 +1586,10 @@ class TransactionController {
       }
     }
 
-    await ClientService().insertClient(client);
+    // Saved (or renamed) here; the purchase itself is counted once by
+    // recordClientPurchase after the bundle is dialed, so a new client starts
+    // at 0, not 1 (else every first purchase counted twice).
+    await ClientService().insertClient(client.copyWith(noOfPurchases: 0));
 
     UssdCode ussdCodeItem = await getUssdCodeForAmount(amount);
 
@@ -2437,6 +2451,16 @@ class TransactionController {
     }
 
     if (requestResponse[1] == TransactionStatuses.hasOkoa) {
+      // This early return skips the alert below, so Okoa would never count
+      // towards App Alerts → "failed in a row".
+      unawaited(AppAlertService.instance.reportTransactionResult(
+        status: TransactionStatuses.hasOkoa,
+        number: number,
+        amount: amount,
+        offerId: matchedOfferId,
+        offerName: matchedOffer?['offerName']?.toString(),
+        customerName: name,
+      ));
       processReply(
         number,
         TransactionStatuses.hasOkoa,
@@ -7167,6 +7191,50 @@ class TransactionController {
 
   /// Retry options: manually retries every transaction in [categories]
   /// between [startTime] and [endTime].
+  /// Home screen → Resume: the payments kept as Paused because BSAT was
+  /// paused on this phone (since [pausedAt]) are retried one by one, oldest
+  /// first, in the background. Returns how many. Paused for another reason
+  /// (an offer, its hours, a paired phone) is left to its own resume.
+  /// Stops if BSAT is paused again meanwhile.
+  Future<int> retryBsatPausedTransactions({DateTime? pausedAt}) async {
+    if (await _sharedPreferencesService.isBsatPaused()) return 0;
+    final since = pausedAt?.subtract(_bsatPauseSlack) ??
+        DateTime.now().subtract(_bsatPauseFallbackWindow);
+    final rows = await _sqliteService.queryCustom(
+      'transactions',
+      'status = ? AND ussdReply IN (?, ?) AND timeStamp >= ?',
+      [
+        TransactionStatuses.paused,
+        _bsatPausedReply,
+        _bsatPausedReplyBefore,
+        since.millisecondsSinceEpoch,
+      ],
+      columns: ['id'],
+      orderBy: 'timeStamp ASC',
+    );
+    final ids = [
+      for (final row in rows)
+        if (int.tryParse(row['id']?.toString() ?? '') case final id?) id,
+    ];
+    if (ids.isEmpty) return 0;
+    debugPrint('BSAT RESUMED: retrying ${ids.length} payment(s) kept as '
+        'Paused: $ids');
+    unawaited(() async {
+      for (final id in ids) {
+        if (await _sharedPreferencesService.isBsatPaused()) {
+          debugPrint('BSAT PAUSED AGAIN: stopped retrying kept payments');
+          return;
+        }
+        try {
+          await manuallyRetryTransaction(id);
+        } catch (e, st) {
+          debugPrint('BSAT RESUMED: retry of $id failed: $e\n$st');
+        }
+      }
+    }());
+    return ids.length;
+  }
+
   Future<void> retrySpecific(
     Iterable<TransactionCategory> categories,
     int startTime,
@@ -8458,8 +8526,9 @@ class TransactionController {
   /// Gives held inactive-line failures (see [isInactiveLineFailureMessage])
   /// to the Successful(Pending) transactions they belong to, by
   /// [matchInactiveLineFailures], and moves those to Okoa. The customer gets
-  /// no SMS. For a job forwarded from another phone, that phone is told, so
-  /// its copy moves from Forwarded (Pending) to Okoa too.
+  /// the Has Okoa reply (My Replies) and the admin its alerts, as when Okoa
+  /// is the dial's own result. For a job forwarded from another phone, that
+  /// phone is told, so its copy moves from Forwarded (Pending) to Okoa too.
   Future<void> resolveInactiveLineFailures() async {
     final now = DateTime.now().millisecondsSinceEpoch;
     final failureRows = await _sqliteService.unassignedInactiveLineFailures(
@@ -8489,6 +8558,9 @@ class TransactionController {
         'source',
         'forwardingJobId',
         'forwardingSenderDeviceName',
+        'number',
+        'amount',
+        'transactionId',
       ],
     );
     final rowsById = {for (final row in pendingRows) row['id'] as int: row};
@@ -8537,6 +8609,28 @@ class TransactionController {
           resultStatus: TransactionStatuses.hasOkoa,
         );
       }
+      // An alternative run belongs to another phone's customer: that phone
+      // replies to them.
+      if (isAlternative) continue;
+      final number = int.tryParse(row['number']?.toString() ?? '') ?? 0;
+      final amount = int.tryParse(row['amount']?.toString() ?? '') ?? 0;
+      final name = row['source']?.toString().trim() ?? '';
+      final nameParts = name.split(RegExp(r'\s+'));
+      unawaited(AppAlertService.instance.reportTransactionResult(
+        status: TransactionStatuses.hasOkoa,
+        number: number,
+        amount: amount,
+        customerName: name,
+      ));
+      if (number <= 0) continue;
+      await processReply(
+        number,
+        TransactionStatuses.hasOkoa,
+        nameParts.first,
+        nameParts.length > 1 ? nameParts[1] : '',
+        amount,
+        transactionKey: row['transactionId']?.toString(),
+      );
     }
   }
 
@@ -9010,8 +9104,8 @@ class TransactionController {
       // new client
       Client client = Client.fromMpesaMessage(unmaskedReply);
 
-      await recordClientPurchase(
-          client.phoneNumber, "${client.firstName} ${client.lastName}");
+      // Only saves the client: the transaction made below counts the purchase.
+      await ClientService().insertClient(client.copyWith(noOfPurchases: 0));
 
       int? newTxId = await makeTransactionGivenSmsBody(unmaskedReply);
       if (newTxId != null) {

@@ -10,6 +10,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:phone_state/phone_state.dart';
 
 import './app_alerts/app_alert_service.dart';
+import './bulk_sms_service.dart';
 import './shop_order_service.dart';
 import './sms_sevice.dart';
 import './mpesa_service.dart';
@@ -183,6 +184,10 @@ void onStart(ServiceInstance serviceInstance) async {
 
           // A plan or token pack another paired phone bought for this one.
           await MpesaService().applyGiftsIfDue();
+
+          // Bulk SMS from this line (Tools → Bulk SMS): starts the next due
+          // chunk without waiting for it, so the tick is not held up.
+          BulkSmsService().tick();
 
           serviceInstance.setForegroundNotificationInfo(
             title: paused ? 'BSAT Paused' : 'BSAT Active',

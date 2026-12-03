@@ -24,6 +24,7 @@ module.exports = (db, JWT_SECRET, options = {}) => {
   // that another phone paid a plan or token pack for, so it applies it at once:
   // onPaidForDevice({ deviceId /* devices.id */, payment }) => Promise
   const onPaidForDevice = options.onPaidForDevice || (async () => {});
+  let sms = null; // bulk SMS module (set at the bottom), credits paid SMS top-ups
 
   // ---------------------------------------------------------------- helpers
   function auth(req, res, next) {
@@ -213,6 +214,9 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     if (updated.purpose === 'shop' && updated.status === 'paid' && row.status !== 'paid') {
       onShopOrderPaid({ userId: updated.user_id, order: shopOrderView(updated) })
         .catch((e) => console.error('[mpesa] onShopOrderPaid failed', e.message));
+    }
+    if (updated.purpose === 'sms' && updated.status === 'paid' && row.status !== 'paid' && sms) {
+      sms.creditTopup(updated).catch((e) => console.error('[mpesa] SMS top-up credit failed', e.message));
     }
     if (updated.for_device_id != null && updated.status === 'paid' && row.status !== 'paid') {
       onPaidForDevice({ deviceId: updated.for_device_id, payment: publicView(updated) })
@@ -732,6 +736,17 @@ module.exports = (db, JWT_SECRET, options = {}) => {
 
   // E-mails yesterday's Till income (00:00-23:59 Kenyan time) every morning.
   require('./daily_report')(db, router);
+
+  // Moving a phone's plans and tokens to a new phone of the same account (transfer.js).
+  require('./transfer')(db, router, { auth, onSubscriptionMoved: options.onSubscriptionMoved });
+
+  // Bulk SMS through Africa's Talking (server/sms, uploaded next to this folder). Top-ups
+  // use the STK push above. Skipped if the sms folder is not on the server.
+  try {
+    sms = require('../sms')(db, router, { auth, startPayment, bsatCreds, reconcile, throttled });
+  } catch (e) {
+    if (e.code !== 'MODULE_NOT_FOUND' || !String(e.message).includes('../sms')) throw e;
+  }
 
   return router;
 };

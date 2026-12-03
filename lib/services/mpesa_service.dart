@@ -8,6 +8,7 @@ import 'sqlite_service.dart';
 import 'payments.dart';
 import 'shared_preferences_service.dart';
 import 'shop_order_service.dart';
+import 'subscription_move_service.dart';
 
 /// Final state of an M-Pesa STK push, as reported by the BSAT server
 /// (server/mpesa). `timeout` means M-Pesa had not answered yet.
@@ -481,6 +482,9 @@ class MpesaService {
       if (now - last < giftCheckEvery.inMilliseconds) return;
       await prefs.setInt(_giftCheckKey, now);
       await applyPaidSubscriptions();
+      // Moves to/from this phone, and what it holds, for "Move from my old
+      // phone" (subscription_move_service.dart).
+      await SubscriptionMoveService().sync();
     } catch (_) {}
   }
 

@@ -226,10 +226,18 @@ class DashboardViewModel extends ChangeNotifier {
 
   /// Pauses or resumes BSAT on this phone only. Pausing also stops an alarm
   /// that is ringing: nothing should ring while BSAT is off.
-  Future<void> setBsatPaused(bool paused) async {
+  /// Pauses or resumes BSAT. On resume, the payments kept as Paused during
+  /// the pause are retried in the background; returns how many (0 on pause).
+  Future<int> setBsatPaused(bool paused) async {
+    final pausedAt = await _sharedPreferencesService.bsatPausedAt();
     await _sharedPreferencesService.setBsatPaused(paused);
     if (paused) await AppAlertService.instance.dismissActive();
+    final retrying = paused
+        ? 0
+        : await TransactionController()
+            .retryBsatPausedTransactions(pausedAt: pausedAt);
     await reload();
+    return retrying;
   }
 
   Future<void> setAppActive(bool isActive) async {

@@ -88,7 +88,11 @@ class Client {
   String get fullName => '$firstName $lastName'.trim();
 
   // Get formatted phone number
-  String get formattedPhone {
+  String get formattedPhone => formatPhone(phoneNumber);
+
+  /// 07XXXXXXXX / 01XXXXXXXX form of [phoneNumber] (2547..., 712345678, ...),
+  /// the form clients are saved in. Anything else is returned unchanged.
+  static String formatPhone(String phoneNumber) {
     String cleaned = phoneNumber.replaceAll(RegExp(r'[^\d]'), '');
     if (cleaned.startsWith('254') && cleaned.length >= 12) {
       // Convert 2547XXXXXXXX to 07XXXXXXXX

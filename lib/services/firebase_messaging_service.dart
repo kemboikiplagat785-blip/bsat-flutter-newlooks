@@ -35,6 +35,7 @@ import '../utils/constants.dart';
 import '../utils/forwarding_identifiers.dart';
 import 'payments.dart';
 import 'mpesa_service.dart';
+import 'subscription_move_service.dart';
 
 @pragma('vm:entry-point')
 Future<void> _showNotification(RemoteMessage message) async {
@@ -805,6 +806,11 @@ Future<void> handleRemoteMessage(
     case 'subscription_gift':
       // Another paired phone bought a plan or token pack for this one.
       await MpesaService().applyPaidSubscriptions();
+      break;
+
+    case 'subscription_moved':
+      // This phone's plans and tokens were moved to a new phone.
+      await SubscriptionMoveService().sync();
       break;
 
     case 'renew_subscription':
