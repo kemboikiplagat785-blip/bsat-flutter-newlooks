@@ -35,6 +35,7 @@ import '../services/shared_preferences_service.dart';
 import '../utils/forwarding_job_id.dart';
 import '../utils/forwarding_delivery_retry.dart';
 import '../utils/top_up.dart';
+import '../utils/repeat_purchase.dart';
 import '../utils/inactive_line_failure.dart';
 import '../utils/transaction_categories.dart';
 import '../utils/transaction_execution_safety.dart';
@@ -1774,12 +1775,23 @@ class TransactionController {
             return int.tryParse(existingCombined.first['id'].toString());
           }
 
+          // A held repeat purchase: the fee is paid, so the offer itself
+          // (20, not 21) is dialed.
+          final repeatOfferAmount =
+              isRepeatPurchaseHold(original['ussdReply']?.toString())
+                  ? await getOfferAmountById(
+                      int.tryParse(
+                              original['targetOfferId']?.toString() ?? '') ??
+                          -1,
+                    )
+                  : null;
           final combinedSms = alterMpesaMessage(
             smsMessage.body ?? '',
-            combinedTransactionAmount(
-              int.tryParse(original['amount']?.toString() ?? '') ?? 0,
-              amount,
-            ),
+            repeatOfferAmount ??
+                combinedTransactionAmount(
+                  int.tryParse(original['amount']?.toString() ?? '') ?? 0,
+                  amount,
+                ),
           );
           try {
             int? combinedId = await makeTransactionGivenSmsBody(
@@ -2092,6 +2104,40 @@ class TransactionController {
       ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive = canCompound;
       amount = canCompound[6];
     }
+    // Open rows were added to this payment: the customer is topping up.
+    final compounded = canCompound != null &&
+        canCompound[3] == true &&
+        canCompound.length > 7 &&
+        canCompound[7] == true;
+
+    // No offer for this amount, but it is a Bingwa offer the customer already
+    // bought today plus its repeat fee (21 for 20): the fee was paid up front.
+    var paidWithRepeatFee = false;
+    if (ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[0]
+            .toString()
+            .isEmpty &&
+        forwardingJobId == null &&
+        isNewPayment &&
+        !compounded) {
+      final repeatOffer = await _repeatOfferPaidWithFee(amount, number);
+      final repeatAmount =
+          int.tryParse(repeatOffer?['amount']?.toString() ?? '');
+      if (repeatAmount != null) {
+        final lookup =
+            await get0USSDToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive(
+          repeatAmount,
+          number,
+          smsMessage.subscriptionId ?? 0,
+        );
+        if (lookup[0].toString().isNotEmpty) {
+          debugPrint('REPEAT PURCHASE: KSh $amount is KSh $repeatAmount plus '
+              'its repeat fee; dialing KSh $repeatAmount');
+          ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive = lookup;
+          amount = repeatAmount;
+          paidWithRepeatFee = true;
+        }
+      }
+    }
 
     if (ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[0]
         .toString()
@@ -2279,6 +2325,54 @@ class TransactionController {
         targetOfferId: matchedOfferId,
         parentTransactionId: parentTransactionId,
       );
+    }
+
+    // Bingwa repeat purchase: the customer already bought this offer today.
+    // Safaricom pays commission only on the first, so it is held as Second
+    // Attempt until the customer adds the offer's repeat fee, or midnight.
+    if (forwardingJobId == null &&
+        isNewPayment &&
+        !compounded &&
+        !paidWithRepeatFee &&
+        matchedOfferId != null) {
+      final fee = repeatFeeFor(
+        matchedOffer,
+        ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[0].toString(),
+      );
+      if (fee > 0 && await _boughtOfferToday(number, matchedOfferId, amount)) {
+        debugPrint('REPEAT PURCHASE: $mpesaCode KSh $amount held for KSh '
+            '$fee (offer $matchedOfferId already sold to $number today)');
+        if (autoSaveContacts) {
+          await contactService.addNewContact(name, '0$number');
+        }
+        final heldId = await dontProcess(
+          smsMessage.body ?? '',
+          mpesaCode,
+          number,
+          ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[0],
+          amount,
+          ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[1],
+          status: TransactionStatuses.secondAttempt,
+          reply: repeatPurchaseHoldReply(amount: amount, fee: fee),
+          canRetry: false,
+          source: name,
+          awaitingTopUp: true,
+          requiredTopUp: fee,
+          targetAmount: amount + fee,
+          targetOfferId: matchedOfferId,
+        );
+        await processReply(
+          number,
+          TransactionStatuses.secondAttempt,
+          name.split(' ')[0],
+          name.trim().split(RegExp(r'\s+')).length > 1
+              ? name.trim().split(RegExp(r'\s+'))[1]
+              : '',
+          amount,
+          transactionKey: mpesaCode,
+        );
+        return heldId;
+      }
     }
 
     bool hasPaid = await _paymentOps.hasActiveSubscription();
@@ -4123,6 +4217,54 @@ class TransactionController {
       'target=${row['targetAmount']} applied=${updated == 1}',
     );
     return updated == 1;
+  }
+
+  /// Sales that count as the customer having bought an offer.
+  static const _soldStatuses = [
+    TransactionStatuses.done,
+    TransactionStatuses.advancedUssd,
+    TransactionStatuses.doneConfirmed,
+    TransactionStatuses.successfulPending,
+    TransactionStatuses.forwardedConfirmed,
+    TransactionStatuses.pataMore,
+  ];
+
+  /// Whether offer [offerId] (KSh [amount]) was sold to [number] since
+  /// midnight. Rows from before offers were recorded on transactions match
+  /// by amount.
+  Future<bool> _boughtOfferToday(int number, int offerId, int amount) async {
+    final rows = await _sqliteService.queryCustom(
+      'transactions',
+      'number = ? AND timeStamp >= ? AND '
+          'status IN (${List.filled(_soldStatuses.length, '?').join(', ')}) '
+          'AND (targetOfferId = ? OR (targetOfferId IS NULL AND amount = ?))',
+      [number, getTodayMidnightMillis(), ..._soldStatuses, offerId, amount],
+      columns: ['id'],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
+  /// A Bingwa offer that [number] already bought today and whose amount plus
+  /// repeat fee is [paid] (21 for the 20 offer with a fee of 1), or null.
+  Future<Map<String, dynamic>?> _repeatOfferPaidWithFee(
+    int paid,
+    int number,
+  ) async {
+    final offers = await _sqliteService.queryCustom(
+      'ussdCodes',
+      'repeatFee > 0 AND amount + repeatFee = ?',
+      [paid],
+      orderBy: 'id ASC',
+    );
+    for (final offer in offers) {
+      final id = int.tryParse(offer['id']?.toString() ?? '');
+      final amount = int.tryParse(offer['amount']?.toString() ?? '');
+      if (id == null || amount == null) continue;
+      if (repeatFeeFor(offer, await selectBongaUssdCode(id)) <= 0) continue;
+      if (await _boughtOfferToday(number, id, amount)) return offer;
+    }
+    return null;
   }
 
   /// Whether the active variant of the offer for [amount] has an alternative
@@ -6394,6 +6536,14 @@ class TransactionController {
     // debugPrint('Retrying all transactions: ${rawStuff}');
 
     for (var stuff in rawStuff) {
+      // A Bingwa (*180*) sale that failed is retried only by the user: one
+      // that went through after all would be sold again, without commission.
+      // Offer Changed stopped before buying anything, so it still retries.
+      if (isAutoRetrying &&
+          stuff['status'] != TransactionStatuses.offerChanged &&
+          isBingwaCode(stuff['ussdDialed']?.toString())) {
+        continue;
+      }
       List<Map<String, dynamic>> codeMap = await _sqliteService.queryCustom(
         'ussdCodes',
         'amount = ?',
@@ -6477,6 +6627,9 @@ class TransactionController {
       notBefore: now.subtract(const Duration(days: 1)).millisecondsSinceEpoch,
     );
     for (final row in stale) {
+      // A Bingwa (*180*) sale is never redone by itself (see retryAll), so
+      // it stays Successful (Pending) for the user to check.
+      if (isBingwaCode(row['ussdDialed']?.toString())) continue;
       final codes = await _sqliteService.queryCustom(
         'ussdCodes',
         'amount = ?',
@@ -7284,12 +7437,16 @@ class TransactionController {
             : null);
     var message = '';
     if (reply != null) {
+      final template = reply['reply']?.toString() ?? '';
       message = fillReplyTemplate(
-        reply['reply'],
+        template,
         number: number,
         firstName: firstName,
         lastName: lastName,
         amount: amount,
+        topUp: template.contains('topu?')
+            ? await _awaitedTopUp(number, transactionKey)
+            : null,
       );
     }
 
@@ -8748,14 +8905,32 @@ class TransactionController {
     );
   }
 
+  /// What the customer's waiting transaction [transactionKey] still needs
+  /// (a top-up or a repeat fee), for the topu? placeholder.
+  Future<int?> _awaitedTopUp(int number, String? transactionKey) async {
+    final key = transactionKey?.trim() ?? '';
+    if (key.isEmpty) return null;
+    final rows = await _sqliteService.queryCustom(
+      'transactions',
+      'number = ? AND transactionId = ? AND awaitingTopUp = 1',
+      [number, key],
+      columns: ['requiredTopUp'],
+      orderBy: 'id DESC',
+      limit: 1,
+    );
+    return int.tryParse(rows.firstOrNull?['requiredTopUp']?.toString() ?? '');
+  }
+
   String fillReplyTemplate(
     String template, {
     required int number,
     String? firstName,
     String? lastName,
     int? amount,
+    int? topUp,
   }) {
     return template
+        .replaceAll('topu?', topUp?.toString() ?? '')
         .replaceAll('grti?', getGreeting(withEmoji: false))
         .replaceAll('numb?', number.toString())
         .replaceAll('fnam?', firstName ?? '')
@@ -9138,7 +9313,12 @@ class TransactionController {
   }
 
   // autoScheduleFailedRecommendations
-  Future<void> autoScheduleFailedRecommendations() async {
+  ///
+  /// With [repeatPurchasesOnly] (the setting is off), only held Bingwa repeat
+  /// purchases are redone: their customer was told they are sold at midnight.
+  Future<void> autoScheduleFailedRecommendations({
+    bool repeatPurchasesOnly = false,
+  }) async {
     int timestamp24HoursAgo = DateTime.now().millisecondsSinceEpoch -
         Duration(hours: 24).inMilliseconds;
 
@@ -9153,8 +9333,13 @@ class TransactionController {
           "COALESCE(pataMoreJobId, '') = '' AND "
           "COALESCE(topUpTransactionId, '') = '' AND "
           'NOT EXISTS (SELECT 1 FROM transactions child '
-          'WHERE child.parentTransactionId = transactions.id)',
-      [TransactionStatuses.secondAttempt, timestamp24HoursAgo],
+          'WHERE child.parentTransactionId = transactions.id)'
+          '${repeatPurchasesOnly ? ' AND ussdReply LIKE ?' : ''}',
+      [
+        TransactionStatuses.secondAttempt,
+        timestamp24HoursAgo,
+        if (repeatPurchasesOnly) '%$repeatPurchaseHoldMark%',
+      ],
       orderBy: 'timeStamp ASC, id ASC',
     );
 

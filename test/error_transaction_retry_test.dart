@@ -52,11 +52,11 @@ void main() {
       'canRetry': 1,
       'isAdvanced': 0,
       'enabled': 1,
-      'fallbackCode': '*180*5#',
+      'fallbackCode': '*544*5#',
     });
     await db.insert('ussdCodeVariants', {
       'ussdCodeId': offerId,
-      'code': '*180*5#',
+      'code': '*544*5#',
     });
   });
 
@@ -74,7 +74,7 @@ void main() {
     final result = await controller.manuallyRetryTransaction(id);
 
     expect(result, ManualRetryResult.executionDispatched);
-    expect(phone.calls, ['*180*5#@14']);
+    expect(phone.calls, ['*544*5#@14']);
     final row = await _readTransaction(sqlite, id);
     expect(row['status'], TransactionStatuses.error);
     expect(row['retryState'], 'ready');
@@ -94,7 +94,7 @@ void main() {
     ]);
 
     await controller.retryAll(true);
-    expect(phone.calls, ['*180*5#@14']);
+    expect(phone.calls, ['*544*5#@14']);
     var row = await _readTransaction(sqlite, id);
     expect(row['status'], TransactionStatuses.error);
     expect(row['retryState'], 'ready');
@@ -155,7 +155,7 @@ Future<int> _insertError(
     'number': 712345678,
     'date': date,
     'time': '12:00',
-    'ussdDialed': '*180*5#',
+    'ussdDialed': '*544*5#',
     'ussdReply': 'Previous USSD outcome unknown',
     'amount': 50,
     'smsDate': 'today',

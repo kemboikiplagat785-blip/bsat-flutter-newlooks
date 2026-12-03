@@ -18,6 +18,7 @@ final Map<int, List<String>> kReplyTemplates = {
     'Sorry fnam?, Safaricom has a system delay. Your Ksh amnt? is safe and will be processed shortly.',
   ],
   TransactionStatuses.secondAttemptMap.keys.first: [
+    'fnam?, you already bought this offer today. Send Ksh topu? more to get it again now, or it will be sent at midnight.',
     'fnam?, you already bought this offer today. Top up to get a higher offer, or wait until tomorrow.',
   ],
   TransactionStatuses.unavailableOfferMap.keys.first: [

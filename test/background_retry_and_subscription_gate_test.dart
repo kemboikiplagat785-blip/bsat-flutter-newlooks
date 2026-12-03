@@ -10,8 +10,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-const _code = '*180*5*n#';
-const _dialed = '*180*5*0712345678#';
+const _code = '*544*5*n#';
+const _dialed = '*544*5*0712345678#';
 const _body = 'SJK1ABCD23 Confirmed. Ksh50.00 received from JOHN DOE '
     '254712345678 on 1/1/26 at 8:00 AM.';
 
@@ -124,6 +124,25 @@ void main() {
       expect(phone.advancedCalls, [_dialed]);
       expect(phone.plainCalls, isEmpty);
       expect((await readTransaction(id))['ussdReply'], 'Dialed');
+    });
+
+    test('a Bingwa (*180*) Error is left for the user to retry', () async {
+      // Safaricom now accepts repeat recommendations: one that went through
+      // after all would be sold again, without commission.
+      const bingwaDialed = '*180*5*0712345678#';
+      final id = await insertTransaction(TransactionStatuses.error);
+      await db.update('transactions', {'ussdDialed': bingwaDialed},
+          where: 'id = ?', whereArgs: [id]);
+      final timedOut = await insertTransaction(TransactionStatuses.timedOut);
+      await db.update('transactions', {'ussdDialed': bingwaDialed},
+          where: 'id = ?', whereArgs: [timedOut]);
+
+      await controllerWith(_Paid()).retryAll(true);
+
+      expect(phone.allCalls, isEmpty);
+      expect((await readTransaction(id))['status'], TransactionStatuses.error);
+      expect((await readTransaction(timedOut))['status'],
+          TransactionStatuses.timedOut);
     });
 
     test('Express USSD retries', () async {

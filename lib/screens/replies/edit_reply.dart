@@ -751,6 +751,7 @@ class _EditReplyPageState extends State<EditReplyPage> {
                               \n \t$interpunct fnam? - customer's first name 
                               \n \t$interpunct lnam? - customer's last name 
                               \n \t$interpunct amnt? - amount received
+                              \n \t$interpunct topu? - amount still to send (top-up or repeat fee)
                               \n \t$interpunct date? - date today
                               \n \t$interpunct time? - time now
                               \n \t$interpunct dayw? - day of the week \n

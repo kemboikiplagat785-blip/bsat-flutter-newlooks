@@ -141,10 +141,14 @@ void onStart(ServiceInstance serviceInstance) async {
               DateTime.now().hour == 0 &&
               DateTime.now().minute == 0 &&
               DateTime.now().second <= retryAfter) {
-            if ((await sharedPreferencesService.getAutoScheduleFailed() ??
-                false)) {
-              await transactionController.autoScheduleFailedRecommendations();
-            }
+            // Held Bingwa repeat purchases are always sold at midnight (their
+            // customer was told so); other Second Attempts only when the
+            // setting is on.
+            final autoSchedule =
+                await sharedPreferencesService.getAutoScheduleFailed() ?? false;
+            await transactionController.autoScheduleFailedRecommendations(
+              repeatPurchasesOnly: !autoSchedule,
+            );
           }
 
           await TransactionController().retryAll(true);

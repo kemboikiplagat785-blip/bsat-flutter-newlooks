@@ -216,7 +216,8 @@ class _SettingsPageState extends State<SettingsPage> {
             // ),
             _buildInputTile(
               label:
-                  'Times to auto-retry failed/error recommendations (minutes)',
+                  'Times to auto-retry failed/error recommendations (minutes). '
+                  'Bingwa (*180*) codes are retried by hand only',
               controller: _retryController,
               hint: '0',
               keyboardType: TextInputType.number,

@@ -62,11 +62,11 @@ void main() {
       'canRetry': 1,
       'isAdvanced': 0,
       'enabled': 1,
-      'fallbackCode': '*180*5#',
+      'fallbackCode': '*544*5#',
     });
     await db.insert('ussdCodeVariants', {
       'ussdCodeId': offerId,
-      'code': '*180*5#',
+      'code': '*544*5#',
     });
   }
 
@@ -80,7 +80,7 @@ void main() {
         'transactionId': 'T-${DateTime.now().microsecondsSinceEpoch}',
         'number': 712345678,
         'amount': 50,
-        'ussdDialed': '*180*5#',
+        'ussdDialed': '*544*5#',
         'ussdReply': 'first reply',
         'simSubId': 14,
         'canRetry': 0,
@@ -331,7 +331,7 @@ void main() {
 
       await controller.retryAll(true);
 
-      expect(phone.calls, ['*180*5#@14']);
+      expect(phone.calls, ['*544*5#@14']);
       final retried = await read(stale);
       expect(retried['stalePendingRetries'], 1);
       expect(retried['retryStartedAt'], isNotNull);

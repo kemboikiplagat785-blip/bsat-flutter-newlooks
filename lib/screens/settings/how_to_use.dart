@@ -248,8 +248,10 @@ const _sections = <_HelpSection>[
       _HelpTopic(
         'Problems',
         '• Error: Safaricom returned a system error.\n'
-            '• Second attempt: the customer already bought this offer today; '
-            'Safaricom allows it only once.\n'
+            '• Second attempt: the customer already bought this offer today. '
+            'On a Bingwa (*180*) offer with a repeat purchase fee, BSAT does '
+            'not dial it: the customer is asked to send the fee (topu? in the '
+            'reply), and it is sold once they do, or at midnight.\n'
             '• Okoa: the customer has an Okoa Jahazi debt, so the bundle '
             'cannot be sent.\n'
             '• Unavailable offer: no offer matches the amount paid.\n'

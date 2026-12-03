@@ -27,6 +27,7 @@ class OffersTransferService {
     'bongaPointsPerTransaction',
     'offerName',
     'bundlePrice',
+    'repeatFee',
   ];
 
   static const List<String> _allowedVariantColumns = [
@@ -244,7 +245,7 @@ class OffersTransferService {
         continue;
       }
 
-      if (key == 'bundlePrice') {
+      if (key == 'bundlePrice' || key == 'repeatFee') {
         final price = int.tryParse(value.toString());
         if (price == null || price <= 0) continue;
         value = price;
@@ -363,6 +364,12 @@ class OffersTransferService {
     await _sqliteService.addColumnIfNotExists(
       'ussdCodes',
       'bundlePrice',
+      'INTEGER',
+      defaultValue: 'NULL',
+    );
+    await _sqliteService.addColumnIfNotExists(
+      'ussdCodes',
+      'repeatFee',
       'INTEGER',
       defaultValue: 'NULL',
     );

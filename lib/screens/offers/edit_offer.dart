@@ -37,6 +37,11 @@ class _EditOfferPageState extends State<EditOfferPage> {
   final TextEditingController _bundlePriceController = TextEditingController();
   int? _suggestedBundlePrice;
   String _errorBundlePrice = '';
+
+  /// Bingwa (*180*) offers: what a customer who already bought this offer
+  /// today adds to get it again. Empty: repeats are sold as usual.
+  final TextEditingController _repeatFeeController = TextEditingController();
+  String _errorRepeatFee = '';
   final TextEditingController _codeTextController = TextEditingController();
   final TextEditingController _fallbackCodeTextController =
       TextEditingController();
@@ -505,6 +510,13 @@ class _EditOfferPageState extends State<EditOfferPage> {
       return false;
     }
     setState(() => _errorBundlePrice = '');
+    final repeatFeeText = _repeatFeeController.text.trim();
+    final repeatFee = int.tryParse(repeatFeeText);
+    if (repeatFeeText.isNotEmpty && (repeatFee == null || repeatFee < 0)) {
+      setState(() => _errorRepeatFee = 'Enter a whole number, or leave empty');
+      return false;
+    }
+    setState(() => _errorRepeatFee = '');
     await addCodeToDatabase(parsedAmount);
     return true;
   }
@@ -582,6 +594,7 @@ class _EditOfferPageState extends State<EditOfferPage> {
       'bongaPointsPerTransaction':
           int.tryParse(_bongaPointsPerTransactionTextController.text) ?? 0,
       'bundlePrice': int.tryParse(_bundlePriceController.text.trim()),
+      'repeatFee': int.tryParse(_repeatFeeController.text.trim()),
     };
 
     if (widget.ruleId >= 0) {
@@ -654,6 +667,7 @@ class _EditOfferPageState extends State<EditOfferPage> {
     _codeTextController.clear();
     _amountTextController.clear();
     _bundlePriceController.clear();
+    _repeatFeeController.clear();
     _fallbackCodeTextController.clear();
     _balanceCheckCodeTextController.clear();
     _offerNameController.clear();
@@ -730,7 +744,9 @@ class _EditOfferPageState extends State<EditOfferPage> {
       ..remove('offerName')
       // An empty bundle price here must not clear the price set on the
       // others; a price typed here is given to them below.
-      ..remove('bundlePrice');
+      ..remove('bundlePrice')
+      // Each amount on a shared code has its own repeat fee.
+      ..remove('repeatFee');
 
     // Offers sold at different amounts on one USSD code (20 and 25) are one
     // bundle: they share its price.
@@ -878,6 +894,7 @@ class _EditOfferPageState extends State<EditOfferPage> {
         .first;
     _amountTextController.text = thisData['amount'].toString();
     _bundlePriceController.text = thisData['bundlePrice']?.toString() ?? '';
+    _repeatFeeController.text = thisData['repeatFee']?.toString() ?? '';
     _suggestedBundlePrice =
         await BusinessStats.suggestedPriceFor(widget.ruleId);
     _offerNameController.text =
@@ -1023,6 +1040,7 @@ class _EditOfferPageState extends State<EditOfferPage> {
     _amountTextController.addListener(() => setState(() => _hasChanges = true));
     _bundlePriceController
         .addListener(() => setState(() => _hasChanges = true));
+    _repeatFeeController.addListener(() => setState(() => _hasChanges = true));
     _codeTextController.addListener(() => setState(() => _hasChanges = true));
     _fallbackCodeTextController
         .addListener(() => setState(() => _hasChanges = true));
@@ -1043,6 +1061,7 @@ class _EditOfferPageState extends State<EditOfferPage> {
   void dispose() {
     _amountTextController.dispose();
     _bundlePriceController.dispose();
+    _repeatFeeController.dispose();
     _codeTextController.dispose();
     _fallbackCodeTextController.dispose();
     _balanceCheckCodeTextController.dispose();
@@ -1180,6 +1199,20 @@ class _EditOfferPageState extends State<EditOfferPage> {
                   errorText:
                       _errorBundlePrice.isEmpty ? null : _errorBundlePrice,
                   icon: CupertinoIcons.tag_circle,
+                ),
+                _buildInputTile(
+                  label: 'Repeat purchase fee (Ksh)',
+                  controller: _repeatFeeController,
+                  keyboardType: TextInputType.number,
+                  hint: 'e.g. 1',
+                  helperText: 'Bingwa (*180*) codes only. Safaricom pays '
+                      'commission only on the first sale of the day, so a '
+                      'customer who already bought this offer today is asked '
+                      'to add this amount first (reply: Second Attempt). If '
+                      'they do not, it is sold at midnight. Empty: sold as '
+                      'usual.',
+                  errorText: _errorRepeatFee.isEmpty ? null : _errorRepeatFee,
+                  icon: CupertinoIcons.repeat,
                 ),
                 _buildInputTile(
                   label: 'Offer Name',

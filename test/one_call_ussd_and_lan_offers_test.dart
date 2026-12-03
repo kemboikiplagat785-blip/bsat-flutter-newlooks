@@ -63,7 +63,7 @@ void main() {
       });
       await db.insert('ussdCodeVariants', {
         'ussdCodeId': id,
-        'code': '*180*5*2*n*2*1#',
+        'code': '*544*5*2*n*2*1#',
       });
     }
 
@@ -73,7 +73,7 @@ void main() {
           'number': 712345678,
           'date': 'today',
           'time': '12:00',
-          'ussdDialed': '*180*5*2*0712345678*2*1#',
+          'ussdDialed': '*544*5*2*0712345678*2*1#',
           'ussdReply': 'Previous reply',
           'amount': 20,
           'smsDate': 'today',
@@ -92,7 +92,7 @@ void main() {
 
       await controller.retryAll(true);
 
-      expect(phone.oneCalls, ['*180*5*2*0712345678*2*1#@14']);
+      expect(phone.oneCalls, ['*544*5*2*0712345678*2*1#@14']);
       expect(phone.silentCalls, isEmpty);
     });
 
@@ -102,15 +102,15 @@ void main() {
 
       await controller.retryAll(true);
 
-      expect(phone.silentCalls, ['*180*5*2*0712345678*2*1#@14']);
+      expect(phone.silentCalls, ['*544*5*2*0712345678*2*1#@14']);
       expect(phone.oneCalls, isEmpty);
     });
 
     test('the switch only applies to its own amount and code', () async {
       await offer(isOneCall: 1);
 
-      expect(await sqlite.isOneCallCode(20, '*180*5*2*n*2*1#'), isTrue);
-      expect(await sqlite.isOneCallCode(25, '*180*5*2*n*2*1#'), isFalse);
+      expect(await sqlite.isOneCallCode(20, '*544*5*2*n*2*1#'), isTrue);
+      expect(await sqlite.isOneCallCode(25, '*544*5*2*n*2*1#'), isFalse);
       expect(await sqlite.isOneCallCode(20, '*544*1*n#'), isFalse);
     });
   });
@@ -297,7 +297,7 @@ void main() {
       });
       await db.insert('ussdCodeVariants', {
         'ussdCodeId': id,
-        'code': '*180*5*2*n*2*1#',
+        'code': '*544*5*2*n*2*1#',
       });
 
       final json = await service.exportOffersJson();

@@ -259,6 +259,10 @@ class SQLiteService {
         // What the bundle really costs; the offer's amount is what the
         // customer pays. NULL: the same as the amount.
         'bundlePrice': 'INTEGER',
+        // Bingwa (*180*) offers: what a customer who already bought this
+        // offer today pays on top to get it again (Safaricom pays commission
+        // only on the first). NULL or 0: repeats are sold as usual.
+        'repeatFee': 'INTEGER',
       },
       'replies': {'targetOfferId': 'INTEGER'},
       'codeSignature': {
@@ -2615,6 +2619,7 @@ class SQLiteService {
         'ussdReply',
         'amount',
         'targetOfferId',
+        'status',
       ],
     );
   }
