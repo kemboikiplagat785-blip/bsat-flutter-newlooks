@@ -21,13 +21,32 @@ class PhoneService {
 
   final SQLiteService _sqLiteService = SQLiteService();
 
+  /// With [stopIfPaused] (a customer's transaction), the dial is skipped
+  /// when BSAT is paused by the time its turn in the queue comes, so a
+  /// transaction queued before Pause was tapped does not dial either. It
+  /// then returns `[kBsatPausedReply, TransactionStatuses.paused]`.
+  Future<List> _unlessPaused(
+      bool stopIfPaused, Future<List> Function() dial) async {
+    if (stopIfPaused && await sharedPreferencesService.isBsatPaused()) {
+      debugPrint('BSAT PAUSED: dial skipped');
+      return [kBsatPausedReply, TransactionStatuses.paused];
+    }
+    return dial();
+  }
+
+  /// True for what [_unlessPaused] returns instead of dialing.
+  static bool isPausedResult(List response) =>
+      response.length > 1 &&
+      response[1] == TransactionStatuses.paused &&
+      response[0] == kBsatPausedReply;
+
   /// return `[ussdResponseMessage, TransactionStatuses.done];`
   ///
   /// or [errorMessage, TransactionStatuses.error];
   Future<List> makeMyRequest(String code, int subscriptionId,
-      {int? triesParam = 0}) async {
-    return _executionQueue.run(
-        () => _makeMyRequest(code, subscriptionId, triesParam: triesParam));
+      {int? triesParam = 0, bool stopIfPaused = false}) async {
+    return _executionQueue.run(() => _unlessPaused(stopIfPaused,
+        () => _makeMyRequest(code, subscriptionId, triesParam: triesParam)));
   }
 
   Future<List> _makeMyRequest(String code, int subscriptionId,
@@ -82,8 +101,10 @@ class PhoneService {
   /// the session and the accessibility service reads the reply.
   ///
   /// Returns the same as [makeMyRequest].
-  Future<List> makeOneCallRequest(String code, int subscriptionId) async {
-    return _executionQueue.run(() => _makeOneCallRequest(code, subscriptionId));
+  Future<List> makeOneCallRequest(String code, int subscriptionId,
+      {bool stopIfPaused = false}) async {
+    return _executionQueue.run(() => _unlessPaused(
+        stopIfPaused, () => _makeOneCallRequest(code, subscriptionId)));
   }
 
   Future<List> _makeOneCallRequest(String code, int subscriptionId) async {
@@ -121,13 +142,16 @@ class PhoneService {
     int subscriptionId, {
     CodeSignature? codeSignature,
     bool isGettingSignature = false,
+    bool stopIfPaused = false,
   }) async {
-    return _executionQueue.run(() => _makeAdvancedRequest(
-          code,
-          subscriptionId,
-          codeSignature: codeSignature,
-          isGettingSignature: isGettingSignature,
-        ));
+    return _executionQueue.run(() => _unlessPaused(
+        stopIfPaused,
+        () => _makeAdvancedRequest(
+              code,
+              subscriptionId,
+              codeSignature: codeSignature,
+              isGettingSignature: isGettingSignature,
+            )));
   }
 
   Future<List> _makeAdvancedRequest(

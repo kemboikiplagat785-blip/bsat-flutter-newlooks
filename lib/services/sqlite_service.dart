@@ -248,6 +248,9 @@ class SQLiteService {
         'altIsAdvanced': 'INTEGER DEFAULT 0',
         'altDelayMinutes': 'INTEGER DEFAULT 0',
         'altDelaySeconds': 'INTEGER',
+        // A turned-off alternative code and its settings (JSON), kept so
+        // turning it on again in Edit offer shows them. Not used while off.
+        'savedAlternative': 'TEXT',
       },
       'ussdCodes': {
         'offerName': 'TEXT',
@@ -2589,6 +2592,10 @@ class SQLiteService {
         'initialMessage',
         'status',
         'retryState',
+        // When it was last dialed: a Bingwa (*180*) sale waits the user's
+        // delay after it before it is retried by itself.
+        'timeStamp',
+        'retryStartedAt',
       ],
     );
   }

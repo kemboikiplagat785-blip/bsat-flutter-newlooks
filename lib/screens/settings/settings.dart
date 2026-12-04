@@ -51,6 +51,7 @@ class _SettingsPageState extends State<SettingsPage> {
   bool smsBuyForAnother = false;
   bool downloadOffers = true;
   int stalePendingRetryMinutes = 0;
+  int bingwaAutoRetryMinutes = 0;
 
   @override
   void initState() {
@@ -83,6 +84,8 @@ class _SettingsPageState extends State<SettingsPage> {
     smsBuyForAnother = await SmsBuyForAnother.isEnabled();
     stalePendingRetryMinutes =
         await sharedPreferencesService.getStalePendingRetryMinutes() ?? 0;
+    bingwaAutoRetryMinutes =
+        await sharedPreferencesService.getBingwaAutoRetryMinutes();
 
     if (mounted) setState(() {});
   }
@@ -217,7 +220,7 @@ class _SettingsPageState extends State<SettingsPage> {
             _buildInputTile(
               label:
                   'Times to auto-retry failed/error recommendations (minutes). '
-                  'Bingwa (*180*) codes are retried by hand only',
+                  'Bingwa (*180*) codes: see the setting below',
               controller: _retryController,
               hint: '0',
               keyboardType: TextInputType.number,
@@ -227,6 +230,48 @@ class _SettingsPageState extends State<SettingsPage> {
                   (val) async =>
                       await sharedPreferencesService.setRetryMinutes(val)),
             ),
+            const Divider(),
+            _buildToggleTile(
+              label: 'Auto-retry Bingwa (*180*) errors',
+              hint: 'Off: a Bingwa sale that ends in Error or Timed out waits '
+                  'for you to retry it. On: BSAT retries it by itself after '
+                  'the time below. A sale that went through after all would '
+                  'be sold again, and Safaricom pays no commission on it.',
+              value: bingwaAutoRetryMinutes > 0,
+              onChanged: (val) async {
+                final minutes =
+                    val ? kBingwaAutoRetryMinuteOptions.first : 0;
+                setState(() => bingwaAutoRetryMinutes = minutes);
+                await sharedPreferencesService
+                    .setBingwaAutoRetryMinutes(minutes);
+              },
+            ),
+            if (bingwaAutoRetryMinutes > 0)
+              ListTile(
+                title: const Text('Retry after',
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
+                trailing: DropdownButton<int>(
+                  value: kBingwaAutoRetryMinuteOptions
+                          .contains(bingwaAutoRetryMinutes)
+                      ? bingwaAutoRetryMinutes
+                      : kBingwaAutoRetryMinuteOptions.first,
+                  underline: const SizedBox.shrink(),
+                  items: [
+                    for (final minutes in kBingwaAutoRetryMinuteOptions)
+                      DropdownMenuItem(
+                        value: minutes,
+                        child: Text('$minutes minutes'),
+                      ),
+                  ],
+                  onChanged: (minutes) async {
+                    if (minutes == null) return;
+                    setState(() => bingwaAutoRetryMinutes = minutes);
+                    await sharedPreferencesService
+                        .setBingwaAutoRetryMinutes(minutes);
+                  },
+                ),
+              ),
             const Divider(),
             _buildToggleTile(
               label: 'Auto-retry long pending transactions',

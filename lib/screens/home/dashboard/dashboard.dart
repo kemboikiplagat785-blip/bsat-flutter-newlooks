@@ -108,10 +108,12 @@ class _DashBoardPageState extends State<DashBoardPage>
       context,
       title: 'Pause BSAT on this phone?',
       message: 'Until you resume:\n'
-          '- New payments are not dialed or forwarded. They are kept in '
+          '- Nothing is dialed: new payments, retries, jobs from paired '
+          'phones and payments already waiting to dial. They are kept in '
           'History as Paused and the customer gets your Paused reply. '
-          'They are retried when you resume.\n'
-          '- Auto-retry, scheduled tasks and alarms stop.\n\n'
+          'They are dialed by themselves when you resume.\n'
+          '- Auto-retry, scheduled tasks and alarms stop.\n'
+          '- A code you dial yourself from the dial pad still goes.\n\n'
           'Other phones are not affected.',
       btnText: 'Pause',
     );

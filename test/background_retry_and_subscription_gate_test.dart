@@ -355,6 +355,7 @@ class _RecordingPhoneService extends PhoneService {
     String code,
     int subscriptionId, {
     int? triesParam = 0,
+    bool stopIfPaused = false,
   }) async {
     plainCalls.add(code);
     return ['Dialed', TransactionStatuses.done];
@@ -366,6 +367,7 @@ class _RecordingPhoneService extends PhoneService {
     int subscriptionId, {
     CodeSignature? codeSignature,
     bool isGettingSignature = false,
+    bool stopIfPaused = false,
   }) async {
     advancedCalls.add(code);
     signatures.add(codeSignature);

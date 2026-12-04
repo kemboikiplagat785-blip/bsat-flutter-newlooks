@@ -10,11 +10,18 @@ import '../../services/bulk_sms_service.dart';
 import '../../utils/constants.dart';
 import '../../utils/sms_segments.dart';
 import '../../utils/ui.dart';
+import 'whatsapp.dart' show whatsappService;
+import 'whatsapp_screen.dart';
 
 /// Bulk SMS: BSAT Cloud SMS (coming soon), and sending from the agent's own
 /// line to New clients, Old/daily clients or both, in chunks.
+///
+/// With [whatsapp], Bulk WhatsApp: the same, through the WhatsApp account
+/// linked to BSAT instead of the SIM.
 class BulkSmsPage extends StatefulWidget {
-  const BulkSmsPage({super.key});
+  const BulkSmsPage({super.key, this.whatsapp = false});
+
+  final bool whatsapp;
 
   @override
   State<BulkSmsPage> createState() => _BulkSmsPageState();
@@ -29,10 +36,18 @@ class _BulkSmsPageState extends State<BulkSmsPage> {
   List<BulkSmsJob> _jobs = [];
   List<SubscriptionInfo> _sims = [];
   String _audience = BulkSmsAudience.newClients;
-  int _chunkSize = kBulkSmsChunkSizes.first;
+  late int _chunkSize = _chunkSizes.first;
   int _interval = 10;
   SubscriptionInfo? _sim;
   bool _starting = false;
+
+  bool get _wa => widget.whatsapp;
+  String get _channel => _wa ? BulkChannel.whatsapp : BulkChannel.sms;
+  List<int> get _chunkSizes =>
+      _wa ? kBulkWhatsappChunkSizes : kBulkSmsChunkSizes;
+
+  /// Seconds one message takes, gap included.
+  int get _secondsEach => _wa ? 10 : 4;
 
   @override
   void setState(VoidCallback fn) {
@@ -44,12 +59,16 @@ class _BulkSmsPageState extends State<BulkSmsPage> {
     super.initState();
     _message.addListener(() => setState(() {}));
     _load();
-    Telephony.instance.getSubscriptionList().then((sims) {
-      setState(() {
-        _sims = sims.where((s) => s.subscriptionId != null).toList();
-        _sim = _sims.isEmpty ? null : _sims.first;
-      });
-    }).catchError((_) {});
+    if (_wa) {
+      whatsappService.status.addListener(_onWhatsappStatus);
+    } else {
+      Telephony.instance.getSubscriptionList().then((sims) {
+        setState(() {
+          _sims = sims.where((s) => s.subscriptionId != null).toList();
+          _sim = _sims.isEmpty ? null : _sims.first;
+        });
+      }).catchError((_) {});
+    }
     // The background service sends too; this keeps a send moving (and the
     // progress fresh) while the screen is open.
     _refresh = Timer.periodic(const Duration(seconds: 5), (_) {
@@ -60,6 +79,7 @@ class _BulkSmsPageState extends State<BulkSmsPage> {
 
   @override
   void dispose() {
+    whatsappService.status.removeListener(_onWhatsappStatus);
     _refresh?.cancel();
     _message.dispose();
     super.dispose();
@@ -72,13 +92,16 @@ class _BulkSmsPageState extends State<BulkSmsPage> {
   }
 
   Future<void> _loadJobs() async {
-    final jobs = await _service.jobs();
+    final jobs = await _service.jobs(channel: _channel);
     setState(() => _jobs = jobs);
   }
 
+  void _onWhatsappStatus() => setState(() {});
+
   // ------------------------------------------------------------- helpers
 
-  String get _text => plainSmsText(_message.text).trim();
+  String get _text =>
+      _wa ? _message.text.trim() : plainSmsText(_message.text).trim();
   int get _recipients => _counts?.of(_audience) ?? 0;
   bool get _hasActiveJob => _jobs.any((j) => j.active);
 
@@ -86,8 +109,10 @@ class _BulkSmsPageState extends State<BulkSmsPage> {
   String _estimate(int recipients) {
     if (recipients == 0) return '';
     final chunks = (recipients / _chunkSize).ceil();
-    // Chunks wait the interval after each other; each SMS takes ~4 s.
-    final minutes = (chunks - 1) * _interval + (recipients * 4 / 60).ceil();
+    // Chunks wait the interval after each other; each message takes a few
+    // seconds.
+    final minutes =
+        (chunks - 1) * _interval + (recipients * _secondsEach / 60).ceil();
     final time = minutes < 60
         ? '$minutes min'
         : '${minutes ~/ 60} h ${minutes % 60} min';
@@ -119,24 +144,28 @@ class _BulkSmsPageState extends State<BulkSmsPage> {
         audience: BulkSmsAudience.label(_audience),
         smsEach: count.parts,
         plan: _estimate(_recipients),
+        whatsapp: _wa,
       ),
     );
     if (ok != true) return;
     setState(() => _starting = true);
     try {
-      final granted =
-          await Telephony.instance.requestPhoneAndSmsPermissions ?? false;
-      if (!granted) {
-        _toast('Allow BSAT to send SMS first.');
-        return;
+      if (!_wa) {
+        final granted =
+            await Telephony.instance.requestPhoneAndSmsPermissions ?? false;
+        if (!granted) {
+          _toast('Allow BSAT to send SMS first.');
+          return;
+        }
       }
       await _service.createJob(
         message: text,
         audience: _audience,
-        subscriptionId: _sim?.subscriptionId ?? -1,
-        simLabel: _sim == null ? '' : _simName(_sim!),
+        subscriptionId: _wa ? -1 : _sim?.subscriptionId ?? -1,
+        simLabel: _wa || _sim == null ? '' : _simName(_sim!),
         chunkSize: _chunkSize,
         intervalMinutes: _interval,
+        channel: _channel,
       );
       _message.clear();
       _service.tick();
@@ -165,7 +194,7 @@ class _BulkSmsPageState extends State<BulkSmsPage> {
           child: ListView(
             padding: const EdgeInsets.only(bottom: 40),
             children: [
-              header(context, 'Bulk SMS',
+              header(context, _wa ? 'Bulk WhatsApp' : 'Bulk SMS',
                   trailing: IconButton(
                     tooltip: 'Stop list',
                     icon: const Icon(CupertinoIcons.hand_raised),
@@ -174,9 +203,13 @@ class _BulkSmsPageState extends State<BulkSmsPage> {
                         .then((_) => _load()),
                   )),
               const SizedBox(height: 8),
-              _cloudCard(theme),
-              const SizedBox(height: 24),
-              sectionHeader('Send from your line'),
+              if (_wa)
+                _whatsappCard(theme)
+              else ...[
+                _cloudCard(theme),
+                const SizedBox(height: 24),
+                sectionHeader('Send from your line'),
+              ],
               _warningCard(),
               _composeCard(theme),
               if (_jobs.isNotEmpty) ...[
@@ -231,6 +264,52 @@ class _BulkSmsPageState extends State<BulkSmsPage> {
     );
   }
 
+  /// Whether BSAT's WhatsApp is linked, with a way to link it.
+  Widget _whatsappCard(ThemeData theme) {
+    final connected = whatsappService.isConnected;
+    return AppCard(
+      margin: const EdgeInsets.symmetric(horizontal: kPagePadding),
+      child: Row(
+        children: [
+          IconBadge(
+            icon: connected
+                ? CupertinoIcons.checkmark_seal_fill
+                : CupertinoIcons.link,
+            color: connected ? kPrimaryColor : kWarningColor,
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  connected ? 'WhatsApp is linked' : 'WhatsApp is not linked',
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w800, fontSize: 16),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  connected
+                      ? 'Messages go from the WhatsApp account linked to BSAT.'
+                      : 'Link your WhatsApp to BSAT first. A send started now '
+                          'waits until WhatsApp is linked.',
+                  style: TextStyle(color: theme.hintColor, fontSize: 13.5),
+                ),
+              ],
+            ),
+          ),
+          if (!connected)
+            TextButton(
+              onPressed: () => Navigator.of(context)
+                  .push(appRoute(const WhatsappScreen()))
+                  .then((_) => setState(() {})),
+              child: const Text('Link'),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _warningCard() {
     final ink = readableOn(context, kWarningColor);
     return AppCard(
@@ -248,11 +327,17 @@ class _BulkSmsPageState extends State<BulkSmsPage> {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'Your line can be blocked by Safaricom. Sending many SMS from a '
-              'personal line can get it flagged as spam and blocked, and BSAT '
-              'cannot unblock it. Send in small chunks, text only clients who '
-              'know you, and stop if you get a warning. Normal SMS charges '
-              'apply.',
+              _wa
+                  ? 'WhatsApp can ban your number. Messaging many people, '
+                      'especially ones who have not saved your number, can get '
+                      'it reported and banned, and BSAT cannot undo that. Send '
+                      'in small chunks, message only clients who know you, and '
+                      'stop if WhatsApp warns you. Uses your internet data.'
+                  : 'Your line can be blocked by Safaricom. Sending many SMS '
+                      'from a personal line can get it flagged as spam and '
+                      'blocked, and BSAT cannot unblock it. Send in small '
+                      'chunks, text only clients who know you, and stop if '
+                      'you get a warning. Normal SMS charges apply.',
               style: TextStyle(
                   color: ink, fontWeight: FontWeight.w600, fontSize: 13),
             ),
@@ -303,7 +388,7 @@ class _BulkSmsPageState extends State<BulkSmsPage> {
             controller: _message,
             minLines: 3,
             maxLines: 8,
-            maxLength: 459, // 3 SMS
+            maxLength: _wa ? 1000 : 459, // 3 SMS
             textCapitalization: TextCapitalization.sentences,
             decoration: InputDecoration(
               hintText:
@@ -320,9 +405,11 @@ class _BulkSmsPageState extends State<BulkSmsPage> {
                 child: Text(
                   count.parts == 0
                       ? 'Type {name} to put in each client\'s first name.'
-                      : '${count.length} characters · ${count.parts} SMS per client'
-                          '${count.unicode ? ' (emoji: 70 per SMS)' : ''}'
-                          '${hasName ? ' · names make it longer' : ''}',
+                      : _wa
+                          ? '${_message.text.trim().length} characters'
+                          : '${count.length} characters · ${count.parts} SMS per client'
+                              '${count.unicode ? ' (emoji: 70 per SMS)' : ''}'
+                              '${hasName ? ' · names make it longer' : ''}',
                   style: muted,
                 ),
               ),
@@ -348,7 +435,7 @@ class _BulkSmsPageState extends State<BulkSmsPage> {
             runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              for (final n in kBulkSmsChunkSizes)
+              for (final n in _chunkSizes)
                 ChoiceChip(
                   label: Text('$n'),
                   selected: _chunkSize == n,
@@ -363,7 +450,7 @@ class _BulkSmsPageState extends State<BulkSmsPage> {
                 ),
             ],
           ),
-          if (_sims.length > 1) ...[
+          if (!_wa && _sims.length > 1) ...[
             const SizedBox(height: 12),
             const Text('Send from',
                 style: TextStyle(fontWeight: FontWeight.w700)),
@@ -421,12 +508,14 @@ class _ConfirmDialog extends StatefulWidget {
     required this.audience,
     required this.smsEach,
     required this.plan,
+    this.whatsapp = false,
   });
 
   final int recipients;
   final String audience;
   final int smsEach;
   final String plan;
+  final bool whatsapp;
 
   @override
   State<_ConfirmDialog> createState() => _ConfirmDialogState();
@@ -438,14 +527,18 @@ class _ConfirmDialogState extends State<_ConfirmDialog> {
   @override
   Widget build(BuildContext context) {
     final total = widget.recipients * widget.smsEach;
+    final wa = widget.whatsapp;
     return AlertDialog(
-      title: const Text('Send from your line?'),
+      title: Text(wa ? 'Send by WhatsApp?' : 'Send from your line?'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('${widget.audience}: ${widget.recipients} clients, '
-              '${widget.smsEach} SMS each ($total SMS in all).'),
+          Text(wa
+              ? '${widget.audience}: ${widget.recipients} clients, one '
+                  'WhatsApp message each.'
+              : '${widget.audience}: ${widget.recipients} clients, '
+                  '${widget.smsEach} SMS each ($total SMS in all).'),
           const SizedBox(height: 6),
           Text(widget.plan),
           const SizedBox(height: 12),
@@ -454,10 +547,14 @@ class _ConfirmDialogState extends State<_ConfirmDialog> {
             onChanged: (v) => setState(() => _accepted = v ?? false),
             contentPadding: EdgeInsets.zero,
             controlAffinity: ListTileControlAffinity.leading,
-            title: const Text(
-              'I understand Safaricom may block my line for bulk SMS, normal SMS '
-              'charges apply, and these clients agreed to hear from me.',
-              style: TextStyle(fontSize: 13),
+            title: Text(
+              wa
+                  ? 'I understand WhatsApp may ban my number for bulk messages, '
+                      'and these clients agreed to hear from me.'
+                  : 'I understand Safaricom may block my line for bulk SMS, '
+                      'normal SMS charges apply, and these clients agreed to '
+                      'hear from me.',
+              style: const TextStyle(fontSize: 13),
             ),
           ),
         ],
@@ -665,7 +762,7 @@ class _StopListPageState extends State<_StopListPage> {
                   const EdgeInsets.fromLTRB(kPagePadding, 8, kPagePadding, 0),
               child: Text(
                 'Clients who asked you to stop sending them messages. They are '
-                'left out of every bulk SMS.',
+                'left out of every bulk SMS and bulk WhatsApp.',
                 style: TextStyle(color: Theme.of(context).hintColor),
               ),
             ),

@@ -84,6 +84,7 @@ class _ScriptedPhoneService extends PhoneService {
     String code,
     int subscriptionId, {
     int? triesParam = 0,
+    bool stopIfPaused = false,
   }) async {
     calls.add(code);
     final response = responses.isEmpty

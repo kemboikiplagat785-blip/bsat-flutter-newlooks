@@ -116,6 +116,8 @@ class _DialPadScreenState extends State<DialPadScreen> {
       isAdvanced,
       int.parse(number),
       codeSignature: signature,
+      // The user dials this by hand: it goes even while BSAT is paused.
+      stopIfPaused: false,
     );
   }
 

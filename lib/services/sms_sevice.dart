@@ -4,6 +4,7 @@ import 'package:another_telephony/telephony.dart';
 import 'package:bsat/controllers/transaction_controller.dart';
 import 'package:bsat/models/transaction_message.dart';
 import 'package:bsat/models/client.dart';
+import 'package:bsat/services/incoming_sms_queue.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
 import 'package:bsat/services/sqlite_service.dart';
 import 'package:bsat/utils/date_ops.dart';
@@ -103,14 +104,21 @@ onMessageReceive(dynamic smsMessage) async {
 
   if (!isActive) return;
 
-  TransactionController().makeTransaction(
-    TransactionMessage(
-      body: body,
-      subscriptionId: subscriptionId,
-      date: date,
-      address: addr,
-    ),
+  final message = TransactionMessage(
+    body: body,
+    subscriptionId: subscriptionId,
+    date: date,
+    address: addr,
   );
+  // Saved first, then processed a few at a time: a till that delivers many
+  // messages at once no longer starts them all together, and a message not
+  // started yet is still there for the background service.
+  try {
+    await IncomingSmsQueue().enqueue(message);
+  } catch (e) {
+    debugPrint('Incoming SMS queue unavailable ($e); processing directly');
+    TransactionController().makeTransaction(message);
+  }
 }
 
 Future<List<SmsMessage>> getAllSms({int? limit}) async {

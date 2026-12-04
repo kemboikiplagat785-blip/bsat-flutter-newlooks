@@ -22,3 +22,8 @@ String transactionReplyOrFallback(Object? reply, Object? status) {
       ? failedUssdNoReply
       : noReplyReceived;
 }
+
+/// The reply of a payment kept as Paused because BSAT was paused on this
+/// phone (Home → Pause BSAT). Resume retries the payments with this reply.
+const String kBsatPausedReply =
+    'BSAT was paused on this phone. It is retried when you resume.';

@@ -89,8 +89,7 @@ class TransactionController {
   static const String _pausedForwardingReply =
       'Paired device forwarding is configured but currently on pause. '
       'Will retry after initiation play';
-  static const String _bsatPausedReply =
-      'BSAT was paused on this phone. It is retried when you resume.';
+  static const String _bsatPausedReply = kBsatPausedReply;
 
   /// [_bsatPausedReply] as rows saved by earlier versions have it.
   static const String _bsatPausedReplyBefore =
@@ -597,7 +596,13 @@ class TransactionController {
   /// A row whose job went to a paired phone also changes there: that phone
   /// keeps its own copy and would otherwise redo it (a Second Attempt at
   /// midnight). It is told over the job's transport until it receipts.
-  Future<void> changeCategory(List<int> ids, String status) async {
+  ///
+  /// [onProgress] is told how many of the rows are done, as they are.
+  Future<void> changeCategory(
+    List<int> ids,
+    String status, {
+    void Function(int done, int total)? onProgress,
+  }) async {
     if (ids.isEmpty || status.isEmpty) return;
     final keepsTopUp = status == TransactionStatuses.secondAttempt ||
         status == TransactionStatuses.unavailableOffer;
@@ -615,7 +620,46 @@ class TransactionController {
         'forwardingTransport',
       ],
     );
+    final total = rows.length;
+    var done = 0;
+    onProgress?.call(0, total);
+    // Rows with no paired phone to tell get one UPDATE per chunk, so
+    // thousands of them change in seconds.
+    bool hasPairedJob(Map<String, dynamic> row) {
+      String text(String key) => row[key]?.toString().trim() ?? '';
+      final reported = text('pataMoreJobId').isNotEmpty;
+      final jobId = reported ? text('pataMoreJobId') : text('forwardingJobId');
+      final device = reported
+          ? text('pataMoreDeviceName')
+          : text('forwardingRecipientDeviceName');
+      return jobId.isNotEmpty && device.isNotEmpty;
+    }
+
+    final local = [
+      for (final row in rows)
+        if (!hasPairedJob(row)) row['id'] as int,
+    ];
+    const chunkSize = 200;
+    for (var i = 0; i < local.length; i += chunkSize) {
+      final chunk = local.sublist(
+          i, i + chunkSize > local.length ? local.length : i + chunkSize);
+      await _sqliteService.updateStuff(
+        {
+          'status': status,
+          if (!keepsTopUp) 'awaitingTopUp': 0,
+          if (!keepsTopUp) 'alternativeExecuteAt': -1,
+        },
+        'id IN (${chunk.join(',')})',
+        [],
+        'transactions',
+      );
+      done += chunk.length;
+      onProgress?.call(done, total);
+      debugPrint('CATEGORY CHANGED: ${chunk.length} transactions to=$status');
+    }
+
     for (final row in rows) {
+      if (!hasPairedJob(row)) continue;
       String text(String key) => row[key]?.toString().trim() ?? '';
       // The paired phone holding this job: the one that reported its Second
       // Attempt, else the one it was forwarded to.
@@ -648,6 +692,7 @@ class TransactionController {
       );
       debugPrint('CATEGORY CHANGED: transaction=${row['id']} to=$status'
           '${tellPairedPhone ? ' paired=$device job=$jobId' : ''}');
+      onProgress?.call(++done, total);
     }
     await _retryPendingPataMoreNotices();
   }
@@ -1487,8 +1532,9 @@ class TransactionController {
     }
 
     // BSAT paused on this phone (Home → Pause BSAT): keep the payment as
-    // Paused, without dialing or forwarding it. Jobs from a paired phone and
-    // retries the user starts still run; top-up parts follow their payment.
+    // Paused, without dialing or forwarding it. Jobs from a paired phone,
+    // retries and top-up parts are stopped when they come to dial
+    // (PhoneService's stopIfPaused) and kept as Paused too.
     if (forwardingJobId == null &&
         retryTransactionId == null &&
         parentTransactionId == null &&
@@ -2482,6 +2528,7 @@ class TransactionController {
         ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[0],
         ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[1],
         codeSignature: signature,
+        stopIfPaused: true,
       );
 
       requestResponse[1] = await transactionStatus(
@@ -2527,6 +2574,36 @@ class TransactionController {
     }
 
     debugPrint("Rechecking status after USSD execution: ${requestResponse[1]}");
+
+    // BSAT was paused while this payment waited to dial: nothing was dialed.
+    // Kept as Paused, without a token or a purchase counted, for Resume.
+    if (PhoneService.isPausedResult(requestResponse)) {
+      debugPrint('BSAT PAUSED: $mpesaCode (Ksh $amount) not dialed; '
+          'kept as Paused');
+      if (retryTransactionId != null) {
+        await _keepRetryAsBsatPaused(retryTransactionId);
+        return retryTransactionId;
+      }
+      if (forwardingJobId == null && number >= 100000000) {
+        await _sendPausedReply(number, name, amount, mpesaCode);
+      }
+      return dontProcess(
+        smsMessage.body ?? '',
+        mpesaCode,
+        number,
+        ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[0],
+        amount,
+        ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[1],
+        status: TransactionStatuses.paused,
+        reply: _bsatPausedReply,
+        canRetry: false,
+        source: name,
+        forwardingJobId: forwardingJobId,
+        forwardingSenderDeviceName: forwardingSenderDeviceName,
+        parentTransactionId: parentTransactionId,
+        targetOfferId: matchedOfferId,
+      );
+    }
 
     if (retryTransactionId != null) {
       final recoveryReply = requestResponse.isNotEmpty
@@ -4435,6 +4512,8 @@ class TransactionController {
   }
 
   Future<void> runScheduled() async {
+    // Paused on this phone: scheduled tasks wait for Resume.
+    if (await _sharedPreferencesService.isBsatPaused()) return;
     bool isUsingToken = false;
 
     int currentTime = DateTime.now().millisecondsSinceEpoch;
@@ -5091,6 +5170,7 @@ class TransactionController {
         ussdCode,
         simSubId,
         codeSignature: codeSignature,
+        stopIfPaused: true,
       );
 
       response[1] = await transactionStatus(
@@ -5196,6 +5276,12 @@ class TransactionController {
         response,
         dialedNumber: getNumberFromCode(ussdCode),
       );
+    }
+
+    // BSAT was paused while this retry waited to dial: nothing was dialed.
+    if (PhoneService.isPausedResult(response)) {
+      await _keepRetryAsBsatPaused(id);
+      return;
     }
 
     final stateAfterDispatch = await _sqliteService.queryCustom(
@@ -6093,6 +6179,8 @@ class TransactionController {
         // Left in its state, so it runs once there is a subscription.
         final allowance = await _purchaseAllowance();
         if (!allowance.allowed) continue;
+        // Paused: left as Second Attempt, and run after Resume.
+        if (await _sharedPreferencesService.isBsatPaused()) continue;
         // Leave the retryable state before dialing to avoid duplicate runs.
         final alternativeClaimed = await _sqliteService.updateStuff(
           {
@@ -6124,8 +6212,24 @@ class TransactionController {
                 processedCode,
                 simSubId,
                 codeSignature: signature,
+                stopIfPaused: true,
               )
-            : await PhoneService().makeMyRequest(processedCode, simSubId);
+            : await PhoneService()
+                .makeMyRequest(processedCode, simSubId, stopIfPaused: true);
+        // Paused while it waited to dial: back to Second Attempt, due at
+        // once, so it runs after Resume.
+        if (PhoneService.isPausedResult(altResponse)) {
+          await _sqliteService.updateStuff(
+            {
+              'status': TransactionStatuses.secondAttempt,
+              'alternativeExecuteAt': DateTime.now().millisecondsSinceEpoch,
+            },
+            'id = ? AND status = ?',
+            [transactionId, TransactionStatuses.alternativeExecuting],
+            'transactions',
+          );
+          continue;
+        }
         final executionStatus = altResponse.length > 1
             ? altResponse[1]?.toString()
             : TransactionStatuses.error;
@@ -6520,6 +6624,14 @@ class TransactionController {
 
     retryTimes *= 2;
 
+    // A failed Bingwa (*180*) sale is retried by itself only when the user
+    // turned that on, and only this long after its last attempt.
+    final bingwaRetryMinutes =
+        await _sharedPreferencesService.getBingwaAutoRetryMinutes();
+    final bingwaRetryBefore = DateTime.now()
+        .subtract(Duration(minutes: bingwaRetryMinutes))
+        .millisecondsSinceEpoch;
+
     // print("Retrying. all: ${await _sqliteService.queryAll('transactions')}");
 
     final rawStuff = [
@@ -6538,11 +6650,17 @@ class TransactionController {
     for (var stuff in rawStuff) {
       // A Bingwa (*180*) sale that failed is retried only by the user: one
       // that went through after all would be sold again, without commission.
+      // Settings can let it retry by itself, a while after its last attempt.
       // Offer Changed stopped before buying anything, so it still retries.
       if (isAutoRetrying &&
           stuff['status'] != TransactionStatuses.offerChanged &&
           isBingwaCode(stuff['ussdDialed']?.toString())) {
-        continue;
+        if (bingwaRetryMinutes <= 0) continue;
+        int at(String key) => int.tryParse(stuff[key]?.toString() ?? '') ?? 0;
+        final lastAttempt = at('timeStamp') > at('retryStartedAt')
+            ? at('timeStamp')
+            : at('retryStartedAt');
+        if (lastAttempt > bingwaRetryBefore) continue;
       }
       List<Map<String, dynamic>> codeMap = await _sqliteService.queryCustom(
         'ussdCodes',
@@ -7355,7 +7473,10 @@ class TransactionController {
         DateTime.now().subtract(_bsatPauseFallbackWindow);
     final rows = await _sqliteService.queryCustom(
       'transactions',
-      'status = ? AND ussdReply IN (?, ?) AND timeStamp >= ?',
+      // Kept during this pause: the payment came in, or its retry was
+      // stopped before dialing (retryStartedAt), after the pause began.
+      'status = ? AND ussdReply IN (?, ?) '
+          'AND MAX(COALESCE(timeStamp, 0), COALESCE(retryStartedAt, 0)) >= ?',
       [
         TransactionStatuses.paused,
         _bsatPausedReply,
@@ -7560,6 +7681,11 @@ class TransactionController {
       return TransactionStatuses.offerChanged;
     }
 
+    // Not dialed: BSAT was paused before its turn came.
+    if (PhoneService.isPausedResult(response)) {
+      return TransactionStatuses.paused;
+    }
+
     // Another customer's reply (a screen left from another session): this
     // dial's outcome is unknown, as with no reply. Never a success, and the
     // reply is kept, marked, so it is not read as this customer's.
@@ -7702,6 +7828,8 @@ class TransactionController {
     String? forwardingTransport,
     int? retryTransactionId,
     CodeSignature? codeSignature,
+    // False only for the user dialing from the dial pad.
+    bool stopIfPaused = true,
   }) async {
     bool hasPaid = await _paymentOps.hasActiveSubscription();
 
@@ -7772,6 +7900,7 @@ class TransactionController {
         ussdCode,
         simSubId,
         codeSignature: codeSignature,
+        stopIfPaused: stopIfPaused,
       );
     } else {
       response = await _dialPlainCode(
@@ -7779,7 +7908,14 @@ class TransactionController {
         ussdCode,
         simSubId,
         amount,
+        stopIfPaused: stopIfPaused,
       );
+    }
+
+    // Paused while a retry waited to dial: the retried row stays as Paused.
+    if (retryTransactionId != null && PhoneService.isPausedResult(response)) {
+      await _keepRetryAsBsatPaused(retryTransactionId);
+      return retryTransactionId;
     }
 
     if (isUsingToken &&
@@ -7925,15 +8061,38 @@ class TransactionController {
 
   /// Dials an offer's code that is not Advanced: in one call either way,
   /// through the phone's USSD dialog when the offer asks for that.
+  /// With [stopIfPaused] (the default: a customer's transaction) it is not
+  /// dialed if BSAT is paused by then (see PhoneService).
   Future<List> _dialPlainCode(
     PhoneService phoneService,
     String code,
     int simSubId,
-    int amount,
-  ) async =>
+    int amount, {
+    bool stopIfPaused = true,
+  }) async =>
       await _sqliteService.isOneCallCode(amount, getCodeFromUssd(code))
-          ? phoneService.makeOneCallRequest(code, simSubId)
-          : phoneService.makeMyRequest(code, simSubId);
+          ? phoneService.makeOneCallRequest(code, simSubId,
+              stopIfPaused: stopIfPaused)
+          : phoneService.makeMyRequest(code, simSubId,
+              stopIfPaused: stopIfPaused);
+
+  /// A retry of [id] that BSAT's pause stopped before it dialed: its retry
+  /// claim is let go and it is kept as Paused, for Resume to retry.
+  Future<void> _keepRetryAsBsatPaused(int id) async {
+    await _sqliteService.resetKnownUndispatchedTransactionRetry(id);
+    await _sqliteService.releaseUndispatchedTransactionRetryClaim(id);
+    await _sqliteService.updateStuff(
+      {
+        'status': TransactionStatuses.paused,
+        'ussdReply': _bsatPausedReply,
+      },
+      'id = ?',
+      [id],
+      'transactions',
+    );
+    debugPrint('BSAT PAUSED: retry of transaction $id not dialed; '
+        'kept as Paused');
+  }
 
   Future<bool> isAdvanced(String code) async {
     String ussdRaw = getCodeFromUssd(code);

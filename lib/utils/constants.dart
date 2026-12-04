@@ -303,6 +303,10 @@ List<Map<String, dynamic>> kInitialCodes = [
 /// Successful(Pending).
 const kStalePendingRetryMinuteOptions = [20, 30, 40];
 
+/// Delays the user can choose before a failed Bingwa (*180*) sale (Error or
+/// Timed out) is retried by itself. The first is the default.
+const kBingwaAutoRetryMinuteOptions = [10, 15, 20, 30, 60];
+
 List<Map<String, dynamic>> kNoAutoretryCodes = [
   {'code': '*544*13*1*n*1*1#', 'amount': 130},
   {'code': '*544*13*1*n*1*1#', 'amount': 120},

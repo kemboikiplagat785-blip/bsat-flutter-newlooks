@@ -7,6 +7,7 @@ import '../../components/dialogs/move_subscription_dialog.dart';
 import '../../services/subscription_move_service.dart';
 import '../../services/mpesa_service.dart';
 import '../../components/header.dart';
+import '../../components/subscription_countdown.dart';
 import '../../services/payments.dart';
 import '../../utils/constants.dart';
 
@@ -670,6 +671,20 @@ class _SubscriptionPageState extends State<SubscriptionPage> {
                           style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
                       ],
+                    ),
+                  // Days, hours, minutes and seconds to the end of the plan.
+                  if (!isExpired &&
+                      _lastPayment.till > DateTime.now().millisecondsSinceEpoch)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text("Time Left",
+                              style: TextStyle(color: Colors.grey)),
+                          SubscriptionCountdown(until: _lastPayment.till),
+                        ],
+                      ),
                     ),
                 ],
               ),

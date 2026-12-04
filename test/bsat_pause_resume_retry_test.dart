@@ -3,6 +3,7 @@
 // by the harness (no USSD is answered), so these tests check which payments
 // are picked.
 import 'package:bsat/controllers/transaction_controller.dart';
+import 'package:bsat/services/phone_service.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
 import 'package:bsat/services/sqlite_service.dart';
 import 'package:bsat/utils/constants.dart';
@@ -103,5 +104,45 @@ void main() {
 
     expect(
         await h.capture(() => controller.retryBsatPausedTransactions()), 1);
+  });
+
+  test('an older payment whose retry the pause stopped is retried on resume',
+      () async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final pausedAt = now - 30 * _minute;
+    // Came in yesterday; its retry was stopped by this pause.
+    final id = await payment(at: now - 26 * 60 * _minute, code: 'SJK1PAUSE6');
+    await (await h.db).update('transactions', {'retryStartedAt': now - _minute},
+        where: 'id = ?', whereArgs: [id]);
+
+    expect(
+        await h.capture(() => controller.retryBsatPausedTransactions(
+            pausedAt: DateTime.fromMillisecondsSinceEpoch(pausedAt))),
+        1);
+  });
+
+  test('while paused, a customer dial is not made, whichever way it dials',
+      () async {
+    await SharedPreferencesService().setBsatPaused(true);
+    final phone = PhoneService();
+
+    final stopped =
+        await phone.makeMyRequest('*180*5*2*0712345678*1*1#', 1,
+            stopIfPaused: true);
+    expect(PhoneService.isPausedResult(stopped), isTrue);
+    expect(stopped[1], TransactionStatuses.paused);
+    expect(await controller.transactionStatus(stopped),
+        TransactionStatuses.paused);
+
+    final advanced = await phone.makeAdvancedRequest(
+        '*180*5*2*0712345678*1*1#', 1,
+        stopIfPaused: true);
+    expect(PhoneService.isPausedResult(advanced), isTrue);
+
+    final oneCall = await phone.makeOneCallRequest(
+        '*180*5*2*0712345678*1*1#', 1,
+        stopIfPaused: true);
+    expect(PhoneService.isPausedResult(oneCall), isTrue);
+    h.expectNoExternalEffects();
   });
 }

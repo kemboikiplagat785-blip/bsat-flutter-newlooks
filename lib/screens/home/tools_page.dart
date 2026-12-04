@@ -78,6 +78,14 @@ class _ToolsPageState extends State<ToolsPage> {
                 icon: const Icon(CupertinoIcons.chat_bubble_2_fill,
                     color: kPrimaryColor),
               ),
+              buttonDescriptive(
+                context,
+                title: 'Send one WhatsApp message to your new or old clients',
+                subtitle: 'Bulk WhatsApp',
+                onTap: () => _open(const BulkSmsPage(whatsapp: true)),
+                icon: const Icon(CupertinoIcons.chat_bubble_text,
+                    color: kPrimaryColor),
+              ),
               const SizedBox(height: 28),
               sectionHeader('Forwarding messages'),
               buttonDescriptive(

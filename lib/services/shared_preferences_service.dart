@@ -506,6 +506,26 @@ class SharedPreferencesService {
     return prefs.getInt("stale_pending_retry_minutes");
   }
 
+  /// Minutes after its last attempt before a failed Bingwa (*180*) sale
+  /// (Error or Timed out) is retried by itself; 0 (the default) is off, and
+  /// only the user retries it.
+  Future<bool> setBingwaAutoRetryMinutes(int minutes) async {
+    SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    try {
+      await prefs.setInt("bingwa_auto_retry_minutes", minutes);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<int> getBingwaAutoRetryMinutes() async {
+    SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    return prefs.getInt("bingwa_auto_retry_minutes") ?? 0;
+  }
+
   Future<bool> setAppIsActiveState(bool state) async {
     SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.reload();

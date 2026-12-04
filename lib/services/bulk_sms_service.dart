@@ -3,6 +3,9 @@
 // line looks less like a spammer to Safaricom. It can still be blocked; the
 // screen says so before anything is sent.
 //
+// Bulk WhatsApp is the same, sent through the WhatsApp account linked to BSAT
+// (Replies → WhatsApp) instead of the SIM: a job's channel says which.
+//
 // A send is a job in SQLite with one row per recipient, so it survives the app
 // closing: the background service calls tick() every 20 s, and the screen calls
 // it too while it is open. Both may run in different isolates, so:
@@ -15,9 +18,32 @@ import 'dart:async';
 import 'package:another_telephony/telephony.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../screens/messaging/whatsapp.dart'
+    show WhatsappSendResult, whatsappService;
 import '../utils/forwarding_mode.dart';
 import '../utils/sms_segments.dart';
 import 'sqlite_service.dart';
+
+/// How a job's messages go out.
+class BulkChannel {
+  /// SMS from the agent's own SIM.
+  static const sms = 'sms';
+
+  /// WhatsApp, through the account linked to BSAT.
+  static const whatsapp = 'whatsapp';
+}
+
+/// How one WhatsApp message went.
+enum BulkSendOutcome {
+  sent,
+
+  /// It will never go: the number has no WhatsApp account.
+  notOnWhatsapp,
+
+  /// Not sent now (WhatsApp not connected, or the send failed): try again
+  /// later.
+  retryLater,
+}
 
 /// Who a message goes to.
 class BulkSmsAudience {
@@ -52,6 +78,14 @@ const kBulkSmsEndHour = 20;
 const kBulkSmsChunkSizes = [50, 100];
 const kBulkSmsIntervalMinutes = [5, 10, 15, 30];
 
+/// WhatsApp bans numbers that message many people quickly, so its chunks are
+/// smaller.
+const kBulkWhatsappChunkSizes = [20, 50];
+
+/// A WhatsApp message not sent is tried this many times in all before it
+/// counts as failed.
+const kBulkWhatsappMaxAttempts = 3;
+
 /// Replaced by each client's first name.
 const kBulkSmsNameTag = '{name}';
 
@@ -68,6 +102,7 @@ class BulkSmsJob {
         sent = (m['sent'] as int?) ?? 0,
         failed = (m['failed'] as int?) ?? 0,
         status = m['status'] as String,
+        channel = (m['channel'] as String?) ?? BulkChannel.sms,
         createdAt = DateTime.fromMillisecondsSinceEpoch(m['createdAt'] as int),
         nextChunkAt =
             DateTime.fromMillisecondsSinceEpoch(m['nextChunkAt'] as int);
@@ -83,8 +118,13 @@ class BulkSmsJob {
   final int sent;
   final int failed;
   final String status;
+
+  /// [BulkChannel.sms] or [BulkChannel.whatsapp].
+  final String channel;
   final DateTime createdAt;
   final DateTime nextChunkAt;
+
+  bool get isWhatsapp => channel == BulkChannel.whatsapp;
 
   int get remaining => total - sent - failed;
   bool get active =>
@@ -114,22 +154,45 @@ class AudienceCounts {
 typedef SmsSender = Future<void> Function(
     String to, String message, int subscriptionId);
 
+/// Sends one WhatsApp message to [to] (07XXXXXXXX).
+typedef WhatsappSender = Future<BulkSendOutcome> Function(
+    String to, String message);
+
 class BulkSmsService {
   BulkSmsService({
     SQLiteService? sqlite,
     SmsSender? sender,
+    WhatsappSender? whatsappSender,
     DateTime Function()? now,
     this.gap = const Duration(seconds: 4),
+    this.whatsappGap = const Duration(seconds: 8),
   })  : _sqlite = sqlite ?? SQLiteService(),
         _send = sender ?? _sendWithTelephony,
+        _sendWhatsapp = whatsappSender ?? _sendWithWhatsapp,
         _now = now ?? DateTime.now;
 
   final SQLiteService _sqlite;
   final SmsSender _send;
+  final WhatsappSender _sendWhatsapp;
   final DateTime Function() _now;
 
   /// Pause between two SMS in a chunk, so they don't all leave at once.
   final Duration gap;
+
+  /// Pause between two WhatsApp messages in a chunk.
+  final Duration whatsappGap;
+
+  /// Through BSAT's WhatsApp (in the app's main isolate, from any isolate).
+  static Future<BulkSendOutcome> _sendWithWhatsapp(
+      String to, String message) async {
+    final result = await whatsappService.sendReply('254${to.substring(1)}',
+        message);
+    return switch (result) {
+      WhatsappSendResult.sent => BulkSendOutcome.sent,
+      WhatsappSendResult.notOnWhatsapp => BulkSendOutcome.notOnWhatsapp,
+      WhatsappSendResult.failed => BulkSendOutcome.retryLater,
+    };
+  }
 
   /// A claimed chunk holds the job this long; if the app dies mid-chunk the
   /// job carries on after it. Longer than any interval, so the screen can
@@ -185,6 +248,20 @@ class BulkSmsService {
       )''');
     await db.execute('CREATE INDEX IF NOT EXISTS idx_bulk_sms_recipients_job '
         'ON bulkSmsRecipients(jobId, status)');
+    // Added with Bulk WhatsApp: a job's channel (NULL: SMS) and how often a
+    // recipient's message was tried.
+    Future<void> addColumn(String table, String column, String type) async {
+      final columns = await db.rawQuery('PRAGMA table_info($table)');
+      if (columns.any((c) => c['name'] == column)) return;
+      try {
+        await db.execute('ALTER TABLE $table ADD COLUMN $column $type');
+      } catch (_) {
+        // Added meanwhile by another isolate.
+      }
+    }
+
+    await addColumn('bulkSmsJobs', 'channel', 'TEXT');
+    await addColumn('bulkSmsRecipients', 'attempts', 'INTEGER NOT NULL DEFAULT 0');
     // Numbers that asked not to get these messages.
     await db.execute('''
       CREATE TABLE IF NOT EXISTS bulkSmsStopList (
@@ -267,8 +344,12 @@ class BulkSmsService {
     String simLabel = '',
     required int chunkSize,
     required int intervalMinutes,
+    String channel = BulkChannel.sms,
   }) async {
-    final text = plainSmsText(message).trim();
+    // WhatsApp takes any character; SMS are kept to plain ones (cheaper).
+    final text = channel == BulkChannel.whatsapp
+        ? message.trim()
+        : plainSmsText(message).trim();
     if (text.isEmpty) throw ArgumentError('Type a message.');
     final recipients = await recipientsFor(audience);
     if (recipients.isEmpty) throw StateError('No clients to send to.');
@@ -284,6 +365,7 @@ class BulkSmsService {
         'intervalMinutes': intervalMinutes,
         'total': recipients.length,
         'status': BulkSmsStatus.running,
+        'channel': channel,
         'createdAt': now,
         'nextChunkAt': now,
         'updatedAt': now,
@@ -302,10 +384,24 @@ class BulkSmsService {
     });
   }
 
-  Future<List<BulkSmsJob>> jobs({int limit = 30}) async {
+  /// The latest sends, of [channel] only when given.
+  Future<List<BulkSmsJob>> jobs({int limit = 30, String? channel}) async {
     final db = await _db;
-    final rows =
-        await db.query('bulkSmsJobs', orderBy: 'id DESC', limit: limit);
+    final rows = await db.query(
+      'bulkSmsJobs',
+      where: channel == null
+          ? null
+          : channel == BulkChannel.sms
+              ? 'COALESCE(channel, ?) = ?'
+              : 'channel = ?',
+      whereArgs: channel == null
+          ? null
+          : channel == BulkChannel.sms
+              ? [BulkChannel.sms, BulkChannel.sms]
+              : [channel],
+      orderBy: 'id DESC',
+      limit: limit,
+    );
     return rows.map(BulkSmsJob.fromMap).toList();
   }
 
@@ -444,6 +540,7 @@ class BulkSmsService {
       orderBy: 'id',
       limit: job.chunkSize,
     );
+    if (job.isWhatsapp) return _sendWhatsappChunk(db, job, rows);
     for (var i = 0; i < rows.length; i++) {
       // Paused, cancelled, or outside sending hours: stop here.
       final current = await db.query('bulkSmsJobs',
@@ -478,6 +575,74 @@ class BulkSmsService {
         );
       }
       if (i < rows.length - 1 && gap > Duration.zero) await Future.delayed(gap);
+    }
+    await _finishChunk(db, job);
+  }
+
+  /// Like the SMS chunk, but a message WhatsApp did not send goes back to
+  /// pending for a later chunk ([kBulkWhatsappMaxAttempts] tries in all).
+  /// Three misses in a row end the chunk: WhatsApp is most likely not
+  /// connected, and the next chunk tries again.
+  Future<void> _sendWhatsappChunk(
+      Database db, BulkSmsJob job, List<Map<String, Object?>> rows) async {
+    var missesInARow = 0;
+    for (var i = 0; i < rows.length; i++) {
+      final current = await db.query('bulkSmsJobs',
+          columns: ['status'], where: 'id = ?', whereArgs: [job.id]);
+      if (current.isEmpty ||
+          current.first['status'] != BulkSmsStatus.running ||
+          !withinSendingHours()) {
+        break;
+      }
+      final r = rows[i];
+      // Mark first, so a second caller can never send it again.
+      final mine = await db.update(
+        'bulkSmsRecipients',
+        {'status': 'sent', 'sentAt': _now().millisecondsSinceEpoch},
+        where: 'id = ? AND status = ?',
+        whereArgs: [r['id'], 'pending'],
+      );
+      if (mine != 1) continue;
+      var outcome = BulkSendOutcome.retryLater;
+      String? error;
+      try {
+        outcome = await _sendWhatsapp(r['phone'] as String,
+            personalize(job.message, r['name'] as String));
+      } catch (e) {
+        error = e.toString();
+      }
+      switch (outcome) {
+        case BulkSendOutcome.sent:
+          missesInARow = 0;
+        case BulkSendOutcome.notOnWhatsapp:
+          missesInARow = 0;
+          await db.update(
+            'bulkSmsRecipients',
+            {'status': 'failed', 'error': 'Not on WhatsApp'},
+            where: 'id = ?',
+            whereArgs: [r['id']],
+          );
+        case BulkSendOutcome.retryLater:
+          missesInARow++;
+          final attempts = ((r['attempts'] as int?) ?? 0) + 1;
+          final giveUp = attempts >= kBulkWhatsappMaxAttempts;
+          error ??= 'WhatsApp did not send it (not connected?)';
+          await db.update(
+            'bulkSmsRecipients',
+            {
+              'status': giveUp ? 'failed' : 'pending',
+              'attempts': attempts,
+              'sentAt': null,
+              'error': error.length > 200 ? error.substring(0, 200) : error,
+            },
+            where: 'id = ?',
+            whereArgs: [r['id']],
+          );
+      }
+      if (missesInARow >= 3) break;
+      if (i < rows.length - 1 && whatsappGap > Duration.zero) {
+        await Future.delayed(whatsappGap);
+      }
     }
     await _finishChunk(db, job);
   }

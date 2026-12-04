@@ -24,6 +24,10 @@ class _ConfirmTransactionsPageState extends State<ConfirmTransactionsPage> {
   bool _endPinned = false;
   bool _retryingAll = false;
 
+  /// How far "Retry all unprocessed" has got: done of total.
+  int _retryAllDone = 0;
+  int _retryAllTotal = 0;
+
   bool _loading = true;
   String? _error;
   List<UnprocessedSmsItem> _items = [];
@@ -392,12 +396,17 @@ class _ConfirmTransactionsPageState extends State<ConfirmTransactionsPage> {
     );
     if (confirmed != true || !mounted) return;
 
-    setState(() => _retryingAll = true);
+    setState(() {
+      _retryingAll = true;
+      _retryAllDone = 0;
+      _retryAllTotal = unprocessed.length;
+    });
     var sent = 0;
     var skipped = 0;
     var failed = 0;
     try {
       for (final item in unprocessed) {
+        if (mounted) setState(() => _retryAllDone++);
         try {
           if (await _dispatch(item)) {
             sent++;
@@ -585,7 +594,9 @@ class _ConfirmTransactionsPageState extends State<ConfirmTransactionsPage> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.refresh),
-                    label: Text('Retry all unprocessed ($unprocessedCount)'),
+                    label: Text(_retryingAll
+                        ? 'Retrying $_retryAllDone of $_retryAllTotal'
+                        : 'Retry all unprocessed ($unprocessedCount)'),
                   ),
                   FilledButton(
                     onPressed: (_loading || _retryingAll) ? null : _reload,

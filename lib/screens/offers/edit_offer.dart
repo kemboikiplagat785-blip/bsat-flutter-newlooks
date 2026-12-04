@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:bsat/services/business_stats.dart';
 import 'package:bsat/components/dialogs/delete_ussd_dialog.dart';
 import 'package:bsat/components/dialogs/make_offer_tutorial_dialog.dart';
@@ -318,11 +320,10 @@ class _EditOfferPageState extends State<EditOfferPage> {
 
   void _setEntryHasAlt(Map<String, dynamic> entry, bool value) {
     setState(() {
+      // Turning it off keeps the code and its settings for turning it on
+      // again; they are not used while it is off.
       entry['hasAlternativeCode'] = value;
       _hasChanges = true;
-      if (!value) {
-        entry['altIsAdvanced'] = false;
-      }
     });
   }
 
@@ -708,20 +709,7 @@ class _EditOfferPageState extends State<EditOfferPage> {
             'code': nv['code'],
             'startTime': nv['start']!.isNotEmpty ? nv['start'] : null,
             'endTime': nv['end']!.isNotEmpty ? nv['end'] : null,
-            'alternativeUssdCode': (nv['hasAlternativeCode'] == true &&
-                    (nv['alternativeUssdCode'] ?? '').toString().isNotEmpty)
-                ? nv['alternativeUssdCode']
-                : null,
-            'runAltOn': (nv['hasAlternativeCode'] == true &&
-                    (nv['runAltOn'] ?? '').toString().isNotEmpty)
-                ? nv['runAltOn']
-                : null,
-            'altIsAdvanced': (nv['hasAlternativeCode'] == true &&
-                    nv['altIsAdvanced'] == true)
-                ? 1
-                : 0,
-            'altDelaySeconds':
-                nv['hasAlternativeCode'] == true ? nv['altDelaySeconds'] : 0,
+            ..._alternativeColumns(nv),
           },
           'ussdCodeVariants',
         );
@@ -811,21 +799,7 @@ class _EditOfferPageState extends State<EditOfferPage> {
                 'code': nv['code'],
                 'startTime': nv['start']!.isNotEmpty ? nv['start'] : null,
                 'endTime': nv['end']!.isNotEmpty ? nv['end'] : null,
-                'alternativeUssdCode': (nv['hasAlternativeCode'] == true &&
-                        (nv['alternativeUssdCode'] ?? '').toString().isNotEmpty)
-                    ? nv['alternativeUssdCode']
-                    : null,
-                'runAltOn': (nv['hasAlternativeCode'] == true &&
-                        (nv['runAltOn'] ?? '').toString().isNotEmpty)
-                    ? nv['runAltOn']
-                    : null,
-                'altIsAdvanced': (nv['hasAlternativeCode'] == true &&
-                        nv['altIsAdvanced'] == true)
-                    ? 1
-                    : 0,
-                'altDelaySeconds': nv['hasAlternativeCode'] == true
-                    ? nv['altDelaySeconds']
-                    : 0,
+                ..._alternativeColumns(nv),
               },
               'ussdCodeVariants',
             );
@@ -835,6 +809,42 @@ class _EditOfferPageState extends State<EditOfferPage> {
     }
     await _sqliteService.shareCodeSignature(signature);
     _hasChanges = false;
+  }
+
+  /// A variant's alternative-code columns. A turned-off alternative is not
+  /// used, but what was typed is kept in `savedAlternative`, so turning it on
+  /// again shows the same code and settings.
+  static Map<String, dynamic> _alternativeColumns(Map<String, dynamic> nv) {
+    final on = nv['hasAlternativeCode'] == true;
+    final code = (nv['alternativeUssdCode'] ?? '').toString();
+    final runAltOn = (nv['runAltOn'] ?? '').toString();
+    final saved = !on && code.trim().isNotEmpty
+        ? jsonEncode({
+            'alternativeUssdCode': code,
+            'runAltOn': runAltOn,
+            'altIsAdvanced': nv['altIsAdvanced'] == true,
+            'altDelaySeconds': nv['altDelaySeconds'] ?? 0,
+          })
+        : null;
+    return {
+      'alternativeUssdCode': on && code.isNotEmpty ? code : null,
+      'runAltOn': on && runAltOn.isNotEmpty ? runAltOn : null,
+      'altIsAdvanced': on && nv['altIsAdvanced'] == true ? 1 : 0,
+      'altDelaySeconds': on ? nv['altDelaySeconds'] : 0,
+      'savedAlternative': saved,
+    };
+  }
+
+  /// The turned-off alternative kept in [variant]'s `savedAlternative`.
+  static Map<String, dynamic>? _savedAlternative(Map<String, dynamic> variant) {
+    final raw = variant['savedAlternative']?.toString() ?? '';
+    if (raw.isEmpty) return null;
+    try {
+      final saved = jsonDecode(raw);
+      return saved is Map ? Map<String, dynamic>.from(saved) : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// The offers with a USSD code in [codes] (case and spaces ignored).
@@ -931,23 +941,39 @@ class _EditOfferPageState extends State<EditOfferPage> {
       );
     } else {
       for (var v in variants) {
+        final altOn = (v['alternativeUssdCode'] ?? '').toString().isNotEmpty;
+        // Turned off: show what was typed, ready to turn on again.
+        final saved = altOn ? null : _savedAlternative(v);
         _codeEntries.add(
-          _createCodeEntry(
-            code: v['code'] ?? '',
-            start: v['startTime'] ?? '',
-            end: v['endTime'] ?? '',
-            alternativeUssdCode: v['alternativeUssdCode'] ?? '',
-            runAltOn: v['runAltOn'] ?? '',
-            hasAlternativeCode:
-                (v['alternativeUssdCode'] ?? '').toString().isNotEmpty,
-            altIsAdvanced:
-                (v['altIsAdvanced'] != null) ? v['altIsAdvanced'] == 1 : false,
-            altDelaySeconds: (v['altDelaySeconds'] ??
-                    legacyAlternativeDelayMinutesToSeconds(
-                      v['altDelayMinutes'],
-                    ))
-                .toString(),
-          ),
+          saved != null
+              ? _createCodeEntry(
+                  code: v['code'] ?? '',
+                  start: v['startTime'] ?? '',
+                  end: v['endTime'] ?? '',
+                  alternativeUssdCode:
+                      saved['alternativeUssdCode']?.toString() ?? '',
+                  runAltOn: saved['runAltOn']?.toString() ?? '',
+                  hasAlternativeCode: false,
+                  altIsAdvanced: saved['altIsAdvanced'] == true,
+                  altDelaySeconds:
+                      (saved['altDelaySeconds'] ?? 0).toString(),
+                )
+              : _createCodeEntry(
+                  code: v['code'] ?? '',
+                  start: v['startTime'] ?? '',
+                  end: v['endTime'] ?? '',
+                  alternativeUssdCode: v['alternativeUssdCode'] ?? '',
+                  runAltOn: v['runAltOn'] ?? '',
+                  hasAlternativeCode: altOn,
+                  altIsAdvanced: (v['altIsAdvanced'] != null)
+                      ? v['altIsAdvanced'] == 1
+                      : false,
+                  altDelaySeconds: (v['altDelaySeconds'] ??
+                          legacyAlternativeDelayMinutesToSeconds(
+                            v['altDelayMinutes'],
+                          ))
+                      .toString(),
+                ),
         );
         if ((v['code'] ?? '').toString().isNotEmpty) {
           _originalCodes.add(v['code'].toString());
@@ -1207,10 +1233,13 @@ class _EditOfferPageState extends State<EditOfferPage> {
                   hint: 'e.g. 1',
                   helperText: 'Bingwa (*180*) codes only. Safaricom pays '
                       'commission only on the first sale of the day, so a '
-                      'customer who already bought this offer today is asked '
-                      'to add this amount first (reply: Second Attempt). If '
-                      'they do not, it is sold at midnight. Empty: sold as '
-                      'usual.',
+                      'customer who already bought this offer today is not '
+                      'sold it again at once: the payment is kept as Second '
+                      'Attempt and they get your Second Attempt reply, asking '
+                      'for this amount more. When it arrives the offer is '
+                      'sent. If it never does, the offer is sent at midnight, '
+                      'as the first sale of the new day. Empty: sold as usual, '
+                      'even twice in one day.',
                   errorText: _errorRepeatFee.isEmpty ? null : _errorRepeatFee,
                   icon: CupertinoIcons.repeat,
                 ),
@@ -1656,7 +1685,7 @@ class _EditOfferPageState extends State<EditOfferPage> {
           hintText: hint,
           errorText: errorText,
           helperText: helperText,
-          helperMaxLines: 4,
+          helperMaxLines: 12,
           labelStyle: const TextStyle(fontSize: 14),
           border: InputBorder.none,
           floatingLabelBehavior: FloatingLabelBehavior.auto,

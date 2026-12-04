@@ -11,6 +11,7 @@ import 'package:phone_state/phone_state.dart';
 
 import './app_alerts/app_alert_service.dart';
 import './bulk_sms_service.dart';
+import './incoming_sms_queue.dart';
 import './shop_order_service.dart';
 import './sms_sevice.dart';
 import './mpesa_service.dart';
@@ -150,6 +151,10 @@ void onStart(ServiceInstance serviceInstance) async {
               repeatPurchasesOnly: !autoSchedule,
             );
           }
+
+          // Payment SMS saved but not processed yet (a burst, or the app
+          // stopped before it got to them). Not waited for.
+          IncomingSmsQueue().drain();
 
           await TransactionController().retryAll(true);
 

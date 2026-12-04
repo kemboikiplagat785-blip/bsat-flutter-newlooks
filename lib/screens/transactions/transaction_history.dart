@@ -1,3 +1,4 @@
+import '../../components/dialogs/progress_dialog.dart';
 import 'dart:async';
 import 'package:bsat/components/dialogs/confirm_delete_dialog.dart';
 import 'package:bsat/components/dialogs/forward_text.dart';
@@ -1360,15 +1361,13 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
     if (selectedStatus == null || selectedStatus.isEmpty) return;
     if (!mounted) return;
 
-    await tillDoneDialogue(
+    await runWithProgressDialog<void>(
       context,
-      const Padding(
-        padding: kPagePaddingInsets,
-        child: Text('Updating category'),
-      ),
-      () => TransactionController().changeCategory(
+      title: 'Changing category',
+      action: (report) => TransactionController().changeCategory(
         selectedIds,
         selectedStatus,
+        onProgress: report,
       ),
     );
 

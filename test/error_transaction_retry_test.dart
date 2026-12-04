@@ -191,6 +191,7 @@ class _RecordingPhoneService extends PhoneService {
     String code,
     int subscriptionId, {
     int? triesParam = 0,
+    bool stopIfPaused = false,
   }) async {
     calls.add('$code@$subscriptionId');
     final startedSignal = started;

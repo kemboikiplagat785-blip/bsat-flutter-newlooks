@@ -352,13 +352,15 @@ class _RecordingPhoneService extends PhoneService {
     String code,
     int subscriptionId, {
     int? triesParam = 0,
+    bool stopIfPaused = false,
   }) async {
     silentCalls.add('$code@$subscriptionId');
     return ['Error sending code: timeout', TransactionStatuses.error];
   }
 
   @override
-  Future<List> makeOneCallRequest(String code, int subscriptionId) async {
+  Future<List> makeOneCallRequest(String code, int subscriptionId,
+      {bool stopIfPaused = false}) async {
     oneCalls.add('$code@$subscriptionId');
     return ['Error sending code: timeout', TransactionStatuses.error];
   }
