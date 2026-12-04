@@ -456,76 +456,62 @@ Future<Client?> getMaskedPhoneNumber(TransactionMessage sms) async {
 
   if (name.isEmpty && phoneOrMask.isEmpty) return null;
 
-  List<Map<String, dynamic>> allClients =
-      await SQLiteService().queryAll('clients');
-
   String normalizedMask = phoneOrMask.replaceAll('+254', '0');
   if (normalizedMask.startsWith('254') && normalizedMask.length >= 11) {
     normalizedMask = '0${normalizedMask.substring(3)}';
   }
+  final isMasked = normalizedMask.contains(RegExp(r'[^0-9]'));
 
-  // print("Normalized mask: $normalizedMask");
+  // Only clients whose number ends with the mask's last digits (0712***678:
+  // ...678), so a burst of payments does not read every client each time.
+  final lastDigits = RegExp(r'(\d+)$').firstMatch(normalizedMask)?.group(1);
+  // The last 3 at most: the rest may be saved as 07..., 2547... or 7...
+  final tail = lastDigits == null
+      ? null
+      : lastDigits.substring(lastDigits.length > 3 ? lastDigits.length - 3 : 0);
+  final List<Map<String, dynamic>> candidates = tail == null
+      ? await SQLiteService().queryAll('clients')
+      : await SQLiteService().queryCustom(
+          'clients',
+          'phoneNumber LIKE ?',
+          ['%$tail'],
+        );
 
-  // 2. Create a "Positional" Pattern
-// This replaces EVERY non-digit character with exactly one \d
-  String positionalPatternStr = '^' +
-      normalizedMask.split('').map((char) {
-        return RegExp(r'[0-9]').hasMatch(char) ? char : r'\d';
-      }).join() +
-      r'$';
+  // Each character of the mask: a digit must be equal, any other character
+  // stands for any digit.
+  final positionalPattern = RegExp('^${normalizedMask.split('').map(
+            (char) => RegExp(r'[0-9]').hasMatch(char) ? char : r'\d',
+          ).join()}\$');
 
-  RegExp positionalPattern = RegExp(positionalPatternStr);
-
-  // print(name);
-  var smsNameWords = name
+  final smsNameWords = name
       .toLowerCase()
       .split(RegExp(r'\s+'))
       .where((e) => e.length > 2)
       .toSet();
 
-  for (var clientMap in allClients) {
-    String clientPhone = (clientMap['phoneNumber'] ?? '').toString();
-    String clientFirstName =
-        (clientMap['firstName'] ?? '').toString().toLowerCase();
-    String clientLastName =
-        (clientMap['lastName'] ?? '').toString().toLowerCase();
+  for (final clientMap in candidates) {
+    // Saved as 07..., 2547..., +2547... or 7...: all compared as 07...
+    final normClientPhone =
+        Client.formatPhone((clientMap['phoneNumber'] ?? '').toString());
 
-    String normClientPhone = clientPhone.replaceAll('+254', '0');
-    if (normClientPhone.startsWith('254') && normClientPhone.length >= 11) {
-      normClientPhone = '0${normClientPhone.substring(3)}';
-    }
+    final phoneMatches = isMasked
+        ? normClientPhone.length == normalizedMask.length &&
+            positionalPattern.hasMatch(normClientPhone)
+        : normClientPhone == normalizedMask;
+    if (!phoneMatches) continue;
 
-    bool phoneMatches = false;
-
-    if (normalizedMask.contains(RegExp(r'[^0-9]'))) {
-      // Check if lengths match FIRST, then check regex
-      if (normClientPhone.length == normalizedMask.length &&
-          positionalPattern.hasMatch(normClientPhone)) {
-        phoneMatches = true;
-      }
-    } else {
-      phoneMatches = (normClientPhone == normalizedMask);
-    }
-
-    if (phoneMatches) {
-      String fullClientName = '$clientFirstName $clientLastName';
-      var clientNameWords = fullClientName
+    // A masked number needs the name to agree too, so the payment never goes
+    // to another client whose number fits the same mask.
+    if (isMasked) {
+      final clientNameWords = '${clientMap['firstName'] ?? ''} '
+              '${clientMap['lastName'] ?? ''}'
+          .toLowerCase()
           .split(RegExp(r'\s+'))
           .where((e) => e.length > 2)
           .toSet();
-      // print("SMS name words: $smsNameWords");
-      // print("Client name words: $clientNameWords");
-
-      // If it's a masked number, we MUST have some name overlap to map it confidently
-      if (normalizedMask.contains(RegExp(r'[^0-9]'))) {
-        if (smsNameWords.intersection(clientNameWords).isNotEmpty) {
-          return Client.fromMap(clientMap);
-        }
-      } else {
-        // Direct exact number match, name match is a bonus but optional
-        return Client.fromMap(clientMap);
-      }
+      if (smsNameWords.intersection(clientNameWords).isEmpty) continue;
     }
+    return Client.fromMap(clientMap).copyWith(phoneNumber: normClientPhone);
   }
 
   return null;

@@ -755,7 +755,8 @@ class _ConfirmTransactionsPageState extends State<ConfirmTransactionsPage> {
                               ],
                             ),
                             if (item.phoneNumber.isNotEmpty)
-                              Text('Number: ${item.phoneNumber}')
+                              Text('Number: ${item.phoneNumber}'
+                                  '${item.numberIsMasked ? ' (from My clients)' : ''}')
                             else if (item.numberIsMasked)
                               Text(
                                 'Number: masked (not unmasked yet)',

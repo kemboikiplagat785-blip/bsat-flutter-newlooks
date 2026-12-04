@@ -2,6 +2,7 @@ import 'package:another_telephony/telephony.dart';
 import 'package:flutter/foundation.dart';
 
 import '../controllers/transaction_controller.dart';
+import '../models/transaction_message.dart';
 import '../utils/constants.dart';
 import 'shared_preferences_service.dart';
 import 'sms_sevice.dart';
@@ -21,12 +22,17 @@ class UnprocessedSmsItem {
   /// (the user's setting when the list was loaded).
   final Duration autoRetryAfter;
 
+  /// The full number (07XXXXXXXX) of the client in My clients whose number
+  /// and name fit the masked SMS; null when none does.
+  final String? numberFromClients;
+
   UnprocessedSmsItem({
     required this.sms,
     required this.code,
     required this.transaction,
     this.deletedTransaction,
     this.autoRetryAfter = UnprocessedSmsRetry.defaultAutoRetryAfter,
+    this.numberFromClients,
   });
 
   /// Statuses History lists as successful.
@@ -89,7 +95,7 @@ class UnprocessedSmsItem {
   /// The customer's number (07XXXXXXXX), from the unmasked message when
   /// there is one; empty while the number is masked or the message has none.
   String get phoneNumber {
-    if (numberIsMasked) return '';
+    if (numberIsMasked) return numberFromClients ?? '';
     final number = extract9DigitNumber(message);
     return number > 0 ? '0$number' : '';
   }
@@ -267,7 +273,7 @@ class UnprocessedSmsRetry {
         codes.where((code) => !byCode.containsKey(code)));
     final retryAfter = await autoRetryAfter();
 
-    final mapped = <UnprocessedSmsItem>[
+    var mapped = <UnprocessedSmsItem>[
       for (var i = 0; i < messages.length; i++)
         UnprocessedSmsItem(
           sms: messages[i],
@@ -277,6 +283,24 @@ class UnprocessedSmsRetry {
               codes[i].isEmpty ? null : deletedByCode[codes[i]],
           autoRetryAfter: retryAfter,
         ),
+    ];
+
+    // Still masked: show the number of the matching client in My clients.
+    mapped = [
+      for (final item in mapped)
+        if (!item.numberIsMasked)
+          item
+        else
+          UnprocessedSmsItem(
+            sms: item.sms,
+            code: item.code,
+            transaction: item.transaction,
+            deletedTransaction: item.deletedTransaction,
+            autoRetryAfter: item.autoRetryAfter,
+            numberFromClients: (await getMaskedPhoneNumber(
+                    TransactionMessage(body: item.sms.body)))
+                ?.formattedPhone,
+          ),
     ];
 
     // Deleted by the user: not shown, so never auto-retried either.

@@ -1531,6 +1531,28 @@ class TransactionController {
       }
     }
 
+    // A masked number (0712***678) is replaced by the full one from My
+    // clients before anything else, so a payment kept as Paused, forwarded
+    // or queued in a burst carries the full number too.
+    if (number == 0 ||
+        Client.fromMpesaMessage(smsMessage.body ?? '').formattedPhone.length <
+            9) {
+      final known = await getMaskedPhoneNumber(smsMessage);
+      final fullNumber = int.tryParse(known?.formattedPhone ?? '') ?? 0;
+      if (fullNumber > 0) {
+        number = fullNumber;
+        smsMessage = TransactionMessage(
+          body: unmaskNumberInMessage(
+                  known!.formattedPhone, smsMessage.body ?? '') ??
+              smsMessage.body,
+          subscriptionId: smsMessage.subscriptionId,
+          date: smsMessage.date,
+          address: smsMessage.address,
+        );
+        debugPrint('UNMASKED from My clients: $mpesaCode -> 0$number');
+      }
+    }
+
     // BSAT paused on this phone (Home → Pause BSAT): keep the payment as
     // Paused, without dialing or forwarding it. Jobs from a paired phone,
     // retries and top-up parts are stopped when they come to dial
@@ -1574,9 +1596,11 @@ class TransactionController {
         number = int.parse(client1?.formattedPhone ?? "0");
         smsMessage = TransactionMessage(
           body: unmaskNumberInMessage(
-              client1?.formattedPhone ?? "0", smsMessage.body ?? ""),
+                  client1?.formattedPhone ?? "0", smsMessage.body ?? "") ??
+              smsMessage.body,
           subscriptionId: smsMessage.subscriptionId,
           date: smsMessage.date,
+          address: smsMessage.address,
         );
 
         client = client1!;
