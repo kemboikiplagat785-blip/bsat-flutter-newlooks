@@ -110,6 +110,14 @@ const _options = <_CategoryOption>[
     kPrimaryColor,
   ),
   _CategoryOption(
+    TransactionStatuses.pataTwice,
+    'Pata Twice',
+    'Pata Twice (no commission)',
+    Icons.repeat_on_rounded,
+    kIndigoColor,
+    kIndigoColor,
+  ),
+  _CategoryOption(
     TransactionStatuses.paused,
     'Paused',
     'Paused',

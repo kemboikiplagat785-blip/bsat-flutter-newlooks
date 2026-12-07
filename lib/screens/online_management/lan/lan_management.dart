@@ -349,8 +349,9 @@ class _LanManagementScreenState extends State<LanManagementScreen> {
     try {
       await _deps.unpair(peer.fingerprint, revoke: revoke);
     } catch (error) {
-      if (mounted)
+      if (mounted) {
         showErrorDialog(context, 'Error', 'Could not update: $error');
+      }
       return;
     }
     await _load();

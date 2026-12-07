@@ -7,6 +7,7 @@ import 'package:bsat/services/payments.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
 import 'package:bsat/utils/constants.dart';
 import 'package:bsat/utils/repeat_purchase.dart';
+import 'package:bsat/utils/transaction_execution_safety.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -59,7 +60,8 @@ void main() {
   late int offer25;
   final dials = <int>[];
 
-  Future<int> addOffer(int amount, {int? repeatFee}) async {
+  Future<int> addOffer(int amount,
+      {int? repeatFee, String code = _bingwaCode}) async {
     final db = await h.db;
     final id = await db.insert('ussdCodes', {
       'amount': amount,
@@ -73,7 +75,7 @@ void main() {
     });
     await db.insert('ussdCodeVariants', {
       'ussdCodeId': id,
-      'code': _bingwaCode,
+      'code': code,
     });
     return id;
   }
@@ -83,7 +85,8 @@ void main() {
     await h.setUp(prefs: {'offers_might_have_changed': false});
     controller = _NoCustomerSmsController();
     offer20 = await addOffer(20, repeatFee: 1);
-    offer25 = await addOffer(25);
+    // Another bundle: its own code.
+    offer25 = await addOffer(25, code: '*180*5*2*n*3*1#');
   });
 
   Future<int> seedSale({
@@ -91,6 +94,7 @@ void main() {
     int amount = 20,
     String status = TransactionStatuses.doneConfirmed,
     DateTime? at,
+    String dialed = '*180*5*2*0712345678*2*1#',
   }) async =>
       (await h.db).insert('transactions', {
         'transactionId': 'SJK1FIRST${amount.toString().padLeft(1, '0')}',
@@ -101,7 +105,7 @@ void main() {
         'canRetry': 0,
         'status': status,
         'targetOfferId': offerId ?? offer20,
-        'ussdDialed': '*180*5*2*0712345678*2*1#',
+        'ussdDialed': dialed,
         'timeStamp': (at ?? DateTime.now()).millisecondsSinceEpoch,
       });
 
@@ -207,7 +211,8 @@ void main() {
   });
 
   test('another offer bought today does not count', () async {
-    await seedSale(offerId: offer25, amount: 25);
+    await seedSale(
+        offerId: offer25, amount: 25, dialed: '*180*5*2*0712345678*3*1#');
 
     await pay('SJK1REPT20', 20);
 
@@ -240,6 +245,71 @@ void main() {
     await pay('SJK1REPT20', 20);
 
     expect(dials, [20]);
+  });
+
+  group('offers sharing one code are one Safaricom bundle', () {
+    test('a sibling bought today makes this one a repeat', () async {
+      // 55 then 58 on one code: Safaricom sees the same bundle twice.
+      final offer22 = await addOffer(22, repeatFee: 2);
+      await seedSale();
+
+      await pay('SJK1REPT22', 22);
+
+      expect(dials, isEmpty);
+      final row = await rowFor('SJK1REPT22');
+      expect(row['status'], TransactionStatuses.secondAttempt);
+      expect(row['requiredTopUp'], 2);
+      expect(row['targetAmount'], 24);
+      expect(row['targetOfferId'], offer22);
+    });
+
+    test('a sale recorded without its offer still counts by amount', () async {
+      final id = await seedSale();
+      await (await h.db).update('transactions', {'targetOfferId': null},
+          where: 'id = ?', whereArgs: [id]);
+
+      await pay('SJK1REPT20', 20);
+
+      expect(dials, isEmpty);
+    });
+  });
+
+  group('Pata Twice', () {
+    const noCommission = 'You have successfully recommended Sh20=250MB,24hr '
+        'to 0712345678. You will not earn commision for this recommendation '
+        'as the number has already been recommended today.';
+
+    test("Safaricom's no-commission SMS is Pata Twice", () {
+      final evidence = SafaricomTransactionEvidence.parse(noCommission);
+      expect(evidence?.targetStatus, TransactionStatuses.pataTwice);
+      expect(evidence?.amount, 20);
+    });
+
+    test('the same text as a USSD reply is Pata Twice, not Second Attempt',
+        () async {
+      expect(
+        await controller.transactionStatus(
+            [noCommission, TransactionStatuses.done]),
+        TransactionStatuses.pataTwice,
+      );
+    });
+
+    test('paying the fee marks the held row to sell as Pata Twice', () async {
+      await seedSale();
+      await pay('SJK1REPT20', 20);
+
+      await pay('SJK1FEE001', 1);
+
+      final row = await rowFor('SJK1REPT20');
+      expect(row['repeatFeePaid'], 1);
+      // Once sold, it settles to Pata Twice and stays there.
+      await (await h.db).update('transactions',
+          {'status': TransactionStatuses.doneConfirmed},
+          where: 'id = ?', whereArgs: [row['id']]);
+      await controller.settlePaidRepeatPurchases();
+      expect((await rowFor('SJK1REPT20'))['status'],
+          TransactionStatuses.pataTwice);
+    });
   });
 
   group('at midnight', () {

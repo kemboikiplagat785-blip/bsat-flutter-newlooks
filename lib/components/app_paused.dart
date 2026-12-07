@@ -2,7 +2,6 @@ import 'package:bsat/screens/settings/settings.dart';
 import 'package:bsat/utils/constants.dart';
 import 'package:bsat/utils/ui.dart';
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
 
 Widget appPausedButton(BuildContext context,
     {String? text, Function()? onTap}) {

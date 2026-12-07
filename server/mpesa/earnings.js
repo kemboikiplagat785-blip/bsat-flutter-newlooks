@@ -123,7 +123,7 @@ module.exports = function earnings(db, router, { normalizePhone }) {
   async function income(from, to) {
     const [rows] = await db.query(
       `SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS payments FROM mpesa_payments
-       WHERE status = 'paid' AND purpose IN ('subscription', 'tokens')
+       WHERE status = 'paid' AND amount > 0 AND purpose IN ('subscription', 'tokens')
          AND created_at_millis >= ? AND created_at_millis < ?`,
       [from, to]
     );

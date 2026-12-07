@@ -3,6 +3,10 @@ import 'constants.dart';
 enum SafaricomTransactionMessageKind {
   recommendationSubmitted,
   recommendationConfirmed,
+
+  /// Recommended, but the customer was already recommended today, so no
+  /// commission: Pata Twice.
+  recommendationNoCommission,
   giftBundlePurchased,
   purchaseAcknowledged,
 }
@@ -21,6 +25,8 @@ class SafaricomTransactionEvidence {
   });
 
   String get targetStatus => switch (kind) {
+        SafaricomTransactionMessageKind.recommendationNoCommission =>
+          TransactionStatuses.pataTwice,
         SafaricomTransactionMessageKind.recommendationSubmitted =>
           TransactionStatuses.successfulPending,
         SafaricomTransactionMessageKind.recommendationConfirmed ||
@@ -30,7 +36,9 @@ class SafaricomTransactionEvidence {
       };
 
   static SafaricomTransactionEvidence? parse(String body) {
-    final kind = RegExp(
+    final kind = isNoCommissionRecommendation(body)
+        ? SafaricomTransactionMessageKind.recommendationNoCommission
+        : RegExp(
       r'thank\s+you\s+for\s+choosing\s+safaricom.*?'
       r'you\s+have\s+purchased\s+.+?for\s+\d+',
       caseSensitive: false,
@@ -67,9 +75,10 @@ class SafaricomTransactionEvidence {
       caseSensitive: false,
     ).firstMatch(body);
     final amount = int.tryParse(
-      (amountMatch?.group(1) ?? amountMatch?.group(2) ?? '')
-          .replaceAll(',', ''),
-    );
+          (amountMatch?.group(1) ?? amountMatch?.group(2) ?? '')
+              .replaceAll(',', ''),
+        ) ??
+        noCommissionRecommendationAmount(body);
     final codeMatch = RegExp(
       r'\b(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*[0-9])[A-Z0-9]{10}\b',
       caseSensitive: false,
@@ -81,6 +90,27 @@ class SafaricomTransactionEvidence {
       transactionCode: codeMatch?.group(0),
     );
   }
+}
+
+/// "You have successfully recommended Sh20=250MB,24hr to 0701135362. You will
+/// not earn commision for this recommendation as the number has already
+/// been..." (Safaricom's spelling varies): the recommendation went through,
+/// but the customer was already recommended today, so it earns nothing.
+bool isNoCommissionRecommendation(String text) => RegExp(
+      r'successfully\s+recommended[\s\S]*?not\s+(?:earn|get|receive)\s+'
+      r'(?:any\s+)?commi',
+      caseSensitive: false,
+    ).hasMatch(text);
+
+/// The price in a [isNoCommissionRecommendation] message ("recommended
+/// Sh20=250MB": 20), or null.
+int? noCommissionRecommendationAmount(String text) {
+  if (!isNoCommissionRecommendation(text)) return null;
+  final match = RegExp(
+    r'recommended\s+(?:offer\s+)?(?:kshs?|kes|sh)\.?\s*([\d,]+)',
+    caseSensitive: false,
+  ).firstMatch(text);
+  return int.tryParse(match?.group(1)?.replaceAll(',', '') ?? '');
 }
 
 /// "Thank you for choosing Safaricom. Kindly wait as we process your request":

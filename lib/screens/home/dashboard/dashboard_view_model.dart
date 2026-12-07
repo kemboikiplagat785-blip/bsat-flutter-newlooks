@@ -17,6 +17,8 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../../../services/cpu_wake_lock.dart';
+
 import '../../../services/admin_management_service.dart';
 import '../../../services/update_service.dart';
 
@@ -67,6 +69,7 @@ class DashboardViewModel extends ChangeNotifier {
   int blacklistedCount = 0;
   int maskedCount = 0;
   int pataMoreCount = 0;
+  int pataTwiceCount = 0;
 
   KillswitchConfig? killswitchConfig;
 
@@ -81,7 +84,7 @@ class DashboardViewModel extends ChangeNotifier {
     // housekeeping
     initializeBackgroundService();
     FlutterBackgroundService().invoke('setAsForeground');
-    WakelockPlus.enable();
+    await keepScreenOn();
     _sqliteService.addColumnIfNotExists(
       'ussdCodes',
       'enabled',
@@ -118,6 +121,8 @@ class DashboardViewModel extends ChangeNotifier {
         await _sharedPreferencesService.getOffersMightHaveChanged() ?? false;
     bsatPaused = await _sharedPreferencesService.isBsatPaused();
     bsatPausedAt = await _sharedPreferencesService.bsatPausedAt();
+    // The CPU stays awake with the screen off while BSAT runs.
+    await setCpuWakeLock(!bsatPaused);
 
     autoRetry = (await _sharedPreferencesService.canAutoRetrySms() ?? true) ||
         (await _sharedPreferencesService.canAutoRetryData() ?? false);
@@ -163,6 +168,7 @@ class DashboardViewModel extends ChangeNotifier {
     blacklistedCount = await count(TransactionCategory.blacklisted);
     maskedCount = await count(TransactionCategory.masked);
     pataMoreCount = await count(TransactionCategory.pataMore);
+    pataTwiceCount = await count(TransactionCategory.pataTwice);
 
     final todays = await _sqliteService.queryDay(
       'transactions',
@@ -240,7 +246,18 @@ class DashboardViewModel extends ChangeNotifier {
     return retrying;
   }
 
+  /// The screen stays on while BSAT is on it. Asked again on every return to
+  /// the screen: a new window does not keep an earlier request.
+  static Future<void> keepScreenOn() async {
+    try {
+      await WakelockPlus.enable();
+    } catch (_) {
+      // No activity yet; MainActivity sets the flag itself.
+    }
+  }
+
   Future<void> setAppActive(bool isActive) async {
+    if (isActive) await keepScreenOn();
     await _sharedPreferencesService.setAppIsActiveState(isActive);
     // Battery optimisation can stop the service that dials in the background.
     if (isActive) await Permission.ignoreBatteryOptimizations.requestSafely();

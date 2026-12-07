@@ -30,6 +30,7 @@ import '../services/sms_buy_for_another.dart';
 import '../models/transaction_message.dart';
 import '../models/ussd_code.dart';
 import '../services/app_alerts/app_alert_service.dart';
+import '../services/forwarding_health_notice.dart';
 import '../services/client_service.dart';
 import '../services/shared_preferences_service.dart';
 import '../utils/forwarding_job_id.dart';
@@ -153,6 +154,7 @@ class TransactionController {
         const Duration(seconds: 15),
         (_) async {
           await _retryPendingForwardingConfirmations();
+          await checkForwardingHealth();
           await _retryPendingForwardingDeliveries();
           await _retryPendingPataMoreNotices();
           await resolveInactiveLineFailures();
@@ -332,7 +334,8 @@ class TransactionController {
         forwardingJobId: forwardingJobId,
         recipientDeviceName: recipientDeviceName,
         transactionId: transactionId,
-        attempt: attempt,
+        // Each retry waits longer, up to 5 minutes.
+        attempt: attempt + 1,
         resultStatus: row['resultStatus']?.toString() ??
             TransactionStatuses.doneConfirmed,
         requiredTopUp: int.tryParse(row['requiredTopUp']?.toString() ?? ''),
@@ -480,11 +483,17 @@ class TransactionController {
     required String forwardingJobId,
     required String recipientDeviceName,
     String? transactionId,
+    String? resultStatus,
   }) async {
+    // The row's own result: Pata Twice must not reach Phone A as Successful.
+    final status = resultStatus ??
+        await _forwardedResultStatus(forwardingJobId) ??
+        TransactionStatuses.doneConfirmed;
     final inserted = await _sqliteService.queueForwardingConfirmationIfAbsent(
       forwardingJobId: forwardingJobId,
       recipientDeviceName: recipientDeviceName,
       transactionId: transactionId,
+      resultStatus: status,
     );
     if (!inserted) return;
     await _deliverForwardingConfirmation(
@@ -492,8 +501,139 @@ class TransactionController {
       recipientDeviceName: recipientDeviceName,
       transactionId: transactionId,
       attempt: 1,
-      resultStatus: TransactionStatuses.doneConfirmed,
+      resultStatus: status,
     );
+  }
+
+  Future<String?> _forwardedResultStatus(String forwardingJobId) async {
+    final rows = await _sqliteService.queryCustom(
+      'transactions',
+      'forwardingJobId = ? AND status = ?',
+      [forwardingJobId, TransactionStatuses.pataTwice],
+      columns: ['status'],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : TransactionStatuses.pataTwice;
+  }
+
+  static int _lastForwardingHealthCheck = 0;
+
+  /// Tries a confirmation this many times (about 15 minutes) before telling
+  /// the user Phone A is not receipting it.
+  static const forwardingConfirmationAlertAttempts = 8;
+
+  /// Phone A waits this long for Phone B's result before telling the user.
+  static const forwardedResultAlertAfter = Duration(minutes: 15);
+
+  /// Keeps forwarded results flowing between paired phones, at most once a
+  /// minute:
+  /// - Phone B: a forwarded job sold here whose result never went to Phone
+  ///   A (sold by a path that does not send one) is sent now.
+  /// - Phone B: a result Phone A has not receipted after many tries, and
+  ///   Phone A: a job Phone B has not confirmed after 15 minutes, are shown
+  ///   in a notification: the phones' connection or settings are the cause.
+  Future<void> checkForwardingHealth({bool force = false}) async {
+    final now = DateTime.now();
+    if (!force &&
+        now.millisecondsSinceEpoch - _lastForwardingHealthCheck < 60000) {
+      return;
+    }
+    _lastForwardingHealthCheck = now.millisecondsSinceEpoch;
+    try {
+      final localDevice = await forwardingDeviceName() ?? '';
+      final dayAgo =
+          now.subtract(const Duration(hours: 24)).millisecondsSinceEpoch;
+
+      for (final row in await _sqliteService.unsentForwardedResults(dayAgo)) {
+        final sender = row['forwardingSenderDeviceName']?.toString() ?? '';
+        // Phone A's own row names itself as the sender.
+        if (sender.isEmpty || sender == localDevice) continue;
+        debugPrint('FORWARDING HEALTH: result of job '
+            '${row['forwardingJobId']} never sent to $sender; sending');
+        await ensureForwardingConfirmation(
+          forwardingJobId: row['forwardingJobId'].toString(),
+          recipientDeviceName: sender,
+          transactionId: row['transactionId']?.toString(),
+          resultStatus: row['status']?.toString(),
+        );
+      }
+
+      final unreceipted =
+          await _sqliteService.unreceiptedForwardingConfirmations(
+        forwardingConfirmationAlertAttempts,
+      );
+      for (final entry
+          in _groupByDevice(unreceipted, 'recipientDeviceName').entries) {
+        final device = entry.key;
+        final rows = entry.value;
+        await showForwardingProblemNotice(
+          key: 'unreceipted_$device',
+          title: '$device is not receiving results',
+          body: '${_describeJobs(rows)} succeeded on this phone, but $device '
+              'has not received the result for over 15 minutes, so it may '
+              'still show Forwarded (Pending). BSAT keeps sending it. On '
+              '$device, check that BSAT is open, its internet or Wi-Fi is on, '
+              'and battery saving is off for BSAT.',
+        );
+        await _markNotifiedJobs(rows);
+      }
+
+      final stuck = await _sqliteService.unconfirmedForwardedJobs(
+        since: dayAgo,
+        before: now.subtract(forwardedResultAlertAfter).millisecondsSinceEpoch,
+      );
+      for (final entry
+          in _groupByDevice(stuck, 'forwardingRecipientDeviceName').entries) {
+        final device = entry.key;
+        final rows = entry.value;
+        final one = rows.length == 1;
+        await showForwardingProblemNotice(
+          key: 'unconfirmed_$device',
+          title: 'No result from $device',
+          body: '${_describeJobs(rows)} forwarded to $device '
+              '${one ? 'is' : 'are'} still Forwarded (Pending) after 15 '
+              'minutes. If $device shows ${one ? 'it' : 'them'} as '
+              'successful, its result is not reaching this phone: check that '
+              'both phones have internet or the same Wi-Fi, BSAT is open on '
+              '$device, and battery saving is off for BSAT on both.',
+        );
+        await _sqliteService
+            .markForwardingProblemNotified(rows.map((r) => r['id']).toList());
+      }
+    } catch (e) {
+      debugPrint('FORWARDING HEALTH: check failed: $e');
+    }
+  }
+
+  static Map<String, List<Map<String, dynamic>>> _groupByDevice(
+    List<Map<String, dynamic>> rows,
+    String column,
+  ) {
+    final byDevice = <String, List<Map<String, dynamic>>>{};
+    for (final row in rows) {
+      final device = row[column]?.toString() ?? '';
+      if (device.isEmpty) continue;
+      byDevice.putIfAbsent(device, () => []).add(row);
+    }
+    return byDevice;
+  }
+
+  static String _describeJobs(List<Map<String, dynamic>> rows) {
+    if (rows.length != 1) return '${rows.length} payments';
+    final number = rows.single['number']?.toString() ?? '';
+    return 'KSh ${rows.single['amount']} for '
+        '${number.isEmpty ? 'a customer' : '0$number'}';
+  }
+
+  Future<void> _markNotifiedJobs(List<Map<String, dynamic>> rows) async {
+    for (final row in rows) {
+      await _sqliteService.updateStuff(
+        {'forwardingProblemNotifiedAt': DateTime.now().millisecondsSinceEpoch},
+        'forwardingJobId = ?',
+        [row['forwardingJobId']],
+        'transactions',
+      );
+    }
   }
 
   /// Phone A: [confirmedRow] was just confirmed by forwarding job
@@ -514,10 +654,16 @@ class TransactionController {
       columns: ['status', 'parentTransactionId'],
       limit: 1,
     );
-    if (current.firstOrNull?['status'] !=
-        TransactionStatuses.forwardedConfirmed) {
+    final confirmedStatus = current.firstOrNull?['status'];
+    if (confirmedStatus != TransactionStatuses.forwardedConfirmed &&
+        confirmedStatus != TransactionStatuses.pataTwice) {
       return;
     }
+    // The combined amount was sold without commission: the customer's
+    // original is Pata Twice, not Pata More.
+    final completedStatus = confirmedStatus == TransactionStatuses.pataTwice
+        ? TransactionStatuses.pataTwice
+        : TransactionStatuses.pataMore;
     final parentId =
         int.tryParse(current.first['parentTransactionId']?.toString() ?? '');
     final candidateIds = {confirmedId, if (parentId != null) parentId};
@@ -533,7 +679,7 @@ class TransactionController {
     for (final original in originals) {
       final claimed = await _sqliteService.updateStuff(
         {
-          'status': TransactionStatuses.pataMore,
+          'status': completedStatus,
           'awaitingTopUp': 0,
           'canRetry': 0,
           'pataMoreState': 'pending',
@@ -550,12 +696,12 @@ class TransactionController {
       );
       final amount = int.tryParse(original['amount']?.toString() ?? '') ?? 0;
       if (claimed == 1 &&
-          await hasConfiguredReplyFor(TransactionStatuses.pataMore, amount)) {
+          await hasConfiguredReplyFor(completedStatus, amount)) {
         final source = original['source']?.toString().trim() ?? '';
         final sourceParts = source.split(RegExp(r'\s+'));
         await processReply(
           int.tryParse(original['number']?.toString() ?? '') ?? 0,
-          TransactionStatuses.pataMore,
+          completedStatus,
           sourceParts.first,
           sourceParts.skip(1).join(' '),
           amount,
@@ -648,6 +794,8 @@ class TransactionController {
           'status': status,
           if (!keepsTopUp) 'awaitingTopUp': 0,
           if (!keepsTopUp) 'alternativeExecuteAt': -1,
+          // The user's choice wins over a paid repeat purchase's Pata Twice.
+          if (status != TransactionStatuses.pataTwice) 'repeatFeePaid': 0,
         },
         'id IN (${chunk.join(',')})',
         [],
@@ -676,6 +824,7 @@ class TransactionController {
           'status': status,
           if (!keepsTopUp) 'awaitingTopUp': 0,
           if (!keepsTopUp) 'alternativeExecuteAt': -1,
+          if (status != TransactionStatuses.pataTwice) 'repeatFeePaid': 0,
           if (tellPairedPhone) ...{
             'pataMoreJobId': jobId,
             'pataMoreDeviceName': device,
@@ -710,6 +859,7 @@ class TransactionController {
     TransactionStatuses.unavailableOffer,
     TransactionStatuses.secondAttempt,
     TransactionStatuses.pataMore,
+    TransactionStatuses.pataTwice,
     TransactionStatuses.paused,
     TransactionStatuses.offerChanged,
     TransactionStatuses.blacklisted,
@@ -1361,7 +1511,7 @@ class TransactionController {
     if (existing.isEmpty) return localTransactionId;
 
     final transaction = existing.first;
-    if (transaction['status'] == TransactionStatuses.doneConfirmed) {
+    if (isFinalSaleStatus(transaction['status']?.toString())) {
       final sender =
           transaction['forwardingSenderDeviceName']?.toString() ?? '';
       if (sender.isNotEmpty) {
@@ -1369,6 +1519,7 @@ class TransactionController {
           forwardingJobId: forwardingJobId,
           recipientDeviceName: sender,
           transactionId: transaction['id']?.toString(),
+          resultStatus: transaction['status'].toString(),
         );
       }
     }
@@ -1845,23 +1996,25 @@ class TransactionController {
             return int.tryParse(existingCombined.first['id'].toString());
           }
 
-          // A held repeat purchase: the fee is paid, so the offer itself
-          // (20, not 21) is dialed.
-          final repeatOfferAmount =
-              isRepeatPurchaseHold(original['ussdReply']?.toString())
-                  ? await getOfferAmountById(
-                      int.tryParse(
-                              original['targetOfferId']?.toString() ?? '') ??
-                          -1,
-                    )
-                  : null;
+          // A held repeat purchase: the fee is paid, so the held payment
+          // itself is sold (the offer, 20, not 21), in place: it moves from
+          // Second Attempt to Pata Twice.
+          if (isRepeatPurchaseHold(original['ussdReply']?.toString())) {
+            try {
+              return await _sellPaidRepeatPurchase(
+                original,
+                address: smsMessage.address,
+              );
+            } finally {
+              _activeTopUpTransactionCodes.remove(mpesaCode);
+            }
+          }
           final combinedSms = alterMpesaMessage(
             smsMessage.body ?? '',
-            repeatOfferAmount ??
-                combinedTransactionAmount(
-                  int.tryParse(original['amount']?.toString() ?? '') ?? 0,
-                  amount,
-                ),
+            combinedTransactionAmount(
+              int.tryParse(original['amount']?.toString() ?? '') ?? 0,
+              amount,
+            ),
           );
           try {
             int? combinedId = await makeTransactionGivenSmsBody(
@@ -2062,7 +2215,29 @@ class TransactionController {
       }
     }
 
-    // if()
+    // Bingwa repeat purchase: the customer already bought this bundle today.
+    // Checked before forwarding, so an amount another phone sells is held
+    // here too: this phone has the customer's payment and replies to them.
+    final historicallyCompounded = historicalCompound != null &&
+        historicalCompound[3] == true &&
+        historicalCompound.length > 7 &&
+        historicalCompound[7] == true;
+    if (forwardingJobId == null &&
+        isNewPayment &&
+        !historicallyCompounded &&
+        !(smsMessage.body ?? '')
+            .contains(RegExp('airtel money', caseSensitive: false))) {
+      final heldId = await _holdRepeatPurchaseIfNeeded(
+        body: smsMessage.body ?? '',
+        mpesaCode: mpesaCode,
+        number: number,
+        amount: amount,
+        name: name,
+        simSubId: smsMessage.subscriptionId ?? 0,
+        autoSaveContacts: autoSaveContacts,
+      );
+      if (heldId != null) return heldId;
+    }
 
     final forwardingResult = await forwardIfNeeded(
       amount,
@@ -2397,52 +2572,23 @@ class TransactionController {
       );
     }
 
-    // Bingwa repeat purchase: the customer already bought this offer today.
-    // Safaricom pays commission only on the first, so it is held as Second
-    // Attempt until the customer adds the offer's repeat fee, or midnight.
-    if (forwardingJobId == null &&
-        isNewPayment &&
-        !compounded &&
-        !paidWithRepeatFee &&
-        matchedOfferId != null) {
-      final fee = repeatFeeFor(
-        matchedOffer,
-        ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[0].toString(),
-      );
-      if (fee > 0 && await _boughtOfferToday(number, matchedOfferId, amount)) {
-        debugPrint('REPEAT PURCHASE: $mpesaCode KSh $amount held for KSh '
-            '$fee (offer $matchedOfferId already sold to $number today)');
-        if (autoSaveContacts) {
-          await contactService.addNewContact(name, '0$number');
-        }
-        final heldId = await dontProcess(
-          smsMessage.body ?? '',
-          mpesaCode,
-          number,
-          ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[0],
-          amount,
-          ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[1],
-          status: TransactionStatuses.secondAttempt,
-          reply: repeatPurchaseHoldReply(amount: amount, fee: fee),
-          canRetry: false,
-          source: name,
-          awaitingTopUp: true,
-          requiredTopUp: fee,
-          targetAmount: amount + fee,
-          targetOfferId: matchedOfferId,
-        );
-        await processReply(
-          number,
-          TransactionStatuses.secondAttempt,
-          name.split(' ')[0],
-          name.trim().split(RegExp(r'\s+')).length > 1
-              ? name.trim().split(RegExp(r'\s+'))[1]
-              : '',
-          amount,
-          transactionKey: mpesaCode,
-        );
-        return heldId;
-      }
+    // A paid repeat purchase (the fee paid with it, or paid later and now
+    // redone in place) is sold as Pata Twice, never Successful (Confirmed).
+    var sellsAsPataTwice = paidWithRepeatFee;
+    if (retryTransactionId != null) {
+      final retried = (await _sqliteService.queryCustom(
+        'transactions',
+        'id = ?',
+        [retryTransactionId],
+        columns: ['ussdReply', 'topUpTransactionId', 'repeatFeePaid'],
+        limit: 1,
+      ))
+          .firstOrNull;
+      sellsAsPataTwice = retried != null &&
+          (retried['repeatFeePaid'] == 1 ||
+              (isRepeatPurchaseHold(retried['ussdReply']?.toString()) &&
+                  (retried['topUpTransactionId']?.toString() ?? '')
+                      .isNotEmpty));
     }
 
     bool hasPaid = await _paymentOps.hasActiveSubscription();
@@ -2599,6 +2745,12 @@ class TransactionController {
 
     debugPrint("Rechecking status after USSD execution: ${requestResponse[1]}");
 
+    if (sellsAsPataTwice && _isSaleResult(requestResponse[1])) {
+      debugPrint('REPEAT PURCHASE: fee paid; ${requestResponse[1]} is Pata '
+          'Twice');
+      requestResponse[1] = TransactionStatuses.pataTwice;
+    }
+
     // BSAT was paused while this payment waited to dial: nothing was dialed.
     // Kept as Paused, without a token or a purchase counted, for Resume.
     if (PhoneService.isPausedResult(requestResponse)) {
@@ -2714,6 +2866,7 @@ class TransactionController {
           DateTime.fromMillisecondsSinceEpoch(smsMessage.date ?? 0),
         ),
         'status': requestResponse[1] == "" ? "No reply" : requestResponse[1],
+        if (sellsAsPataTwice) 'repeatFeePaid': 1,
         if (firstFailedTimeStamp != null)
           'firstFailedTimeStamp': firstFailedTimeStamp,
         'simSubId': ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[1],
@@ -2735,8 +2888,8 @@ class TransactionController {
     if (reconciledTransaction.isNotEmpty &&
         (reconciledTransaction.first['status'] ==
                 TransactionStatuses.successfulPending ||
-            reconciledTransaction.first['status'] ==
-                TransactionStatuses.doneConfirmed)) {
+            isFinalSaleStatus(
+                reconciledTransaction.first['status']?.toString()))) {
       requestResponse[1] = reconciledTransaction.first['status'];
       requestResponse[0] = reconciledTransaction.first['ussdReply'] ?? '';
     }
@@ -2804,7 +2957,7 @@ class TransactionController {
     }
 
 // ONLINE FORWARDING: notify Phone A only after Phone B confirms the transaction.
-    if (requestResponse[1] == TransactionStatuses.doneConfirmed &&
+    if (isFinalSaleStatus(requestResponse[1]?.toString()) &&
         forwardingJobId != null &&
         forwardingJobId.isNotEmpty &&
         forwardingSenderDeviceName != null &&
@@ -2813,6 +2966,7 @@ class TransactionController {
         forwardingJobId: forwardingJobId,
         recipientDeviceName: forwardingSenderDeviceName,
         transactionId: mpesaCode,
+        resultStatus: requestResponse[1].toString(),
       );
     }
 
@@ -4320,7 +4474,9 @@ class TransactionController {
     return updated == 1;
   }
 
-  /// Sales that count as the customer having bought an offer.
+  /// Sales that count as the customer having bought a bundle today. Plain
+  /// pending forwards are not: Phone B may still fail them, and the customer
+  /// would then be asked for a fee for a bundle they never got.
   static const _soldStatuses = [
     TransactionStatuses.done,
     TransactionStatuses.advancedUssd,
@@ -4328,22 +4484,121 @@ class TransactionController {
     TransactionStatuses.successfulPending,
     TransactionStatuses.forwardedConfirmed,
     TransactionStatuses.pataMore,
+    TransactionStatuses.pataTwice,
   ];
 
-  /// Whether offer [offerId] (KSh [amount]) was sold to [number] since
-  /// midnight. Rows from before offers were recorded on transactions match
-  /// by amount.
-  Future<bool> _boughtOfferToday(int number, int offerId, int amount) async {
+  /// A dial result that means the bundle went (or is going) to the customer.
+  static bool _isSaleResult(Object? status) =>
+      status == TransactionStatuses.done ||
+      status == TransactionStatuses.successfulPending ||
+      status == TransactionStatuses.doneConfirmed ||
+      status == TransactionStatuses.advancedUssd;
+
+  /// The offers that sell the same bundle as [offerId]: those dialing any of
+  /// its codes (Ksh 55, 58 and 60 on *180*5*2*n*6*1# are one bundle for
+  /// Safaricom), with their amounts. Always includes [offerId] itself.
+  Future<({List<int> ids, List<int> amounts})> _sameBundleOffers(
+    int offerId,
+  ) async {
+    final rows = await _sqliteService.rawQueryInput(
+      '''
+      SELECT DISTINCT u.id AS id, u.amount AS amount
+      FROM ussdCodes u
+      WHERE u.id = ?
+         OR u.id IN (
+           SELECT v2.ussdCodeId
+           FROM ussdCodeVariants v1
+           JOIN ussdCodeVariants v2 ON TRIM(v2.code) = TRIM(v1.code)
+           WHERE v1.ussdCodeId = ? AND COALESCE(TRIM(v1.code), '') != ''
+         )
+      ''',
+      [offerId, offerId],
+    );
+    final ids = <int>{offerId};
+    final amounts = <int>{};
+    for (final row in rows) {
+      final id = int.tryParse(row['id']?.toString() ?? '');
+      final amount = int.tryParse(row['amount']?.toString() ?? '');
+      if (id != null) ids.add(id);
+      if (amount != null) amounts.add(amount);
+    }
+    return (ids: ids.toList(), amounts: amounts.toList());
+  }
+
+  /// Whether [number] bought the bundle of offer [offerId] since midnight:
+  /// that offer, another amount on the same code, or the same code dialed
+  /// to the same number ([dialed]). Rows from before offers were recorded on
+  /// transactions match by amount.
+  Future<bool> _boughtOfferToday(
+    int number,
+    int offerId,
+    int amount, {
+    String? dialed,
+  }) async {
+    final bundle = await _sameBundleOffers(offerId);
+    final amounts = {...bundle.amounts, amount}.toList();
+    String marks(int n) => List.filled(n, '?').join(', ');
+    final dial = dialed?.trim() ?? '';
     final rows = await _sqliteService.queryCustom(
       'transactions',
       'number = ? AND timeStamp >= ? AND '
-          'status IN (${List.filled(_soldStatuses.length, '?').join(', ')}) '
-          'AND (targetOfferId = ? OR (targetOfferId IS NULL AND amount = ?))',
-      [number, getTodayMidnightMillis(), ..._soldStatuses, offerId, amount],
+          'status IN (${marks(_soldStatuses.length)}) AND ('
+          'targetOfferId IN (${marks(bundle.ids.length)}) OR '
+          '(targetOfferId IS NULL AND amount IN (${marks(amounts.length)}))'
+          '${dial.isEmpty ? '' : ' OR ussdDialed = ?'})',
+      [
+        number,
+        getTodayMidnightMillis(),
+        ..._soldStatuses,
+        ...bundle.ids,
+        ...amounts,
+        if (dial.isNotEmpty) dial,
+      ],
       columns: ['id'],
       limit: 1,
     );
     return rows.isNotEmpty;
+  }
+
+  /// Whether [offer] sells a Bingwa (*180*) bundle: by the code it dials now
+  /// ([dialCode]) or any of its codes (a Bonga fallback can dial another).
+  Future<bool> _isBingwaOffer(
+    Map<String, dynamic> offer,
+    String? dialCode,
+  ) async {
+    if (isBingwaCode(dialCode)) return true;
+    final id = int.tryParse(offer['id']?.toString() ?? '');
+    if (id == null) return false;
+    final codes = await _sqliteService.queryCustom(
+      'ussdCodeVariants',
+      'ussdCodeId = ?',
+      [id],
+      columns: ['code'],
+    );
+    return codes.any((row) => isBingwaCode(row['code']?.toString()));
+  }
+
+  /// The repeat fee for selling [offer] (KSh [amount]): its own, else one set
+  /// on another offer of the same amount (an offer per SIM keeps the fee on
+  /// one of them). 0 when the offer is not a Bingwa offer or has none.
+  Future<int> _repeatFeeForOffer(
+    Map<String, dynamic> offer,
+    int amount,
+    String? dialCode,
+  ) async {
+    if (!await _isBingwaOffer(offer, dialCode)) return 0;
+    final own = int.tryParse(offer['repeatFee']?.toString() ?? '') ?? 0;
+    if (own > 0) return own;
+    final others = await _sqliteService.queryCustom(
+      'ussdCodes',
+      'amount = ? AND repeatFee > 0',
+      [amount],
+      columns: ['repeatFee'],
+      orderBy: 'id ASC',
+      limit: 1,
+    );
+    return int.tryParse(others.firstOrNull?['repeatFee']?.toString() ?? '') ??
+        0;
   }
 
   /// A Bingwa offer that [number] already bought today and whose amount plus
@@ -4362,11 +4617,135 @@ class TransactionController {
       final id = int.tryParse(offer['id']?.toString() ?? '');
       final amount = int.tryParse(offer['amount']?.toString() ?? '');
       if (id == null || amount == null) continue;
-      if (repeatFeeFor(offer, await selectBongaUssdCode(id)) <= 0) continue;
+      if (!await _isBingwaOffer(offer, await selectBongaUssdCode(id))) {
+        continue;
+      }
       if (await _boughtOfferToday(number, id, amount)) return offer;
     }
     return null;
   }
+
+  /// Bingwa repeat purchase: [number] already bought this bundle today, and
+  /// Safaricom pays commission only on the first. When the offer for
+  /// [amount] has a repeat fee, the payment is not dialed or forwarded: it is
+  /// kept as Second Attempt until the customer adds the fee, or midnight.
+  /// Returns the held transaction's ID, or null when it is sold as usual.
+  Future<int?> _holdRepeatPurchaseIfNeeded({
+    required String body,
+    required String mpesaCode,
+    required int number,
+    required int amount,
+    required String name,
+    required int simSubId,
+    required bool autoSaveContacts,
+  }) async {
+    if (number < 100000000 || amount <= 0) return null;
+    final offer = await _findMatchingUssdCode(amount, simSubId);
+    final offerId = int.tryParse(offer?['id']?.toString() ?? '');
+    if (offer == null || offerId == null) return null;
+    final rawCode = await selectBongaUssdCode(offerId);
+    final dialed = rawCode.replaceAll(RegExp(r'n'), '0$number');
+    final fee = await _repeatFeeForOffer(offer, amount, rawCode);
+    if (fee <= 0) return null;
+    if (!await _boughtOfferToday(number, offerId, amount, dialed: dialed)) {
+      return null;
+    }
+    debugPrint('REPEAT PURCHASE: $mpesaCode KSh $amount held for KSh $fee '
+        '(bundle of offer $offerId already sold to $number today)');
+    if (autoSaveContacts) {
+      await ContactsService().addNewContact(name, '0$number');
+    }
+    final heldId = await dontProcess(
+      body,
+      mpesaCode,
+      number,
+      dialed,
+      amount,
+      int.tryParse(offer['dialSim']?.toString() ?? '') ?? -1,
+      status: TransactionStatuses.secondAttempt,
+      reply: repeatPurchaseHoldReply(amount: amount, fee: fee),
+      canRetry: false,
+      source: name,
+      awaitingTopUp: true,
+      requiredTopUp: fee,
+      targetAmount: amount + fee,
+      targetOfferId: offerId,
+    );
+    final names = name.trim().split(RegExp(r'\s+'));
+    await processReply(
+      number,
+      TransactionStatuses.secondAttempt,
+      names.first,
+      names.length > 1 ? names[1] : '',
+      amount,
+      transactionKey: mpesaCode,
+    );
+    return heldId;
+  }
+
+  /// The customer paid the repeat fee for held repeat purchase [original]:
+  /// its payment is sold now, as a redo of the same row (dialed here or
+  /// forwarded, as any payment of its amount), and the row becomes Pata
+  /// Twice once sold. Returns the row's ID.
+  Future<int?> _sellPaidRepeatPurchase(
+    Map<String, dynamic> original, {
+    String? address,
+  }) async {
+    final originalId = int.tryParse(original['id']?.toString() ?? '');
+    if (originalId == null) return null;
+    final offerAmount = await getOfferAmountById(
+          int.tryParse(original['targetOfferId']?.toString() ?? '') ?? -1,
+        ) ??
+        getAmount(original['initialMessage']?.toString());
+    // Marked first: the redo reads it and sells as Pata Twice, and the fee
+    // SMS seen again finds no target left to complete.
+    await _sqliteService.updateStuff(
+      {'repeatFeePaid': 1, 'targetAmount': null, 'requiredTopUp': null},
+      'id = ?',
+      [originalId],
+      'transactions',
+    );
+    debugPrint('REPEAT PURCHASE: fee paid for transaction=$originalId; '
+        'selling KSh $offerAmount as Pata Twice');
+    final redoId = await makeTransactionGivenSmsBody(
+      alterMpesaMessage(
+        original['initialMessage']?.toString() ?? '',
+        offerAmount,
+      ),
+      address: address,
+      retryTransactionId: originalId,
+    );
+    if (redoId != null && redoId != originalId) {
+      await purgeAndMerge(redoId, originalId);
+    }
+    // The merge rebuilds the row; the mark goes back on it.
+    await _sqliteService.updateStuff(
+      {'repeatFeePaid': 1, 'awaitingTopUp': 0},
+      'id = ?',
+      [originalId],
+      'transactions',
+    );
+    await settlePaidRepeatPurchases();
+    return originalId;
+  }
+
+  /// A paid repeat purchase is Pata Twice once it is sold (Successful,
+  /// Confirmed, Advanced or Forwarded (Successful)), never Successful
+  /// (Confirmed). Run after each result, and on every background tick so a
+  /// late confirmation is caught.
+  Future<int> settlePaidRepeatPurchases() => _sqliteService.updateStuff(
+        {'status': TransactionStatuses.pataTwice, 'canRetry': 0},
+        "repeatFeePaid = 1 AND status IN (?, ?, ?, ?, ?, ?)",
+        [
+          TransactionStatuses.done,
+          TransactionStatuses.successfulPending,
+          TransactionStatuses.doneConfirmed,
+          TransactionStatuses.advancedUssd,
+          TransactionStatuses.forwardedConfirmed,
+          TransactionStatuses.pataMore,
+        ],
+        'transactions',
+      );
 
   /// Whether the active variant of the offer for [amount] has an alternative
   /// code, which then owns a Second Attempt.
@@ -5428,7 +5807,7 @@ class TransactionController {
       debugPrint('[ALT FIX] status=${response[1]}');
       debugPrint('[ALT FIX] firstFailedTimeStamp=$firstFailedTimeStamp');
     }
-    if (response[1] == TransactionStatuses.doneConfirmed &&
+    if (isFinalSaleStatus(response[1]?.toString()) &&
         forwardingJobId != null &&
         forwardingJobId.isNotEmpty &&
         forwardingSenderDeviceName != null &&
@@ -5443,6 +5822,7 @@ class TransactionController {
         forwardingJobId: forwardingJobId,
         recipientDeviceName: forwardingSenderDeviceName,
         transactionId: id.toString(),
+        resultStatus: response[1].toString(),
       );
     }
     if (response[1] == TransactionStatuses.hasOkoa &&
@@ -6039,7 +6419,7 @@ class TransactionController {
         forwardingSenderDeviceName.isNotEmpty &&
         (status == TransactionStatuses.unavailableOffer ||
             status == TransactionStatuses.hasOkoa ||
-            status == TransactionStatuses.doneConfirmed)) {
+            isFinalSaleStatus(status))) {
       await _sendForwardingConfirmation(
         forwardingJobId: forwardingJobId,
         recipientDeviceName: forwardingSenderDeviceName,
@@ -6617,6 +6997,7 @@ class TransactionController {
   }
 
   Future<void> retryAll(bool isAutoRetrying) async {
+    await settlePaidRepeatPurchases();
     await _recoverStaleAlternativeRequests();
     await _resumeReservedAlternativeRequests();
     await _recoverSuccessfulPendingAlternativeResults();
@@ -6650,8 +7031,10 @@ class TransactionController {
 
     // A failed Bingwa (*180*) sale is retried by itself only when the user
     // turned that on, and only this long after its last attempt.
+    final bingwaRetryEnabled =
+        await _sharedPreferencesService.getBingwaAutoRetryEnabled();
     final bingwaRetryMinutes =
-        await _sharedPreferencesService.getBingwaAutoRetryMinutes();
+        await _sharedPreferencesService.getBingwaAutoRetryDelayMinutes();
     final bingwaRetryBefore = DateTime.now()
         .subtract(Duration(minutes: bingwaRetryMinutes))
         .millisecondsSinceEpoch;
@@ -6679,7 +7062,7 @@ class TransactionController {
       if (isAutoRetrying &&
           stuff['status'] != TransactionStatuses.offerChanged &&
           isBingwaCode(stuff['ussdDialed']?.toString())) {
-        if (bingwaRetryMinutes <= 0) continue;
+        if (!bingwaRetryEnabled) continue;
         int at(String key) => int.tryParse(stuff[key]?.toString() ?? '') ?? 0;
         final lastAttempt = at('timeStamp') > at('retryStartedAt')
             ? at('timeStamp')
@@ -7298,7 +7681,7 @@ class TransactionController {
       status != 'unknown' &&
       status != TransactionStatuses.successfulPending &&
       status != TransactionStatuses.advancedUssd &&
-      status != TransactionStatuses.doneConfirmed &&
+      !isFinalSaleStatus(status) &&
       status != TransactionStatuses.done &&
       status != TransactionStatuses.hasOkoa &&
       status != TransactionStatuses.alternativeAmbiguous;
@@ -7731,6 +8114,14 @@ class TransactionController {
       return TransactionStatuses.hasOkoa;
     }
 
+    // "You have successfully recommended ... You will not earn commission
+    // ... the number has already been ...": sold, without commission. Before
+    // the custom codes and the "already" (Second Attempt) rule below, which
+    // this wording would otherwise match.
+    if (isNoCommissionRecommendation(responseText)) {
+      return TransactionStatuses.pataTwice;
+    }
+
     // 1) Check custom codes first
     final List<Map<String, dynamic>> customCodes =
         await _sqliteService.getCustomCodes();
@@ -7993,8 +8384,8 @@ class TransactionController {
     if (reconciledTransaction.isNotEmpty &&
         (reconciledTransaction.first['status'] ==
                 TransactionStatuses.successfulPending ||
-            reconciledTransaction.first['status'] ==
-                TransactionStatuses.doneConfirmed)) {
+            isFinalSaleStatus(
+                reconciledTransaction.first['status']?.toString()))) {
       response[1] = reconciledTransaction.first['status'];
       response[0] = reconciledTransaction.first['ussdReply'] ?? '';
     }
@@ -8518,6 +8909,9 @@ class TransactionController {
         SafaricomTransactionMessageKind.recommendationSubmitted;
     final recommendationSuccessful = safaricomEvidence?.kind ==
         SafaricomTransactionMessageKind.recommendationConfirmed;
+    final noCommission = safaricomEvidence?.kind ==
+            SafaricomTransactionMessageKind.recommendationNoCommission ||
+        isNoCommissionRecommendation(body);
     final hasTotalCommission = RegExp(
       r'total\s+commission',
       caseSensitive: false,
@@ -8531,6 +8925,7 @@ class TransactionController {
         !acknowledgedWithoutRecipient &&
         !recommendationSubmitted &&
         !recommendationSuccessful &&
+        !noCommission &&
         !hasTotalCommission &&
         !recommendationFailed) {
       return;
@@ -8540,7 +8935,9 @@ class TransactionController {
         acknowledgedWithoutRecipient ||
         recommendationSuccessful ||
         hasTotalCommission;
-    final targetStatus = recommendationFailed
+    final targetStatus = noCommission
+        ? TransactionStatuses.pataTwice
+        : recommendationFailed
         ? TransactionStatuses.secondAttempt
         : safaricomEvidence?.targetStatus ??
             (confirmed
@@ -8579,9 +8976,10 @@ class TransactionController {
       caseSensitive: false,
     ).firstMatch(body);
     final confirmationAmount = int.tryParse(
-      (amountMatch?.group(1) ?? amountMatch?.group(2) ?? '')
-          .replaceAll(',', ''),
-    );
+          (amountMatch?.group(1) ?? amountMatch?.group(2) ?? '')
+              .replaceAll(',', ''),
+        ) ??
+        noCommissionRecommendationAmount(body);
     final smsTimestamp = smsMessage.date;
 
     if (code.isEmpty &&
@@ -8623,8 +9021,12 @@ class TransactionController {
       // same customer.
       if (!recommendationFailed) TransactionStatuses.doneConfirmed,
       // A confirmation proves the purchase went through, even after Okoa.
-      if (targetStatus == TransactionStatuses.doneConfirmed)
+      if (targetStatus == TransactionStatuses.doneConfirmed ||
+          targetStatus == TransactionStatuses.pataTwice)
         TransactionStatuses.hasOkoa,
+      // Pata Twice is final: only its own message finds it again.
+      if (targetStatus == TransactionStatuses.pataTwice)
+        TransactionStatuses.pataTwice,
     ];
     final eligibleTransactions = await _sqliteService.queryCustom(
       'transactions',
@@ -8770,7 +9172,7 @@ class TransactionController {
         columns: ['status'],
         limit: 1,
       );
-      if (latest.firstOrNull?['status'] == TransactionStatuses.doneConfirmed) {
+      if (isFinalSaleStatus(latest.firstOrNull?['status']?.toString())) {
         await _sqliteService.resolveSafaricomMessage(
           body: body,
           smsTimestamp: smsTimestamp,
@@ -8793,7 +9195,7 @@ class TransactionController {
       'SAFARICOM CONFIRMATION: updated transaction=$transactionId '
       'from=$currentStatus to=$status',
     );
-    if (status == TransactionStatuses.doneConfirmed) {
+    if (isFinalSaleStatus(status)) {
       await _releaseInactiveLineFailureOf(transactionId);
     }
     // Safaricom said by SMS, not in the USSD reply, that the customer was
@@ -8824,7 +9226,7 @@ class TransactionController {
       }
     }
 
-    if (status == TransactionStatuses.doneConfirmed) {
+    if (isFinalSaleStatus(status)) {
       final forwardingJobId = candidate['forwardingJobId']?.toString() ?? '';
       final forwardingSender =
           candidate['forwardingSenderDeviceName']?.toString() ?? '';
@@ -8841,6 +9243,7 @@ class TransactionController {
             forwardingJobId: forwardingJobId,
             recipientDeviceName: forwardingSender,
             transactionId: transactionId.toString(),
+            resultStatus: status,
           );
         }
       }
@@ -8848,7 +9251,9 @@ class TransactionController {
 
     // The acknowledgement already replied; the later "You have purchased"
     // message for the same transaction must not reply again.
-    final alreadyConfirmed = currentStatus == TransactionStatuses.doneConfirmed;
+    // Nor does Pata Twice news about a sale the customer was already told
+    // went through.
+    final alreadyConfirmed = isFinalSaleStatus(currentStatus);
     if (notifyReplies && !alreadyConfirmed) {
       processReply(
         number,

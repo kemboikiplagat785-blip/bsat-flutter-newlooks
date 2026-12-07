@@ -42,6 +42,7 @@ class UnprocessedSmsItem {
     TransactionStatuses.done,
     TransactionStatuses.forwardedConfirmed,
     TransactionStatuses.pataMore,
+    TransactionStatuses.pataTwice,
   };
 
   static bool _hasMaskedNumber(String text) => text.contains('***');

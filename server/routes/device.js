@@ -747,16 +747,23 @@ module.exports = (db, JWT_SECRET) => {
         "min_supported_version": "4.2.30",
         // Set to the version of the APK served by /api/general/download-app
         // on every release: the app's "Check for updates" compares to it.
-        "latest_version": "4.2.48",
+        "latest_version": "4.2.57",
         // "What's new" for latest_version, one line per change, in the words
         // agents use. Shown on the app's update screen and announced on Home.
         // Change it together with latest_version; [] shows no list.
         "release_notes": [
-          "App Alert Notifications: an alarm rings for failed sales, low airtime, low units or a weak network",
-          "Buy for another number by SMS: the customer texts the number, then pays, no data needed",
-          "Pair phones on the same Wi-Fi by typing an 8-digit code instead of scanning the QR",
-          "Buy a plan or tokens for one of your paired phones from Payments",
-          "The \"Message deleted\" bar in Check transactions now closes by itself"
+          "Pause on Home now stops every call. Payments wait in Paused and are dialed by themselves when you tap Resume",
+          "A masked number (0712***678) is replaced with the full number from My clients, even while paused or when many payments come at once",
+          "Many M-PESA messages arriving at once from a till are saved and worked through in order, so none are missed",
+          "Check transactions: Retry all unprocessed shows its progress, e.g. \"Retrying 3 of 12\"",
+          "Check transactions: select several messages, or Select all, and delete them in one go, with Undo",
+          "Bingwa (*180*) repeat purchase fee: a customer who already bought the offer today is not sold it again for no commission",
+          "Settings: Auto-retry Bingwa (*180*) errors after a time you choose, 10 minutes unless you change it",
+          "Bulk SMS and Bulk WhatsApp in Tools: send one message to your New or Old/daily clients, in chunks",
+          "Move your subscription to a new phone: Subscription > Move from my old phone",
+          "Subscription shows a Time Left countdown to the end of your plan",
+          "Turning off Has Alternative Code no longer deletes the alternative code",
+          "Changing the category of many transactions shows a progress bar and is much faster"
         ],
         // Kill switch. Versions below min_supported_version:
         //  - before this date: warning with countdown, can skip;

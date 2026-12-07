@@ -24,6 +24,7 @@ class _CustomStatusesPageState extends State<CustomStatusesPage> {
         // Set by the app itself, never by a USSD reply's wording.
         .where((status) =>
             status != TransactionStatuses.pataMore &&
+            status != TransactionStatuses.pataTwice &&
             status != TransactionStatuses.offerChanged)
         .toSet()
         .map((e) => e.toString())

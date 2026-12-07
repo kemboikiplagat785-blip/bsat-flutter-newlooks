@@ -1,6 +1,5 @@
 // Payment SMS are saved, then processed a few at a time: a burst never runs
 // more than IncomingSmsQueue.maxParallel at once, and each message once.
-import 'dart:async';
 
 import 'package:bsat/models/transaction_message.dart';
 import 'package:bsat/services/incoming_sms_queue.dart';

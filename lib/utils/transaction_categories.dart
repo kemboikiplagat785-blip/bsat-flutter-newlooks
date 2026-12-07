@@ -105,6 +105,13 @@ class TransactionCategory {
     _statusIn(const [TransactionStatuses.pataMore]),
   );
 
+  /// Sold to a customer already recommended today: no commission. Final.
+  static final pataTwice = TransactionCategory(
+    TransactionStatuses.pataTwice,
+    'Pata Twice',
+    _statusIn(const [TransactionStatuses.pataTwice]),
+  );
+
   static final paused = TransactionCategory(
     TransactionStatuses.paused,
     'Paused',
@@ -154,6 +161,7 @@ class TransactionCategory {
     unavailableOffer,
     secondAttempt,
     pataMore,
+    pataTwice,
     paused,
     offerChanged,
     blacklisted,

@@ -141,7 +141,7 @@ module.exports = function dailyReport(db, router) {
     const [rows] = await db.query(
       `SELECT purpose, tier, days, COUNT(*) AS payments, COALESCE(SUM(amount), 0) AS total
        FROM mpesa_payments
-       WHERE status = 'paid' AND created_at_millis >= ? AND created_at_millis < ?
+       WHERE status = 'paid' AND amount > 0 AND created_at_millis >= ? AND created_at_millis < ?
          AND (purpose IN ('subscription', 'tokens') OR (purpose = 'shop' AND collected_by = 'bsat'))
        GROUP BY purpose, tier, days`,
       [from, to]

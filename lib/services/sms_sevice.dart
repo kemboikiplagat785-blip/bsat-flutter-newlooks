@@ -466,9 +466,7 @@ Future<Client?> getMaskedPhoneNumber(TransactionMessage sms) async {
   // ...678), so a burst of payments does not read every client each time.
   final lastDigits = RegExp(r'(\d+)$').firstMatch(normalizedMask)?.group(1);
   // The last 3 at most: the rest may be saved as 07..., 2547... or 7...
-  final tail = lastDigits == null
-      ? null
-      : lastDigits.substring(lastDigits.length > 3 ? lastDigits.length - 3 : 0);
+  final tail = lastDigits?.substring(lastDigits.length > 3 ? lastDigits.length - 3 : 0);
   final List<Map<String, dynamic>> candidates = tail == null
       ? await SQLiteService().queryAll('clients')
       : await SQLiteService().queryCustom(

@@ -66,6 +66,13 @@ TextStyle kTitleText = TextStyle(
   // fontSize: 22,
 );
 
+/// A sale Safaricom confirmed: Successful (Confirmed), or Pata Twice (sold
+/// again without commission). Neither is retried nor changed by later
+/// automatic results.
+bool isFinalSaleStatus(String? status) =>
+    status == TransactionStatuses.doneConfirmed ||
+    status == TransactionStatuses.pataTwice;
+
 class TransactionStatuses {
   static const done = "transaction-done";
   static const error = "transaction-error";
@@ -102,6 +109,12 @@ class TransactionStatuses {
   /// auto-switched. The session stopped before the last step: nothing bought.
   static const offerChanged = 'transaction-offer-changed';
 
+  /// A Bingwa (*180*) sale to a customer already recommended today: it went
+  /// through, but Safaricom pays no commission on it ("You will not earn
+  /// commission for this recommendation"). Also a held repeat purchase the
+  /// customer paid the repeat fee for. Final: only the user moves it.
+  static const pataTwice = 'transaction-pata-twice';
+
   static const doneMap = {0: done};
   static const errorMap = {1: error};
   static const secondAttemptMap = {2: secondAttempt};
@@ -123,6 +136,7 @@ class TransactionStatuses {
   static const successfulPendingMap = {18: successfulPending};
   static const pataMoreMap = {19: pataMore};
   static const offerChangedMap = {20: offerChanged};
+  static const pataTwiceMap = {21: pataTwice};
   static const statuses = {
     0: done,
     1: error,
@@ -145,6 +159,7 @@ class TransactionStatuses {
     18: successfulPending,
     19: pataMore,
     20: offerChanged,
+    21: pataTwice,
   };
 }
 
@@ -303,9 +318,12 @@ List<Map<String, dynamic>> kInitialCodes = [
 /// Successful(Pending).
 const kStalePendingRetryMinuteOptions = [20, 30, 40];
 
-/// Delays the user can choose before a failed Bingwa (*180*) sale (Error or
-/// Timed out) is retried by itself. The first is the default.
-const kBingwaAutoRetryMinuteOptions = [10, 15, 20, 30, 60];
+/// The delay, in minutes, the user can type before a failed Bingwa (*180*)
+/// sale (Error or Timed out) is retried by itself: 0 to this.
+const kBingwaAutoRetryMaxMinutes = 30;
+
+/// The delay first offered when Bingwa auto-retry is turned on.
+const kBingwaAutoRetryDefaultMinutes = 10;
 
 List<Map<String, dynamic>> kNoAutoretryCodes = [
   {'code': '*544*13*1*n*1*1#', 'amount': 130},

@@ -506,24 +506,50 @@ class SharedPreferencesService {
     return prefs.getInt("stale_pending_retry_minutes");
   }
 
-  /// Minutes after its last attempt before a failed Bingwa (*180*) sale
-  /// (Error or Timed out) is retried by itself; 0 (the default) is off, and
-  /// only the user retries it.
-  Future<bool> setBingwaAutoRetryMinutes(int minutes) async {
+  /// Whether a failed Bingwa (*180*) sale (Error or Timed out) is retried by
+  /// itself. Off by default: only the user retries it.
+  Future<bool> setBingwaAutoRetryEnabled(bool enabled) async {
     SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     try {
-      await prefs.setInt("bingwa_auto_retry_minutes", minutes);
+      await prefs.setBool("bingwa_auto_retry_enabled", enabled);
       return true;
     } catch (_) {
       return false;
     }
   }
 
-  Future<int> getBingwaAutoRetryMinutes() async {
+  Future<bool> getBingwaAutoRetryEnabled() async {
     SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.reload();
-    return prefs.getInt("bingwa_auto_retry_minutes") ?? 0;
+    return prefs.getBool("bingwa_auto_retry_enabled") ??
+        // Earlier versions kept one value: minutes, 0 for off.
+        (prefs.getInt("bingwa_auto_retry_minutes") ?? 0) > 0;
+  }
+
+  /// Minutes after its last attempt before a failed Bingwa (*180*) sale is
+  /// retried by itself, when that is on: 0 to [kBingwaAutoRetryMaxMinutes].
+  Future<bool> setBingwaAutoRetryDelayMinutes(int minutes) async {
+    SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    try {
+      await prefs.setInt("bingwa_auto_retry_delay_minutes",
+          minutes.clamp(0, kBingwaAutoRetryMaxMinutes));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<int> getBingwaAutoRetryDelayMinutes() async {
+    SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final saved = prefs.getInt("bingwa_auto_retry_delay_minutes");
+    if (saved != null) return saved.clamp(0, kBingwaAutoRetryMaxMinutes);
+    // Earlier versions kept one value: minutes, 0 for off.
+    final earlier = prefs.getInt("bingwa_auto_retry_minutes") ?? 0;
+    return (earlier > 0 ? earlier : kBingwaAutoRetryDefaultMinutes)
+        .clamp(0, kBingwaAutoRetryMaxMinutes);
   }
 
   Future<bool> setAppIsActiveState(bool state) async {

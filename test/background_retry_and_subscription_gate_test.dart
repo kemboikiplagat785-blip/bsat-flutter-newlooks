@@ -145,6 +145,80 @@ void main() {
           TransactionStatuses.timedOut);
     });
 
+    group('Bingwa (*180*) auto-retry turned on', () {
+      const bingwaDialed = '*180*5*0712345678#';
+      Future<int> bingwaError({int minutesAgo = 0}) async {
+        final id = await insertTransaction(TransactionStatuses.error);
+        await db.update(
+          'transactions',
+          {
+            'ussdDialed': bingwaDialed,
+            'timeStamp': DateTime.now()
+                .subtract(Duration(minutes: minutesAgo))
+                .millisecondsSinceEpoch,
+          },
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+        return id;
+      }
+
+      Future<void> setPrefs(Map<String, Object> bingwa) async {
+        SharedPreferences.setMockInitialValues({
+          'offers_might_have_changed': false,
+          'retry_minutes': 6,
+          'app_usage_state': false,
+          ...bingwa,
+        });
+      }
+
+      test('0 minutes retries on the next tick', () async {
+        await setPrefs({
+          'bingwa_auto_retry_enabled': true,
+          'bingwa_auto_retry_delay_minutes': 0,
+        });
+        await bingwaError();
+
+        await controllerWith(_Paid()).retryAll(true);
+
+        // The retry dials the offer's code: one dial.
+        expect(phone.allCalls, hasLength(1));
+      });
+
+      test('waits the typed minutes after the last attempt', () async {
+        await setPrefs({
+          'bingwa_auto_retry_enabled': true,
+          'bingwa_auto_retry_delay_minutes': 7,
+        });
+        await bingwaError(minutesAgo: 5);
+        await bingwaError(minutesAgo: 8);
+
+        await controllerWith(_Paid()).retryAll(true);
+
+        // The retry dials the offer's code: one dial.
+        expect(phone.allCalls, hasLength(1));
+      });
+
+      test('an earlier 60-minute choice becomes 30 minutes', () async {
+        await setPrefs({'bingwa_auto_retry_minutes': 60});
+        final prefs = SharedPreferencesService();
+        expect(await prefs.getBingwaAutoRetryEnabled(), isTrue);
+        expect(await prefs.getBingwaAutoRetryDelayMinutes(), 30);
+      });
+
+      test('turned off, nothing is retried', () async {
+        await setPrefs({
+          'bingwa_auto_retry_enabled': false,
+          'bingwa_auto_retry_delay_minutes': 0,
+        });
+        await bingwaError(minutesAgo: 60);
+
+        await controllerWith(_Paid()).retryAll(true);
+
+        expect(phone.allCalls, isEmpty);
+      });
+    });
+
     test('Express USSD retries', () async {
       await db.update('ussdCodes', {'isAdvanced': 0});
       await insertTransaction(TransactionStatuses.error);

@@ -241,6 +241,16 @@ class SQLiteService {
         // Set when the user changed the category: the notice then carries
         // that status instead of Pata More.
         'pataMoreNoticeStatus': 'TEXT',
+        // 1: a held Bingwa repeat purchase whose customer paid the repeat
+        // fee. Its sale is Pata Twice, never Successful (Confirmed), until
+        // the user changes its category.
+        'repeatFeePaid': 'INTEGER NOT NULL DEFAULT 0',
+        // Phone B: when Phone A receipted this forwarded job's result. Until
+        // then a confirmed result is sent to Phone A again.
+        'forwardingConfirmationReceivedAt': 'INTEGER',
+        // When the user was told this forwarded job's result is not getting
+        // through between the phones (once per job).
+        'forwardingProblemNotifiedAt': 'INTEGER',
       },
       'ussdCodeVariants': {
         'alternativeUssdCode': 'TEXT',
@@ -2525,6 +2535,15 @@ class SQLiteService {
     await db.transaction((txn) async {
       await txn.update(
         'transactions',
+        {
+          'forwardingConfirmationReceivedAt':
+              DateTime.now().millisecondsSinceEpoch,
+        },
+        where: 'forwardingJobId = ?',
+        whereArgs: [forwardingJobId],
+      );
+      await txn.update(
+        'transactions',
         {'alternativeConfirmationDelivered': 1},
         where: 'forwardingJobId = ? AND alternativeRequestCode IS NOT NULL',
         whereArgs: [forwardingJobId],
@@ -2535,6 +2554,87 @@ class SQLiteService {
         whereArgs: [forwardingJobId],
       );
     });
+  }
+
+  /// Phone B: forwarded jobs sold here since [since] whose result Phone A
+  /// has not receipted and that have no confirmation queued: the path that
+  /// sold them did not tell Phone A (a merge or a redo, for example).
+  Future<List<Map<String, dynamic>>> unsentForwardedResults(int since) async {
+    final db = await database;
+    return db.rawQuery('''
+      SELECT id, forwardingJobId, forwardingSenderDeviceName, transactionId,
+             status
+      FROM transactions t
+      WHERE forwardingJobId IS NOT NULL AND forwardingJobId != ''
+        AND forwardingSenderDeviceName IS NOT NULL
+        AND forwardingSenderDeviceName != ''
+        AND status IN (?, ?)
+        AND forwardingConfirmationReceivedAt IS NULL
+        AND alternativeRequestCode IS NULL
+        AND timeStamp >= ?
+        AND NOT EXISTS (
+          SELECT 1 FROM forwardingConfirmations c
+          WHERE c.forwardingJobId = t.forwardingJobId
+        )
+    ''', [
+      TransactionStatuses.doneConfirmed,
+      TransactionStatuses.pataTwice,
+      since,
+    ]);
+  }
+
+  /// Phone A: jobs forwarded between [since] and [before] that the paired
+  /// phone has not confirmed yet, and the user has not been told about.
+  Future<List<Map<String, dynamic>>> unconfirmedForwardedJobs({
+    required int since,
+    required int before,
+  }) =>
+      queryCustom(
+        'transactions',
+        "status IN (?, ?, ?) AND COALESCE(awaitingTopUp, 0) = 0 "
+            "AND forwardingRecipientDeviceName IS NOT NULL "
+            "AND forwardingRecipientDeviceName != '' "
+            'AND forwardingProblemNotifiedAt IS NULL '
+            'AND timeStamp >= ? AND timeStamp <= ?',
+        [
+          TransactionStatuses.forwardedPending,
+          TransactionStatuses.forwardedOnline,
+          TransactionStatuses.forwarded,
+          since,
+          before,
+        ],
+        columns: [
+          'id',
+          'amount',
+          'number',
+          'forwardingRecipientDeviceName',
+        ],
+      );
+
+  /// Phone B: queued confirmations Phone A has not receipted after
+  /// [minAttempts] tries, for jobs the user has not been told about.
+  Future<List<Map<String, dynamic>>> unreceiptedForwardingConfirmations(
+    int minAttempts,
+  ) async {
+    final db = await database;
+    return db.rawQuery('''
+      SELECT c.forwardingJobId, c.recipientDeviceName, t.amount, t.number
+      FROM forwardingConfirmations c
+      JOIN transactions t ON t.forwardingJobId = c.forwardingJobId
+      WHERE c.attempt >= ? AND t.forwardingProblemNotifiedAt IS NULL
+      GROUP BY c.forwardingJobId
+    ''', [minAttempts]);
+  }
+
+  Future<void> markForwardingProblemNotified(List<Object?> ids) async {
+    if (ids.isEmpty) return;
+    final db = await database;
+    await db.update(
+      'transactions',
+      {'forwardingProblemNotifiedAt': DateTime.now().millisecondsSinceEpoch},
+      where: 'id IN (${List.filled(ids.length, '?').join(', ')})',
+      whereArgs: ids,
+    );
   }
 
   Future<void> removeForwardingConfirmation(String forwardingJobId) async {
@@ -3209,13 +3309,14 @@ class SQLiteService {
       values,
       where: '''
         id = ?
-        AND status NOT IN (?, ?, ?, ?)
+        AND status NOT IN (?, ?, ?, ?, ?)
         AND COALESCE(retryState, 'ready') != 'dispatching'
       ''',
       whereArgs: [
         transactionId,
         TransactionStatuses.successfulPending,
         TransactionStatuses.doneConfirmed,
+        TransactionStatuses.pataTwice,
         TransactionStatuses.forwardedPending,
         TransactionStatuses.forwardedConfirmed,
       ],
@@ -3240,7 +3341,7 @@ class SQLiteService {
       final status = rows.first['status']?.toString();
       final retryState = rows.first['retryState']?.toString();
       if (status == TransactionStatuses.successfulPending ||
-          status == TransactionStatuses.doneConfirmed ||
+          isFinalSaleStatus(status) ||
           retryState == 'claimed' ||
           retryState == 'dispatching') {
         return false;
@@ -3257,9 +3358,9 @@ class SQLiteService {
       );
       final currentStatus = current.firstOrNull?['status']?.toString();
       final row = Map<String, dynamic>.of(replacement);
-      if ((currentStatus == TransactionStatuses.doneConfirmed ||
+      if ((isFinalSaleStatus(currentStatus) ||
               currentStatus == TransactionStatuses.successfulPending) &&
-          row['status'] != TransactionStatuses.doneConfirmed) {
+          !isFinalSaleStatus(row['status']?.toString())) {
         row['status'] = currentStatus;
         row['ussdReply'] = current.first['ussdReply'];
         row['canRetry'] = 0;
@@ -3369,7 +3470,7 @@ class SQLiteService {
       {'retryState': 'claimed'},
       where: '''
         id = ? AND retryState = ? AND retryClaimOwner = ?
-        AND status NOT IN (?, ?)
+        AND status NOT IN (?, ?, ?)
       ''',
       whereArgs: [
         transactionId,
@@ -3377,6 +3478,7 @@ class SQLiteService {
         _retryClaimOwner,
         TransactionStatuses.successfulPending,
         TransactionStatuses.doneConfirmed,
+        TransactionStatuses.pataTwice,
       ],
     );
   }
@@ -3495,6 +3597,7 @@ class SQLiteService {
         final reason = switch (status) {
           TransactionStatuses.successfulPending => 'pending confirmation',
           TransactionStatuses.doneConfirmed => 'confirmed',
+          TransactionStatuses.pataTwice => 'confirmed (Pata Twice)',
           _ when state == 'claimed' => 'another worker owns the claim',
           _ when state == 'dispatching' => 'another worker is dispatching',
           _ when state == 'ambiguous' =>
@@ -3896,8 +3999,11 @@ class SQLiteService {
       if (rows.isEmpty) return 0;
 
       final currentStatus = rows.first['status']?.toString() ?? '';
+      // Pata Twice is final; only the user changes it.
+      if (currentStatus == TransactionStatuses.pataTwice) return 0;
+      // Confirmed changes only to Pata Twice (Safaricom said no commission).
       if (currentStatus == TransactionStatuses.doneConfirmed &&
-          targetStatus != TransactionStatuses.doneConfirmed) {
+          !isFinalSaleStatus(targetStatus)) {
         return 0;
       }
 
@@ -3913,8 +4019,7 @@ class SQLiteService {
         TransactionStatuses.doneConfirmed,
         // A confirmation proves the purchase went through, even after an
         // Okoa result (such as a misattributed inactive-line failure).
-        if (targetStatus == TransactionStatuses.doneConfirmed)
-          TransactionStatuses.hasOkoa,
+        if (isFinalSaleStatus(targetStatus)) TransactionStatuses.hasOkoa,
       };
       if (!eligibleStatuses.contains(currentStatus)) return 0;
 
@@ -3928,7 +4033,7 @@ class SQLiteService {
               : '$message\n•\n$previousReply';
       final invalidatesRetry =
           targetStatus == TransactionStatuses.successfulPending ||
-              targetStatus == TransactionStatuses.doneConfirmed;
+              isFinalSaleStatus(targetStatus);
 
       return txn.update(
         'transactions',
@@ -3974,12 +4079,12 @@ class SQLiteService {
         return {'status': currentStatus, 'updated': false};
       }
 
-      final isConfirmed = currentStatus == TransactionStatuses.doneConfirmed;
+      final isConfirmed = isFinalSaleStatus(currentStatus);
       final isPending = currentStatus == TransactionStatuses.successfulPending;
-      final preserveStrongerEvidence = isConfirmed ||
-          (isPending && resultStatus != TransactionStatuses.doneConfirmed);
+      final preserveStrongerEvidence =
+          isConfirmed || (isPending && !isFinalSaleStatus(resultStatus));
       final effectiveStatus = isConfirmed
-          ? TransactionStatuses.doneConfirmed
+          ? currentStatus
           : isPending && preserveStrongerEvidence
               ? TransactionStatuses.successfulPending
               : resultStatus;
@@ -3994,7 +4099,7 @@ class SQLiteService {
                   : '$currentReply\n•\n$reply')
           : reply;
       final isTerminal = preserveStrongerEvidence ||
-          effectiveStatus == TransactionStatuses.doneConfirmed ||
+          isFinalSaleStatus(effectiveStatus) ||
           effectiveStatus == TransactionStatuses.successfulPending ||
           effectiveStatus == TransactionStatuses.done;
       final nextRetryState = isTerminal
@@ -4010,7 +4115,7 @@ class SQLiteService {
           'status': effectiveStatus,
           'ussdReply':
               transactionReplyOrFallback(effectiveReply, effectiveStatus),
-          if (effectiveStatus == TransactionStatuses.doneConfirmed ||
+          if (isFinalSaleStatus(effectiveStatus) ||
               effectiveStatus == TransactionStatuses.successfulPending)
             'canRetry': 0,
           'retryState': nextRetryState,

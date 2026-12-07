@@ -568,6 +568,17 @@ class _EditReplyPageState extends State<EditReplyPage> {
                               });
                             },
                           ),
+                          RadioListTile(
+                            title: const Text(
+                                'Pata Twice (sold again, no commission)'),
+                            value: TransactionStatuses.pataTwiceMap.keys.first,
+                            groupValue: _selectedOption,
+                            onChanged: (int? value) {
+                              setState(() {
+                                _selectedOption = value!;
+                              });
+                            },
+                          ),
                         ],
                       ),
                     ),

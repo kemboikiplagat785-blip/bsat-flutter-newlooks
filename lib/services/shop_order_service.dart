@@ -248,6 +248,7 @@ class ShopOrderService {
     TransactionStatuses.doneConfirmed,
     TransactionStatuses.forwardedConfirmed,
     TransactionStatuses.pataMore,
+    TransactionStatuses.pataTwice,
   };
   static const _sent = {
     TransactionStatuses.done,

@@ -74,7 +74,8 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
       _advancedCount = 0,
       _okoaCount = 0,
       _maskedCount = 0,
-      _pataMoreCount = 0;
+      _pataMoreCount = 0,
+      _pataTwiceCount = 0;
 
   /// Pata More's sub categories: its amounts on the selected date, and the one
   /// chosen (null for all of them).
@@ -136,6 +137,7 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
       count(TransactionCategory.masked),
       count(TransactionCategory.pataMore),
       count(TransactionCategory.offerChanged),
+      count(TransactionCategory.pataTwice),
     ]);
     final pataMoreAmounts = await databaseHelper.pataMoreAmounts(dateStr);
 
@@ -160,6 +162,7 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
       _maskedCount = results[12];
       _pataMoreCount = results[13];
       _offerChangedCount = results[14];
+      _pataTwiceCount = results[15];
     });
     if (chosenAmountIsGone) _pagingController.refresh();
   }
@@ -176,6 +179,7 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
         TransactionCategory.unavailableOffer: _unavailableOfferCount,
         TransactionCategory.secondAttempt: _secondAttemptCount,
         TransactionCategory.pataMore: _pataMoreCount,
+        TransactionCategory.pataTwice: _pataTwiceCount,
         TransactionCategory.paused: _pausedCount,
         TransactionCategory.offerChanged: _offerChangedCount,
         TransactionCategory.blacklisted: _blacklistedCount,
@@ -1209,6 +1213,13 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
               _pataMoreCount,
               kPrimaryColor,
               'Pata More'),
+          _tool(
+              TransactionStatuses.pataTwice,
+              const Icon(Icons.repeat_on_rounded,
+                  color: kIndigoColor, size: 14),
+              _pataTwiceCount,
+              kIndigoColor,
+              'Pata Twice'),
           _tool(
               TransactionStatuses.paused,
               const Icon(CupertinoIcons.pause_circle,

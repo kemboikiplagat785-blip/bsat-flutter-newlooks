@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:dio/dio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:open_filex/open_filex.dart';
@@ -441,7 +442,23 @@ class _ApkDownloaderPageState extends State<ApkDownloaderPage>
     }
 
     // OpenFilex automatically uses the correct Android Intent based on the .apk extension
-    final result = await OpenFilex.open(_savePath);
+    final OpenResult result;
+    try {
+      result = await OpenFilex.open(_savePath);
+    } on MissingPluginException catch (e) {
+      // The plugin's channel is gone (see MainActivity.configureFlutterEngine).
+      // Don't crash the app over it: send people to the download page instead.
+      debugPrint("Could not open the installer: $e");
+      if (!mounted) return;
+      setState(() => _installerOpened = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('Could not open the installer. '
+                'Opening the download page instead.')),
+      );
+      await _openDownloadPage();
+      return;
+    }
 
     if (!mounted) return;
     if (result.type != ResultType.done) {

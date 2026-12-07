@@ -55,6 +55,9 @@ final Map<int, List<String>> kReplyTemplates = {
   TransactionStatuses.forwardedConfirmedMap.keys.first: [
     'Thank you fnam?! Your Ksh amnt? bundle has been sent.',
   ],
+  TransactionStatuses.pataTwiceMap.keys.first: [
+    'grti? fnam?, your Ksh amnt? offer has been sent again. Thank you for buying with us!',
+  ],
   TransactionStatuses.pataMoreMap.keys.first: [
     'Thank you fnam?! Your top-up was added and your offer has been sent.',
   ],

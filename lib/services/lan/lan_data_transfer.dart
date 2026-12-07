@@ -239,8 +239,9 @@ class LanDataTransferService {
     for (final offer in offers) {
       final amount = int.tryParse(offer['amount']?.toString() ?? '');
       final id = int.tryParse(offer['id']?.toString() ?? '');
-      if (amount != null && id != null)
+      if (amount != null && id != null) {
         offerIdByAmount.putIfAbsent(amount, () => id);
+      }
     }
     // SIM ids are per phone: replies are sent from this phone's first SIM.
     var sim = -1;

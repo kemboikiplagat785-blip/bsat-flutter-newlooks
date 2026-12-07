@@ -62,6 +62,7 @@ class PictureReplySettings {
     TransactionStatuses.unavailableOffer: 'On unavailable offer',
     TransactionStatuses.forwardedConfirmed: 'Forwarded (successful)',
     TransactionStatuses.pataMore: 'Pata More',
+    TransactionStatuses.pataTwice: 'Pata Twice',
   };
 
   Map<String, dynamic> toJson() => {

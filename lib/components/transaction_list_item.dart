@@ -50,6 +50,8 @@ import 'package:flutter/services.dart';
       return (icon: Icons.sailing_rounded, color: kIndigoColor);
     case TransactionStatuses.pataMore:
       return (icon: Icons.add_card, color: kPrimaryColor);
+    case TransactionStatuses.pataTwice:
+      return (icon: Icons.repeat_on_rounded, color: kIndigoColor);
     default:
       return (icon: CupertinoIcons.checkmark, color: kPrimaryColor);
   }
@@ -82,6 +84,7 @@ String transactionStatusLabel(String status) {
     TransactionStatuses.alternativeDeliveryPending =>
       'Alternative (delivery pending)',
     TransactionStatuses.pataMore => 'Pata More',
+    TransactionStatuses.pataTwice => 'Pata Twice',
     TransactionStatuses.offerChanged => 'Offer Changed',
     // Anything not listed: show the stored value rather than hide it.
     _ => status,

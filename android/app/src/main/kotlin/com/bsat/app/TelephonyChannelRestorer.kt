@@ -3,9 +3,7 @@ package com.bsat.app
 import android.content.Context
 import android.util.Log
 import com.shounakmulay.telephony.TelephonyPlugin
-import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.embedding.engine.plugins.FlutterPlugin
 
 /**
  * Keeps the `another_telephony` channel working in the main engine after
@@ -30,39 +28,11 @@ object TelephonyChannelRestorer {
 
     fun restore(engine: FlutterEngine, context: Context) {
         try {
-            val plugin = engine.plugins.get(TelephonyPlugin::class.java) ?: return
-            plugin.onAttachedToEngine(binding(engine, context.applicationContext))
-            Log.i(TAG, "Telephony channel restored for the background engine")
+            if (PluginEngineBinding.reattach(engine, context, TelephonyPlugin::class.java)) {
+                Log.i(TAG, "Telephony channel restored for the background engine")
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Could not restore the Telephony channel: ${e.javaClass.simpleName}")
         }
-    }
-
-    /** The binding TelephonyPlugin reads: application context and messenger. */
-    private fun binding(engine: FlutterEngine, context: Context) =
-        FlutterPlugin.FlutterPluginBinding(
-            context,
-            engine,
-            engine.dartExecutor,
-            engine.renderer,
-            engine.platformViewsController.registry,
-            Assets,
-            null,
-        )
-
-    private object Assets : FlutterPlugin.FlutterAssets {
-        private val loader get() = FlutterInjector.instance().flutterLoader()
-
-        override fun getAssetFilePathByName(assetFileName: String): String =
-            loader.getLookupKeyForAsset(assetFileName)
-
-        override fun getAssetFilePathByName(assetFileName: String, packageName: String): String =
-            loader.getLookupKeyForAsset(assetFileName, packageName)
-
-        override fun getAssetFilePathBySubpath(assetSubpath: String): String =
-            loader.getLookupKeyForAsset(assetSubpath)
-
-        override fun getAssetFilePathBySubpath(assetSubpath: String, packageName: String): String =
-            loader.getLookupKeyForAsset(assetSubpath, packageName)
     }
 }

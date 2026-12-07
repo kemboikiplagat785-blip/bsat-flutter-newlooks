@@ -33,6 +33,7 @@ import 'package:pub_semver/pub_semver.dart';
 
 import '../utils/constants.dart';
 import '../utils/forwarding_identifiers.dart';
+import 'forwarding_health_notice.dart';
 import 'payments.dart';
 import 'mpesa_service.dart';
 import 'subscription_move_service.dart';
@@ -1962,6 +1963,8 @@ Future<void> handleForwardedSmsAcknowledgement(
       message,
       ackScope: 'forwarded_sms',
     );
+    // No receipt: an unknown job is not answered. Phone B tells its user
+    // when its result keeps going unreceipted.
 
     return;
   }
@@ -2006,6 +2009,7 @@ Future<void> handleForwardedSmsAcknowledgement(
       message,
       ackScope: 'forwarded_sms',
     );
+    await _reportRejectedConfirmation(message, jobRows);
 
     return;
   }
@@ -2014,6 +2018,8 @@ Future<void> handleForwardedSmsAcknowledgement(
   // Phone B stayed on Second Attempt (no alternative code): this job is not
   // confirmed; Phone A replies to the customer and may wait for a top-up.
   final isSecondAttempt = resultStatus == TransactionStatuses.secondAttempt;
+  // Phone B sold it, but Safaricom paid no commission: Pata Twice here too.
+  final isPataTwice = resultStatus == TransactionStatuses.pataTwice;
   var awaitingTopUp = false;
   int? requiredTopUp;
   int? targetAmount;
@@ -2087,7 +2093,9 @@ Future<void> handleForwardedSmsAcknowledgement(
               ? TransactionStatuses.secondAttempt
               : awaitingTopUp
                   ? TransactionStatuses.forwardedPending
-                  : TransactionStatuses.forwardedConfirmed,
+                  : isPataTwice
+                      ? TransactionStatuses.pataTwice
+                      : TransactionStatuses.forwardedConfirmed,
       'canRetry': 0,
       'awaitingTopUp': awaitingTopUp ? 1 : 0,
       'requiredTopUp': requiredTopUp,
@@ -2103,11 +2111,12 @@ Future<void> handleForwardedSmsAcknowledgement(
       },
     },
     // Only correlated rows; a row already forwarded-confirmed is terminal and
-    // is not changed by a late or repeated confirmation. A Second Attempt
-    // report applies once, to a job still pending.
+    // is not changed by a late or repeated confirmation, except to Pata
+    // Twice (Safaricom later said no commission). Pata Twice is final. A
+    // Second Attempt report applies once, to a job still pending.
     'forwardingJobId = ? AND id IN '
         '(${List.filled(beforeAckRows.length, '?').join(', ')}) '
-        '${isSecondAttempt ? 'AND status IN (?, ?, ?)' : 'AND status != ?'}',
+        '${isSecondAttempt ? 'AND status IN (?, ?, ?)' : isPataTwice ? 'AND status != ?' : 'AND status NOT IN (?, ?)'}',
     [
       forwardingJobId,
       ...beforeAckRows.map((row) => row['id']),
@@ -2115,8 +2124,12 @@ Future<void> handleForwardedSmsAcknowledgement(
         TransactionStatuses.forwardedPending,
         TransactionStatuses.forwardedOnline,
         TransactionStatuses.forwarded,
-      ] else
+      ] else if (isPataTwice)
+        TransactionStatuses.pataTwice
+      else ...[
         TransactionStatuses.forwardedConfirmed,
+        TransactionStatuses.pataTwice,
+      ],
     ],
     'transactions',
   );
@@ -2154,19 +2167,35 @@ Future<void> handleForwardedSmsAcknowledgement(
     ));
   }
 
+  // A held repeat purchase whose fee was paid sells as Pata Twice.
+  var soldAsPataTwice = isPataTwice;
+  if (updatedRows > 0 && !isSecondAttempt) {
+    await TransactionController().settlePaidRepeatPurchases();
+    final settled = await SQLiteService().queryCustom(
+      'transactions',
+      'forwardingJobId = ? AND status = ?',
+      [forwardingJobId, TransactionStatuses.pataTwice],
+      columns: ['id'],
+      limit: 1,
+    );
+    soldAsPataTwice = soldAsPataTwice || settled.isNotEmpty;
+  }
+  final successReplyStatus = soldAsPataTwice
+      ? TransactionStatuses.pataTwice
+      : TransactionStatuses.forwardedConfirmed;
   if (updatedRows > 0 &&
       unavailableNumber != null &&
       (resultStatus == TransactionStatuses.unavailableOffer ||
           isSecondAttempt ||
           await TransactionController().hasConfiguredReplyFor(
-            TransactionStatuses.forwardedConfirmed,
+            successReplyStatus,
             unavailableAmount,
           ))) {
     await TransactionController().processReply(
       unavailableNumber,
       resultStatus == TransactionStatuses.unavailableOffer || isSecondAttempt
           ? resultStatus
-          : TransactionStatuses.forwardedConfirmed,
+          : successReplyStatus,
       unavailableFirstName,
       unavailableLastName,
       unavailableAmount,
@@ -2188,6 +2217,41 @@ Future<void> handleForwardedSmsAcknowledgement(
 
   // Send a receipt after the update (including idempotent duplicate delivery).
   // Phone B retries the final confirmation until this receipt arrives.
+  await _sendForwardingConfirmationReceipt(message, forwardingJobId, replySink);
+}
+
+/// Tells the user once that a paired phone's result for a job this phone
+/// forwarded did not match it: the phones' names or pairing are wrong.
+Future<void> _reportRejectedConfirmation(
+  RemoteMessage message,
+  List<Map<String, dynamic>> jobRows,
+) async {
+  final unreported = jobRows
+      .where((row) => row['forwardingProblemNotifiedAt'] == null)
+      .toList();
+  if (unreported.isEmpty) return;
+  final claimedSender = message.data['senderDeviceName']?.toString() ?? '';
+  final expected =
+      unreported.first['forwardingRecipientDeviceName']?.toString() ?? '';
+  await showForwardingProblemNotice(
+    key: 'rejected_${message.data['forwardingJobId']}',
+    title: 'A forwarded result was not accepted',
+    body: '${claimedSender.isEmpty ? 'A paired phone' : claimedSender} sent '
+        'a result for KSh ${unreported.first['amount']}, but this phone '
+        'forwarded it to ${expected.isEmpty ? 'another phone' : expected}, so '
+        'it stays Forwarded (Pending). Check that each phone keeps the device '
+        'name it was paired with, then pair them again if a name changed.',
+  );
+  await SQLiteService().markForwardingProblemNotified(
+    unreported.map((row) => row['id']).toList(),
+  );
+}
+
+Future<void> _sendForwardingConfirmationReceipt(
+  RemoteMessage message,
+  String forwardingJobId,
+  ForwardingReplySink? replySink,
+) async {
   final senderDeviceName = await forwardingDeviceName() ?? '';
   final recipientDeviceName =
       message.data['senderDeviceName']?.toString() ?? '';

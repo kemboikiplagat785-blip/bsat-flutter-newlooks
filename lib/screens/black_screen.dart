@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:screen_brightness/screen_brightness.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 void main() {
   runApp(const MaterialApp(home: BlackoutScreen()));
@@ -53,8 +54,9 @@ class _BlackoutScreenState extends State<BlackoutScreen> {
     // 1. Hide the Status Bar and Navigation Bar (Immersive Mode)
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
 
-    // 2. Set the device to stay awake (Optional: requires wakelock_plus package)
-    // WakelockPlus.enable();
+    // 2. The screen stays on (black), so BSAT keeps working: it must not
+    // time out and lock.
+    WakelockPlus.enable().catchError((_) {});
     getBrightness();
     Future.delayed(const Duration(milliseconds: 1000), () {
       _setBrightness(0.0);

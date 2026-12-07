@@ -4,6 +4,28 @@ Changes since the new-look app (4.2.23+12), newest first.
 
 ---
 
+## 4.2.58+12 (7 Dec 2026)
+
+### New
+- **Pata Twice category.** Safaricom now lets a customer be recommended more than once a day, but pays commission only on the first. When Safaricom replies *"…You will not earn commision for this recommendation…"*, the sale goes to **Pata Twice**:
+  - **With a repeat fee set on the offer:** the second purchase waits in Second Attempt until the customer adds the fee. Once paid, the offer is sold and the transaction moves to Pata Twice.
+  - **Without a repeat fee:** the sale goes straight to Pata Twice.
+  - A Pata Twice sale stays there. Later messages never move it to Successful (Confirmed); only you can, with *Change category*.
+  - Pata Twice has its own count, filter button, reply template and reply trigger.
+- **Notices when paired phones are out of step.** If a forwarded payment is still *Forwarded (Pending)* on Phone A 15 minutes later, Phone A shows a notification. Phone B shows one if Phone A has not received its result. Each notice says what to check: internet or Wi-Fi, BSAT open, battery saving off.
+
+### Improved
+- **Repeat fee works for every Bingwa (\*180\*) amount.** Offers that share one \*180\* code (for example 55, 58 and 60) now count as the same offer, as Safaricom treats them. A customer who bought one of them today pays the repeat fee on any of them. An offer with no fee of its own uses the fee of an offer with the same amount.
+- **Choose your own Bingwa auto-retry time.** *Settings → Auto-retry Bingwa (\*180\*) errors* now takes any number of minutes from 0 to 30 (0 retries straight away). Earlier choices carry over; anything above 30 becomes 30.
+- **The screen stays on while BSAT is open,** also after closing and reopening BSAT, and on the black screen.
+- **BSAT keeps working with the screen off.** It keeps the phone's processor awake while BSAT is running (not while paused), so payments are still received and dialed when the phone sleeps.
+
+### Fixed
+- **Phone A stuck on Forwarded (Pending) when Phone B had succeeded.** Some sales on Phone B never sent their result to Phone A. Phone B now sends any result Phone A has not received. Results that fail to send are retried with growing gaps, up to every 5 minutes.
+- **Updating from inside BSAT no longer crashes** when the installer cannot be opened; BSAT opens the download page instead.
+
+---
+
 ## 4.2.27+12 (17 Nov 2026)
 
 ### New

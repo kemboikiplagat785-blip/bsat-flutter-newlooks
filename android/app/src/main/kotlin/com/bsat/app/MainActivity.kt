@@ -11,6 +11,7 @@ import androidx.core.app.ActivityCompat
 import com.bsat.alarm.AlarmRinger
 import com.bsat.ussd.NativeLogger
 import com.bsat.ussd.UssdRunner
+import com.crazecoder.openfile.OpenFilePlugin
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
@@ -42,6 +43,7 @@ class MainActivity : FlutterActivity() {
         val messenger = engine.dartExecutor.binaryMessenger
         LanIdentityKeyWrapper.register(messenger, applicationContext)
         LanNetworkLocks.register(messenger, applicationContext)
+        CpuWakeLock.register(messenger, applicationContext)
         cache.put(MAIN_ENGINE_ID, engine)
         // The activity delegate runs the Dart entrypoint on first attach only.
         return engine
@@ -51,6 +53,11 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The screen stays on while BSAT is on it. Set on every new activity:
+        // the cached engine does not rebuild the Dart screens when BSAT is
+        // reopened, so a keep-awake request from Dart reached only the first
+        // activity's window.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         showOverLockScreenIfAlarm(intent)
     }
 
@@ -88,6 +95,19 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        // open_filex drops its "open_file" channel whenever the activity
+        // detaches (closing the screen, or just rotating it) and only builds
+        // it again on engine attach, which the cached engine never repeats.
+        // The in-app updater then crashed with MissingPluginException when
+        // opening the downloaded APK. This runs after the plugins are attached
+        // to this activity, so the plugin also has its activity again.
+        try {
+            PluginEngineBinding.reattach(flutterEngine, this, OpenFilePlugin::class.java)
+        } catch (e: Exception) {
+            android.util.Log.e("MainActivity",
+                "Could not restore the open_file channel: ${e.javaClass.simpleName}")
+        }
 
         NativeLogger.loggerMethodChannel =
             MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LOGGER_CHANNEL)

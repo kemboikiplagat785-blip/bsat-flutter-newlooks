@@ -411,6 +411,13 @@ class _DashBoardPageState extends State<DashBoardPage>
         kPrimaryColor
       ),
       (
+        vm.pataTwiceCount,
+        Icons.repeat_on_rounded,
+        TransactionStatuses.pataTwice,
+        'Pata Twice',
+        kIndigoColor
+      ),
+      (
         vm.pausedCount,
         CupertinoIcons.pause_circle_fill,
         TransactionStatuses.paused,

@@ -158,6 +158,7 @@ class AppAlertSettings {
     TransactionStatuses.forwardedPending: 'Forwarded (pending)',
     TransactionStatuses.forwardedConfirmed: 'Forwarded (successful)',
     TransactionStatuses.pataMore: 'Pata More',
+    TransactionStatuses.pataTwice: 'Pata Twice',
   };
 
   bool get monitorFailed => failedOn.isNotEmpty;

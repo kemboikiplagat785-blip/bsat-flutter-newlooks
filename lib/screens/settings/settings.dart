@@ -34,6 +34,7 @@ class _SettingsPageState extends State<SettingsPage> {
   final sharedPreferencesService = SharedPreferencesService();
   final TextEditingController _postfixController = TextEditingController();
   final TextEditingController _retryController = TextEditingController();
+  final TextEditingController _bingwaRetryController = TextEditingController();
   final TextEditingController _deleteDurationController =
       TextEditingController();
 
@@ -51,7 +52,7 @@ class _SettingsPageState extends State<SettingsPage> {
   bool smsBuyForAnother = false;
   bool downloadOffers = true;
   int stalePendingRetryMinutes = 0;
-  int bingwaAutoRetryMinutes = 0;
+  bool bingwaAutoRetry = false;
 
   @override
   void initState() {
@@ -84,8 +85,11 @@ class _SettingsPageState extends State<SettingsPage> {
     smsBuyForAnother = await SmsBuyForAnother.isEnabled();
     stalePendingRetryMinutes =
         await sharedPreferencesService.getStalePendingRetryMinutes() ?? 0;
-    bingwaAutoRetryMinutes =
-        await sharedPreferencesService.getBingwaAutoRetryMinutes();
+    bingwaAutoRetry =
+        await sharedPreferencesService.getBingwaAutoRetryEnabled();
+    _bingwaRetryController.text =
+        (await sharedPreferencesService.getBingwaAutoRetryDelayMinutes())
+            .toString();
 
     if (mounted) setState(() {});
   }
@@ -237,40 +241,38 @@ class _SettingsPageState extends State<SettingsPage> {
                   'for you to retry it. On: BSAT retries it by itself after '
                   'the time below. A sale that went through after all would '
                   'be sold again, and Safaricom pays no commission on it.',
-              value: bingwaAutoRetryMinutes > 0,
+              value: bingwaAutoRetry,
               onChanged: (val) async {
-                final minutes =
-                    val ? kBingwaAutoRetryMinuteOptions.first : 0;
-                setState(() => bingwaAutoRetryMinutes = minutes);
-                await sharedPreferencesService
-                    .setBingwaAutoRetryMinutes(minutes);
+                setState(() => bingwaAutoRetry = val);
+                await sharedPreferencesService.setBingwaAutoRetryEnabled(val);
               },
             ),
-            if (bingwaAutoRetryMinutes > 0)
-              ListTile(
-                title: const Text('Retry after',
-                    style:
-                        TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
-                trailing: DropdownButton<int>(
-                  value: kBingwaAutoRetryMinuteOptions
-                          .contains(bingwaAutoRetryMinutes)
-                      ? bingwaAutoRetryMinutes
-                      : kBingwaAutoRetryMinuteOptions.first,
-                  underline: const SizedBox.shrink(),
-                  items: [
-                    for (final minutes in kBingwaAutoRetryMinuteOptions)
-                      DropdownMenuItem(
-                        value: minutes,
-                        child: Text('$minutes minutes'),
-                      ),
-                  ],
-                  onChanged: (minutes) async {
-                    if (minutes == null) return;
-                    setState(() => bingwaAutoRetryMinutes = minutes);
-                    await sharedPreferencesService
-                        .setBingwaAutoRetryMinutes(minutes);
-                  },
-                ),
+            if (bingwaAutoRetry)
+              _buildInputTile(
+                label: 'Retry Bingwa errors after (minutes, 0 to '
+                    '$kBingwaAutoRetryMaxMinutes)',
+                controller: _bingwaRetryController,
+                hint: '$kBingwaAutoRetryDefaultMinutes',
+                keyboardType: TextInputType.number,
+                onSave: () {
+                  final minutes =
+                      int.tryParse(_bingwaRetryController.text.trim());
+                  if (minutes == null ||
+                      minutes < 0 ||
+                      minutes > kBingwaAutoRetryMaxMinutes) {
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                      content: Text('Enter minutes from 0 to '
+                          '$kBingwaAutoRetryMaxMinutes'),
+                    ));
+                    return;
+                  }
+                  _saveNumber(
+                    'Bingwa retry delay',
+                    _bingwaRetryController.text,
+                    (val) async => await sharedPreferencesService
+                        .setBingwaAutoRetryDelayMinutes(val),
+                  );
+                },
               ),
             const Divider(),
             _buildToggleTile(
