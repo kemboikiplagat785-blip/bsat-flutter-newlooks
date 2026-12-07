@@ -4,6 +4,17 @@ Changes since the new-look app (4.2.23+12), newest first.
 
 ---
 
+## 4.2.61+12 (7 Dec 2026)
+
+### Changed
+- **A repeat purchase with no repeat fee now goes to Pata Twice.** When a customer buys the same Bingwa (\*180\*) bundle again on the same day:
+  - **Repeat fee set on the offer:** the payment waits in Second Attempt until the customer adds the fee. Then it is sold and goes to Pata Twice.
+  - **No repeat fee set:** it is sold as usual and goes straight to Pata Twice, whatever Safaricom replies.
+  - The day's first purchase is sold as usual.
+- This works for every \*180\* offer. Offers that share one \*180\* code (for example 55, 58 and 60) count as the same bundle.
+
+---
+
 ## 4.2.60+12 (7 Dec 2026)
 
 ### Changed

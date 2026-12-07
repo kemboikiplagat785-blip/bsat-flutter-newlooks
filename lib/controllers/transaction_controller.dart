@@ -2239,12 +2239,15 @@ class TransactionController {
         historicalCompound[3] == true &&
         historicalCompound.length > 7 &&
         historicalCompound[7] == true;
+    // A repeat purchase of an offer with no repeat fee: sold as usual, and
+    // it is Pata Twice (Safaricom pays commission only on the first).
+    var repeatWithoutFee = false;
     if (forwardingJobId == null &&
         isNewPayment &&
         !historicallyCompounded &&
         !(smsMessage.body ?? '')
             .contains(RegExp('airtel money', caseSensitive: false))) {
-      final heldId = await _holdRepeatPurchaseIfNeeded(
+      final repeat = await _holdRepeatPurchaseIfNeeded(
         body: smsMessage.body ?? '',
         mpesaCode: mpesaCode,
         number: number,
@@ -2253,7 +2256,8 @@ class TransactionController {
         simSubId: smsMessage.subscriptionId ?? 0,
         autoSaveContacts: autoSaveContacts,
       );
-      if (heldId != null) return heldId;
+      if (repeat.heldId != null) return repeat.heldId;
+      repeatWithoutFee = repeat.isRepeat;
     }
 
     final forwardingResult = await forwardIfNeeded(
@@ -2589,9 +2593,10 @@ class TransactionController {
       );
     }
 
-    // A paid repeat purchase (the fee paid with it, or paid later and now
-    // redone in place) is sold as Pata Twice, never Successful (Confirmed).
-    var sellsAsPataTwice = paidWithRepeatFee;
+    // A repeat purchase (the fee paid with it, paid later and now redone in
+    // place, or no fee set on the offer) is sold as Pata Twice, never
+    // Successful (Confirmed).
+    var sellsAsPataTwice = paidWithRepeatFee || repeatWithoutFee;
     if (retryTransactionId != null) {
       final retried = (await _sqliteService.queryCustom(
         'transactions',
@@ -4645,9 +4650,10 @@ class TransactionController {
   /// Bingwa repeat purchase: [number] already bought this bundle today, and
   /// Safaricom pays commission only on the first. When the offer for
   /// [amount] has a repeat fee, the payment is not dialed or forwarded: it is
-  /// kept as Second Attempt until the customer adds the fee, or midnight.
-  /// Returns the held transaction's ID, or null when it is sold as usual.
-  Future<int?> _holdRepeatPurchaseIfNeeded({
+  /// kept as Second Attempt until the customer adds the fee, or midnight,
+  /// and the held transaction's ID is returned. With no fee set it is sold
+  /// as usual; [isRepeat] then says it is a repeat (sold as Pata Twice).
+  Future<({int? heldId, bool isRepeat})> _holdRepeatPurchaseIfNeeded({
     required String body,
     required String mpesaCode,
     required int number,
@@ -4656,16 +4662,23 @@ class TransactionController {
     required int simSubId,
     required bool autoSaveContacts,
   }) async {
-    if (number < 100000000 || amount <= 0) return null;
+    const notRepeat = (heldId: null, isRepeat: false);
+    if (number < 100000000 || amount <= 0) return notRepeat;
     final offer = await _findMatchingUssdCode(amount, simSubId);
     final offerId = int.tryParse(offer?['id']?.toString() ?? '');
-    if (offer == null || offerId == null) return null;
+    if (offer == null || offerId == null) return notRepeat;
     final rawCode = await selectBongaUssdCode(offerId);
+    if (!await _isBingwaOffer(offer, rawCode)) return notRepeat;
     final dialed = rawCode.replaceAll(RegExp(r'n'), '0$number');
-    final fee = await _repeatFeeForOffer(offer, amount, rawCode);
-    if (fee <= 0) return null;
     if (!await _boughtOfferToday(number, offerId, amount, dialed: dialed)) {
-      return null;
+      return notRepeat;
+    }
+    final fee = await _repeatFeeForOffer(offer, amount, rawCode);
+    if (fee <= 0) {
+      debugPrint('REPEAT PURCHASE: $mpesaCode KSh $amount sold as Pata Twice '
+          '(no repeat fee; bundle of offer $offerId already sold to $number '
+          'today)');
+      return (heldId: null, isRepeat: true);
     }
     debugPrint('REPEAT PURCHASE: $mpesaCode KSh $amount held for KSh $fee '
         '(bundle of offer $offerId already sold to $number today)');
@@ -4697,7 +4710,7 @@ class TransactionController {
       amount,
       transactionKey: mpesaCode,
     );
-    return heldId;
+    return (heldId: heldId, isRepeat: true);
   }
 
   /// The customer paid the repeat fee for held repeat purchase [original]:

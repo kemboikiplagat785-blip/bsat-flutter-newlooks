@@ -59,6 +59,7 @@ void main() {
   late int offer20;
   late int offer25;
   final dials = <int>[];
+  final logs = <String>[];
 
   Future<int> addOffer(int amount,
       {int? repeatFee, String code = _bingwaCode}) async {
@@ -82,6 +83,7 @@ void main() {
 
   setUp(() async {
     dials.clear();
+    logs.clear();
     await h.setUp(prefs: {'offers_might_have_changed': false});
     controller = _NoCustomerSmsController();
     offer20 = await addOffer(20, repeatFee: 1);
@@ -119,7 +121,6 @@ void main() {
   // off Android: reaching it is the dial. The offer looked up last before it
   // is the amount dialed.
   Future<void> run(Future<void> Function() body) async {
-    final logs = <String>[];
     final original = debugPrint;
     debugPrint = (message, {wrapWidth}) => logs.add(message ?? '');
     try {
@@ -227,7 +228,7 @@ void main() {
     expect(dials, [20]);
   });
 
-  test('an offer without a repeat fee is sold as usual', () async {
+  test('an offer without a repeat fee is dialed, as Pata Twice', () async {
     await (await h.db).update('ussdCodes', {'repeatFee': null},
         where: 'id = ?', whereArgs: [offer20]);
     await seedSale();
@@ -235,6 +236,33 @@ void main() {
     await pay('SJK1REPT20', 20);
 
     expect(dials, [20]);
+    expect(logs.any((l) => l.contains('SJK1REPT20 KSh 20 sold as Pata Twice')),
+        isTrue);
+  });
+
+  test("a first purchase of the day without a fee is not Pata Twice",
+      () async {
+    await (await h.db).update('ussdCodes', {'repeatFee': null},
+        where: 'id = ?', whereArgs: [offer20]);
+
+    await pay('SJK1FRST20', 20);
+
+    expect(dials, [20]);
+    expect(logs.any((l) => l.contains('sold as Pata Twice')), isFalse);
+  });
+
+  test('a fee on any *180* offer holds its repeat', () async {
+    const otherCode = '*180*5*2*n*6*1#';
+    final offer55 = await addOffer(55, repeatFee: 2, code: otherCode);
+    await seedSale(
+        offerId: offer55, amount: 55, dialed: '*180*5*2*0712345678*6*1#');
+
+    await pay('SJK1REPT55', 55);
+
+    expect(dials, isEmpty);
+    final row = await rowFor('SJK1REPT55');
+    expect(row['status'], TransactionStatuses.secondAttempt);
+    expect(row['requiredTopUp'], 2);
   });
 
   test('a code that is not Bingwa is sold as usual', () async {
