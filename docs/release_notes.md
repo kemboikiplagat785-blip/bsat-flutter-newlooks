@@ -4,6 +4,19 @@ Changes since the new-look app (4.2.23+12), newest first.
 
 ---
 
+## 4.2.60+12 (7 Dec 2026)
+
+### Changed
+- **Phone A shows Forwarded (Successful) for a Pata Twice sale.** A forwarded payment stays *Forwarded (Pending)* on Phone A until Phone B's result arrives. When Phone B sells it as Pata Twice, Phone A shows *Forwarded (Successful)*. Pata Twice is shown only on the phone that dialed it.
+
+### Improved
+- **Results from Phone B reach Phone A sooner.**
+  - When a result cannot reach Phone A over LAN (Wi-Fi asleep or changed), Phone B now also sends it over the Internet from the second try.
+  - Phone B tries again sooner: after 5, 10, 15 and 30 seconds, then every minute.
+  - Phone A still waits for Phone B's sale to be confirmed. For a Bingwa recommendation, that is when Safaricom's confirmation SMS reaches Phone B.
+
+---
+
 ## 4.2.59+12 (7 Dec 2026)
 
 ### New

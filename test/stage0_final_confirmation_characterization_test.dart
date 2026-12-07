@@ -109,6 +109,17 @@ void main() {
     h.expectNoExternalEffects();
   });
 
+  test('a Pata Twice result from Phone B is Forwarded (Successful) here',
+      () async {
+    final id = await _seedForwardedRow(h);
+    await h.capture(() => handleRemoteMessage(_finalConfirmation(
+          from: 'Phone B',
+          resultStatus: TransactionStatuses.pataTwice,
+        )));
+    expect((await row(id))['status'], TransactionStatuses.forwardedConfirmed);
+    h.expectNoExternalEffects();
+  });
+
   test('a final confirmation for an unknown job changes nothing and sends no '
       'receipt', () async {
     final id = await _seedForwardedRow(h);

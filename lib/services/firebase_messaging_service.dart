@@ -2018,8 +2018,8 @@ Future<void> handleForwardedSmsAcknowledgement(
   // Phone B stayed on Second Attempt (no alternative code): this job is not
   // confirmed; Phone A replies to the customer and may wait for a top-up.
   final isSecondAttempt = resultStatus == TransactionStatuses.secondAttempt;
-  // Phone B sold it, but Safaricom paid no commission: Pata Twice here too.
-  final isPataTwice = resultStatus == TransactionStatuses.pataTwice;
+  // Phone B sold it without commission (Pata Twice on Phone B): on this
+  // phone it is Forwarded (Successful), like any job Phone B sold.
   var awaitingTopUp = false;
   int? requiredTopUp;
   int? targetAmount;
@@ -2093,9 +2093,7 @@ Future<void> handleForwardedSmsAcknowledgement(
               ? TransactionStatuses.secondAttempt
               : awaitingTopUp
                   ? TransactionStatuses.forwardedPending
-                  : isPataTwice
-                      ? TransactionStatuses.pataTwice
-                      : TransactionStatuses.forwardedConfirmed,
+                  : TransactionStatuses.forwardedConfirmed,
       'canRetry': 0,
       'awaitingTopUp': awaitingTopUp ? 1 : 0,
       'requiredTopUp': requiredTopUp,
@@ -2110,13 +2108,13 @@ Future<void> handleForwardedSmsAcknowledgement(
         'pataMoreTransport': sourceTransaction['forwardingTransport'],
       },
     },
-    // Only correlated rows; a row already forwarded-confirmed is terminal and
-    // is not changed by a late or repeated confirmation, except to Pata
-    // Twice (Safaricom later said no commission). Pata Twice is final. A
-    // Second Attempt report applies once, to a job still pending.
+    // Only correlated rows; a row already forwarded-confirmed (or Pata Twice,
+    // from an earlier version) is terminal and is not changed by a late or
+    // repeated confirmation. A Second Attempt report applies once, to a job
+    // still pending.
     'forwardingJobId = ? AND id IN '
         '(${List.filled(beforeAckRows.length, '?').join(', ')}) '
-        '${isSecondAttempt ? 'AND status IN (?, ?, ?)' : isPataTwice ? 'AND status != ?' : 'AND status NOT IN (?, ?)'}',
+        '${isSecondAttempt ? 'AND status IN (?, ?, ?)' : 'AND status NOT IN (?, ?)'}',
     [
       forwardingJobId,
       ...beforeAckRows.map((row) => row['id']),
@@ -2124,9 +2122,7 @@ Future<void> handleForwardedSmsAcknowledgement(
         TransactionStatuses.forwardedPending,
         TransactionStatuses.forwardedOnline,
         TransactionStatuses.forwarded,
-      ] else if (isPataTwice)
-        TransactionStatuses.pataTwice
-      else ...[
+      ] else ...[
         TransactionStatuses.forwardedConfirmed,
         TransactionStatuses.pataTwice,
       ],
@@ -2167,22 +2163,7 @@ Future<void> handleForwardedSmsAcknowledgement(
     ));
   }
 
-  // A held repeat purchase whose fee was paid sells as Pata Twice.
-  var soldAsPataTwice = isPataTwice;
-  if (updatedRows > 0 && !isSecondAttempt) {
-    await TransactionController().settlePaidRepeatPurchases();
-    final settled = await SQLiteService().queryCustom(
-      'transactions',
-      'forwardingJobId = ? AND status = ?',
-      [forwardingJobId, TransactionStatuses.pataTwice],
-      columns: ['id'],
-      limit: 1,
-    );
-    soldAsPataTwice = soldAsPataTwice || settled.isNotEmpty;
-  }
-  final successReplyStatus = soldAsPataTwice
-      ? TransactionStatuses.pataTwice
-      : TransactionStatuses.forwardedConfirmed;
+  const successReplyStatus = TransactionStatuses.forwardedConfirmed;
   if (updatedRows > 0 &&
       unavailableNumber != null &&
       (resultStatus == TransactionStatuses.unavailableOffer ||

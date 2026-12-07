@@ -416,7 +416,7 @@ class TransactionController {
       if (replyTransport == null) {
         throw StateError('no usable reply transport for this job');
       }
-      final result = await replyTransport.submit(ForwardingSubmission({
+      final submission = ForwardingSubmission({
         'title': 'BSAT Online Forwarding',
         'body': 'Forwarded transaction confirmed',
         'senderDeviceName': senderDeviceName,
@@ -433,7 +433,23 @@ class TransactionController {
           'senderDeviceName': senderDeviceName,
           'recipientDeviceName': recipientDeviceName,
         },
-      }));
+      });
+      var result = await replyTransport.submit(submission);
+      // The job came over LAN and Phone A cannot be reached there (Wi-Fi
+      // asleep or changed): from the second try, the result also goes over
+      // the Internet, so Phone A is not left Forwarded (Pending) until the
+      // LAN comes back. Phone A applies a result once, however it arrives.
+      if (!result.accepted &&
+          attempt >= 2 &&
+          identical(replyTransport, _lanForwardingTransport)) {
+        debugPrint('FORWARDED_SMS CONFIRMATION: LAN failed for '
+            'jobId=$forwardingJobId; trying the Internet');
+        try {
+          result = await _forwardingTransport.submit(submission);
+        } catch (e) {
+          debugPrint('FORWARDED_SMS CONFIRMATION: Internet failed too: $e');
+        }
+      }
 
       debugPrint(
         'FORWARDED_SMS CONFIRMATION SENT: '
@@ -448,7 +464,8 @@ class TransactionController {
       );
     }
 
-    const retrySeconds = [5, 15, 30, 60, 120, 300];
+    // Short gaps: Phone A shows Forwarded (Pending) until one gets through.
+    const retrySeconds = [5, 10, 15, 30, 60];
     final delaySeconds =
         retrySeconds[(attempt - 1).clamp(0, retrySeconds.length - 1).toInt()];
     await _sqliteService.scheduleForwardingConfirmationRetry(
@@ -518,9 +535,9 @@ class TransactionController {
 
   static int _lastForwardingHealthCheck = 0;
 
-  /// Tries a confirmation this many times (about 15 minutes) before telling
-  /// the user Phone A is not receipting it.
-  static const forwardingConfirmationAlertAttempts = 8;
+  /// Tries a confirmation this many times (about 15 minutes, a try a minute
+  /// after the first few) before telling the user Phone A is not receipting it.
+  static const forwardingConfirmationAlertAttempts = 18;
 
   /// Phone A waits this long for Phone B's result before telling the user.
   static const forwardedResultAlertAfter = Duration(minutes: 15);
@@ -4729,19 +4746,19 @@ class TransactionController {
     return originalId;
   }
 
-  /// A paid repeat purchase is Pata Twice once it is sold (Successful,
-  /// Confirmed, Advanced or Forwarded (Successful)), never Successful
-  /// (Confirmed). Run after each result, and on every background tick so a
-  /// late confirmation is caught.
+  /// A paid repeat purchase dialed here is Pata Twice once it is sold
+  /// (Successful, Confirmed or Advanced), never Successful (Confirmed). One
+  /// forwarded to a paired phone stays Forwarded (Successful) here: Pata
+  /// Twice is the dialing phone's category. Run after each result, and on
+  /// every background tick so a late confirmation is caught.
   Future<int> settlePaidRepeatPurchases() => _sqliteService.updateStuff(
         {'status': TransactionStatuses.pataTwice, 'canRetry': 0},
-        "repeatFeePaid = 1 AND status IN (?, ?, ?, ?, ?, ?)",
+        "repeatFeePaid = 1 AND status IN (?, ?, ?, ?, ?)",
         [
           TransactionStatuses.done,
           TransactionStatuses.successfulPending,
           TransactionStatuses.doneConfirmed,
           TransactionStatuses.advancedUssd,
-          TransactionStatuses.forwardedConfirmed,
           TransactionStatuses.pataMore,
         ],
         'transactions',
