@@ -45,6 +45,12 @@ const kErrorColor = Color(0xFFE5484D);
 /// Check transactions: a payment SMS whose transaction was deleted from
 /// History (distinct from red unprocessed and green successful).
 const kDeletedTransactionColor = Color(0xFFA855F7);
+
+/// Check transactions: a payment combined with another of the customer's
+/// (19 + 4 sold as 23). Not an error. The border, and a darker shade for
+/// text, which stays readable on a light card.
+const kCombinedTransactionColor = Color(0xFFFACC15);
+const kCombinedTransactionTextColor = Color(0xFFB45309);
 const kErrorColorLight = Color(0x48E5484D);
 const kDullColor = Color.fromARGB(116, 0, 0, 0);
 const kDullColorLight = Color.fromARGB(68, 0, 0, 0);

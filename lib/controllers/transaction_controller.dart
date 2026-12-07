@@ -1454,13 +1454,19 @@ class TransactionController {
         }
       }
 
-      final localTransactionId = await _makeTransactionFromSmsBody(
+      var localTransactionId = await _makeTransactionFromSmsBody(
         smsBody,
         address: address,
         forwardingJobId: forwardingJobId,
         forwardingSenderDeviceName: forwardingSenderDeviceName,
         parentTransactionId: parentTransactionId,
         retryTransactionId: retryTransactionId,
+      );
+      localTransactionId = await _foldIntoHeldRepeatPurchase(
+        localTransactionId,
+        smsBody: smsBody,
+        forwardingJobId: jobId,
+        senderDeviceName: forwardingSenderDeviceName,
       );
       await _sqliteService.completeForwardedSmsJob(
         jobId,
@@ -1617,8 +1623,7 @@ class TransactionController {
     // The data-free way: the payer texted the number it is for first.
     if (!shopMatched) {
       try {
-        final request =
-            await SmsBuyForAnother().applyTo(smsMessage.body ?? '');
+        final request = await SmsBuyForAnother().applyTo(smsMessage.body ?? '');
         if (request != null) {
           debugPrint('SMS BUY FOR ANOTHER: receipt=$receiptCode '
               'payer=${request.payer} recipient=${request.recipient}');
@@ -2235,29 +2240,43 @@ class TransactionController {
     // Bingwa repeat purchase: the customer already bought this bundle today.
     // Checked before forwarding, so an amount another phone sells is held
     // here too: this phone has the customer's payment and replies to them.
+    // A forwarded job is checked too (Phone B): Phone A may not have the
+    // offer, or may not know the first sale; Phone B then holds the job and
+    // tells Phone A, which asks the customer for the fee.
     final historicallyCompounded = historicalCompound != null &&
         historicalCompound[3] == true &&
         historicalCompound.length > 7 &&
         historicalCompound[7] == true;
-    // A repeat purchase of an offer with no repeat fee: sold as usual, and
-    // it is Pata Twice (Safaricom pays commission only on the first).
+    // A repeat purchase of an offer with no repeat fee, or one whose fee
+    // Phone A collected: sold as usual, and it is Pata Twice (Safaricom pays
+    // commission only on the first).
     var repeatWithoutFee = false;
-    if (forwardingJobId == null &&
-        isNewPayment &&
+    // The repeat fee the customer paid for this sale, recorded with it.
+    int? repeatFeeCollected;
+    if (isNewPayment &&
         !historicallyCompounded &&
         !(smsMessage.body ?? '')
             .contains(RegExp('airtel money', caseSensitive: false))) {
-      final repeat = await _holdRepeatPurchaseIfNeeded(
-        body: smsMessage.body ?? '',
-        mpesaCode: mpesaCode,
-        number: number,
-        amount: amount,
-        name: name,
-        simSubId: smsMessage.subscriptionId ?? 0,
-        autoSaveContacts: autoSaveContacts,
-      );
-      if (repeat.heldId != null) return repeat.heldId;
-      repeatWithoutFee = repeat.isRepeat;
+      if (forwardingJobId != null && isRepeatFeePaidMessage(smsMessage.body)) {
+        debugPrint('REPEAT PURCHASE: $mpesaCode KSh $amount forwarded with '
+            'its repeat fee paid; sold as Pata Twice');
+        repeatWithoutFee = true;
+        repeatFeeCollected = repeatFeeOfMessage(smsMessage.body);
+      } else {
+        final repeat = await _holdRepeatPurchaseIfNeeded(
+          body: smsMessage.body ?? '',
+          mpesaCode: mpesaCode,
+          number: number,
+          amount: amount,
+          name: name,
+          simSubId: smsMessage.subscriptionId ?? 0,
+          autoSaveContacts: autoSaveContacts,
+          forwardingJobId: forwardingJobId,
+          forwardingSenderDeviceName: forwardingSenderDeviceName,
+        );
+        if (repeat.heldId != null) return repeat.heldId;
+        repeatWithoutFee = repeat.isRepeat;
+      }
     }
 
     final forwardingResult = await forwardIfNeeded(
@@ -2399,6 +2418,7 @@ class TransactionController {
           debugPrint('REPEAT PURCHASE: KSh $amount is KSh $repeatAmount plus '
               'its repeat fee; dialing KSh $repeatAmount');
           ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive = lookup;
+          repeatFeeCollected = amount - repeatAmount;
           amount = repeatAmount;
           paidWithRepeatFee = true;
         }
@@ -2889,6 +2909,8 @@ class TransactionController {
         ),
         'status': requestResponse[1] == "" ? "No reply" : requestResponse[1],
         if (sellsAsPataTwice) 'repeatFeePaid': 1,
+        if (sellsAsPataTwice && (repeatFeeCollected ?? 0) > 0)
+          'repeatFeeAmount': repeatFeeCollected,
         if (firstFailedTimeStamp != null)
           'firstFailedTimeStamp': firstFailedTimeStamp,
         'simSubId': ussdToDial1Sim2CanRetry3DoesExist4IsAdvanced5IsActive[1],
@@ -4374,10 +4396,12 @@ class TransactionController {
       firstAttempt ??= [...reply, total, true];
       if (reply[3] || await _amountHasForwardingRule(total)) {
         reply[3] = true;
-        await _sqliteService.deleteWhere(
-          'transactions',
+        // Recorded as combined: Check transactions shows their payments as
+        // combined (not unprocessed) and never buys them again.
+        await _sqliteService.deleteTransactionsWhere(
           'id IN (${List.filled(rows.length, '?').join(',')})',
           rows.map((row) => row['id']).toList(),
+          recordStatus: SQLiteService.combinedTransactionStatus,
         );
         debugPrint(
           'COMPOUND: payment=$paid + rows=${rows.map((r) => '${r['id']}:'
@@ -4653,6 +4677,11 @@ class TransactionController {
   /// kept as Second Attempt until the customer adds the fee, or midnight,
   /// and the held transaction's ID is returned. With no fee set it is sold
   /// as usual; [isRepeat] then says it is a repeat (sold as Pata Twice).
+  ///
+  /// A job forwarded from Phone A ([forwardingJobId]) is held the same way,
+  /// but Phone B does not reply to the customer: it reports the Second
+  /// Attempt and the fee to Phone A, which has the customer's payment, asks
+  /// them for the fee, and forwards the payment again once it is paid.
   Future<({int? heldId, bool isRepeat})> _holdRepeatPurchaseIfNeeded({
     required String body,
     required String mpesaCode,
@@ -4661,7 +4690,11 @@ class TransactionController {
     required String name,
     required int simSubId,
     required bool autoSaveContacts,
+    String? forwardingJobId,
+    String? forwardingSenderDeviceName,
   }) async {
+    final forwarded = (forwardingJobId?.isNotEmpty ?? false) &&
+        (forwardingSenderDeviceName?.trim().isNotEmpty ?? false);
     const notRepeat = (heldId: null, isRepeat: false);
     if (number < 100000000 || amount <= 0) return notRepeat;
     final offer = await _findMatchingUssdCode(amount, simSubId);
@@ -4681,10 +4714,13 @@ class TransactionController {
       return (heldId: null, isRepeat: true);
     }
     debugPrint('REPEAT PURCHASE: $mpesaCode KSh $amount held for KSh $fee '
-        '(bundle of offer $offerId already sold to $number today)');
-    if (autoSaveContacts) {
+        '(bundle of offer $offerId already sold to $number today)'
+        '${forwarded ? '; reported to $forwardingSenderDeviceName' : ''}');
+    if (autoSaveContacts && !forwarded) {
       await ContactsService().addNewContact(name, '0$number');
     }
+    // A forwarded job's Second Attempt goes to Phone A from dontProcess,
+    // with the fee to ask for.
     final heldId = await dontProcess(
       body,
       mpesaCode,
@@ -4700,7 +4736,10 @@ class TransactionController {
       requiredTopUp: fee,
       targetAmount: amount + fee,
       targetOfferId: offerId,
+      forwardingJobId: forwarded ? forwardingJobId : null,
+      forwardingSenderDeviceName: forwarded ? forwardingSenderDeviceName : null,
     );
+    if (forwarded) return (heldId: heldId, isRepeat: true);
     final names = name.trim().split(RegExp(r'\s+'));
     await processReply(
       number,
@@ -4727,6 +4766,35 @@ class TransactionController {
           int.tryParse(original['targetOfferId']?.toString() ?? '') ?? -1,
         ) ??
         getAmount(original['initialMessage']?.toString());
+    // The fee paid: the held target less the offer (requiredTopUp shrinks
+    // as a fee comes in parts).
+    final target = int.tryParse(original['targetAmount']?.toString() ?? '');
+    final fee = target != null && target > offerAmount
+        ? target - offerAmount
+        : int.tryParse(original['requiredTopUp']?.toString() ?? '');
+    // Marked as paid: a paired phone it is forwarded to sells it instead of
+    // holding it again, and records the fee.
+    final paidBody = markRepeatFeePaid(
+      alterMpesaMessage(
+        original['initialMessage']?.toString() ?? '',
+        offerAmount,
+      ),
+      fee: fee,
+    );
+    // Held by the paired phone it was forwarded to (Phone B): sent back to
+    // that phone, which sells it.
+    if ((original['forwardingRecipientDeviceName']?.toString().trim() ?? '')
+        .isNotEmpty) {
+      debugPrint('REPEAT PURCHASE: fee paid for forwarded '
+          'transaction=$originalId; ${original['forwardingRecipientDeviceName']} '
+          'sells KSh $offerAmount as Pata Twice');
+      return _reforwardHeldRepeatPurchase(
+        original,
+        body: paidBody,
+        amount: offerAmount,
+        feePaid: true,
+      );
+    }
     // Marked first: the redo reads it and sells as Pata Twice, and the fee
     // SMS seen again finds no target left to complete.
     await _sqliteService.updateStuff(
@@ -4737,12 +4805,10 @@ class TransactionController {
     );
     debugPrint('REPEAT PURCHASE: fee paid for transaction=$originalId; '
         'selling KSh $offerAmount as Pata Twice');
+    // No address: from "MPESA", the redo would be taken for the payment SMS
+    // seen again (its code is already recorded) and nothing would be sold.
     final redoId = await makeTransactionGivenSmsBody(
-      alterMpesaMessage(
-        original['initialMessage']?.toString() ?? '',
-        offerAmount,
-      ),
-      address: address,
+      paidBody,
       retryTransactionId: originalId,
     );
     if (redoId != null && redoId != originalId) {
@@ -4750,13 +4816,129 @@ class TransactionController {
     }
     // The merge rebuilds the row; the mark goes back on it.
     await _sqliteService.updateStuff(
-      {'repeatFeePaid': 1, 'awaitingTopUp': 0},
+      {
+        'repeatFeePaid': 1,
+        'awaitingTopUp': 0,
+        if ((fee ?? 0) > 0) 'repeatFeeAmount': fee,
+      },
       'id = ?',
       [originalId],
       'transactions',
     );
     await settlePaidRepeatPurchases();
     return originalId;
+  }
+
+  /// Phone A: a repeat purchase that the paired phone it was forwarded to
+  /// (Phone B) holds as Second Attempt is sent to that phone again, as a new
+  /// job of the same payment: [body] marked as fee paid ([feePaid]; Phone B
+  /// sells it as Pata Twice), or redone at midnight. Phone B replaces its
+  /// held row with the sale. Here the row waits as Forwarded (Pending) for
+  /// Phone B's result, then shows Forwarded (Successful). If Phone B cannot
+  /// be reached now, the row is retried like any forwarded job. Returns the
+  /// row's ID.
+  Future<int?> _reforwardHeldRepeatPurchase(
+    Map<String, dynamic> original, {
+    required String body,
+    required int amount,
+    required bool feePaid,
+  }) async {
+    final id = int.tryParse(original['id']?.toString() ?? '');
+    final recipient =
+        original['forwardingRecipientDeviceName']?.toString().trim() ?? '';
+    if (id == null || recipient.isEmpty) return id;
+    // A new job ID: Phone B already completed the held job's ID. The message
+    // is kept on the row, so a retry sends the same (marked) payment.
+    await _sqliteService.updateStuff(
+      {
+        'initialMessage': body,
+        'forwardingJobId': null,
+        'status': TransactionStatuses.forwardedPending,
+        'canRetry': 1,
+        'awaitingTopUp': 0,
+        'requiredTopUp': null,
+        'targetAmount': null,
+        if (feePaid) 'repeatFeePaid': 1,
+        'ussdReply': feePaid
+            ? 'Repeat fee paid: forwarding to $recipient to sell it'
+            : 'Repeat purchase sold at midnight: forwarding to $recipient',
+      },
+      'id = ?',
+      [id],
+      'transactions',
+    );
+    final result = await forwardIfNeeded(
+      amount,
+      body.length > 160 ? body.substring(0, 160) : body,
+      body,
+      original['transactionId']?.toString() ?? getMpesaCode(body),
+      int.tryParse(original['number']?.toString() ?? '') ??
+          extract9DigitNumber(body),
+      original['source']?.toString() ?? getName(body),
+      false,
+      txId: id,
+      forwardingRecipientDeviceName: recipient,
+    );
+    debugPrint('REPEAT PURCHASE: transaction=$id forwarded again to '
+        '$recipient (${feePaid ? 'fee paid' : 'midnight'}): ${result.state}');
+    return id;
+  }
+
+  /// Phone B: the payment of a repeat purchase held here came back from
+  /// Phone A as a new job (fee paid, or redone at midnight) and was sold as
+  /// [saleId]. The sale replaces the held row, so the Second Attempt moves
+  /// to Pata Twice (or the day's sale) instead of staying beside it. Returns
+  /// the row that now holds the sale.
+  Future<int?> _foldIntoHeldRepeatPurchase(
+    int? saleId, {
+    required String smsBody,
+    required String forwardingJobId,
+    required String? senderDeviceName,
+  }) async {
+    final sender = senderDeviceName?.trim() ?? '';
+    final code = getMpesaCode(smsBody).trim();
+    if (saleId == null || sender.isEmpty || code.isEmpty) return saleId;
+    final held = await _sqliteService.queryCustom(
+      'transactions',
+      'transactionId = ? AND TRIM(forwardingSenderDeviceName) = ? AND '
+          "status = ? AND ussdReply LIKE ? AND id != ? AND "
+          "COALESCE(forwardingJobId, '') != ?",
+      [
+        code,
+        sender,
+        TransactionStatuses.secondAttempt,
+        '%$repeatPurchaseHoldMark%',
+        saleId,
+        forwardingJobId,
+      ],
+      columns: ['id'],
+      orderBy: 'id DESC',
+      limit: 1,
+    );
+    final heldId = int.tryParse(held.firstOrNull?['id']?.toString() ?? '');
+    if (heldId == null) return saleId;
+    final feePaid = isRepeatFeePaidMessage(smsBody);
+    await purgeAndMerge(saleId, heldId);
+    // The merge keeps the held job's ID; the sale's result belongs to the
+    // new job, the one Phone A waits on.
+    await _sqliteService.updateStuff(
+      {
+        'forwardingJobId': forwardingJobId,
+        'awaitingTopUp': 0,
+        'requiredTopUp': null,
+        'targetAmount': null,
+        if (feePaid) 'repeatFeePaid': 1,
+        if ((repeatFeeOfMessage(smsBody) ?? 0) > 0)
+          'repeatFeeAmount': repeatFeeOfMessage(smsBody),
+      },
+      'id = ?',
+      [heldId],
+      'transactions',
+    );
+    if (feePaid) await settlePaidRepeatPurchases();
+    debugPrint('REPEAT PURCHASE: forwarded sale=$saleId replaced held '
+        'transaction=$heldId (job $forwardingJobId)');
+    return heldId;
   }
 
   /// A paid repeat purchase dialed here is Pata Twice once it is sold
@@ -6456,6 +6638,10 @@ class TransactionController {
         forwardingSenderDeviceName.isNotEmpty &&
         (status == TransactionStatuses.unavailableOffer ||
             status == TransactionStatuses.hasOkoa ||
+            // A held repeat purchase: Phone A asks the customer for the fee.
+            (status == TransactionStatuses.secondAttempt &&
+                awaitingTopUp &&
+                requiredTopUp != null) ||
             isFinalSaleStatus(status))) {
       await _sendForwardingConfirmation(
         forwardingJobId: forwardingJobId,
@@ -8032,8 +8218,8 @@ class TransactionController {
       if (result == 'Failed') {
         await _sqliteService.releaseCustomerReply(replyKey);
       } else {
-        _reportReplyToAdmin(transactionStatus, number, amount,
-            '$firstName $lastName', message);
+        _reportReplyToAdmin(
+            transactionStatus, number, amount, '$firstName $lastName', message);
       }
       return;
     }
@@ -8975,11 +9161,11 @@ class TransactionController {
     final targetStatus = noCommission
         ? TransactionStatuses.pataTwice
         : recommendationFailed
-        ? TransactionStatuses.secondAttempt
-        : safaricomEvidence?.targetStatus ??
-            (confirmed
-                ? TransactionStatuses.doneConfirmed
-                : TransactionStatuses.successfulPending);
+            ? TransactionStatuses.secondAttempt
+            : safaricomEvidence?.targetStatus ??
+                (confirmed
+                    ? TransactionStatuses.doneConfirmed
+                    : TransactionStatuses.successfulPending);
 
     // Safaricom confirmations can omit the M-PESA code and offer amount. Only
     // use amount when the SMS ties a currency value directly to the offer or
@@ -9972,6 +10158,29 @@ class TransactionController {
       final originalId = int.tryParse(recommendation['id']?.toString() ?? '');
       if (originalId == null) continue;
       String? initialMessage = recommendation['initialMessage'];
+
+      // A repeat purchase held by a paired phone: the phone that forwarded
+      // it (Phone A) sends it back to be sold, so it is sold once.
+      if (isRepeatPurchaseHold(recommendation['ussdReply']?.toString())) {
+        final recipient = recommendation['forwardingRecipientDeviceName']
+                ?.toString()
+                .trim() ??
+            '';
+        final sender =
+            recommendation['forwardingSenderDeviceName']?.toString().trim() ??
+                '';
+        if (recipient.isNotEmpty && initialMessage != null) {
+          await _reforwardHeldRepeatPurchase(
+            recommendation,
+            body: "Yesterday's transaction redone: $initialMessage",
+            amount: int.tryParse(recommendation['amount']?.toString() ?? '') ??
+                getAmount(initialMessage),
+            feePaid: false,
+          );
+          continue;
+        }
+        if (sender.isNotEmpty) continue;
+      }
 
       if (initialMessage != null) {
         initialMessage = "Yesterday's transaction redone: $initialMessage";

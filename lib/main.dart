@@ -1,5 +1,6 @@
 // import 'dart:ui';
 
+import 'package:bsat/components/auto_hide_fab.dart';
 import 'package:bsat/firebase_options.dart';
 import 'package:bsat/controllers/transaction_controller.dart';
 import 'package:bsat/screens/home/home.dart';
@@ -178,8 +179,18 @@ class _MyAppState extends State<MyApp> {
                 SystemUiOverlayStyle.light,
             child: ColoredBox(
               color: Theme.of(context).scaffoldBackgroundColor,
-              // A ringing app alert shows over every screen.
-              child: AppAlertPulseHost(child: child ?? const SizedBox()),
+              // Every screen, dialog and bottom sheet keeps clear of the
+              // phone's navigation keys (and gesture bar): nothing is drawn
+              // behind them. The status bar is left to each page's AppBar.
+              child: SafeArea(
+                top: false,
+                // Scrolling down hides the + buttons of long lists
+                // (AutoHideFab), so they never cover the last items.
+                child: FabScrollScope(
+                  // A ringing app alert shows over every screen.
+                  child: AppAlertPulseHost(child: child ?? const SizedBox()),
+                ),
+              ),
             ),
           ),
           home:

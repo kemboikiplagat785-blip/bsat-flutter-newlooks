@@ -1,3 +1,4 @@
+import 'package:bsat/components/auto_hide_fab.dart';
 import 'package:bsat/utils/permission_request.dart';
 import 'package:bsat/components/dialogs/loading_dialog.dart';
 import 'package:bsat/components/header.dart';
@@ -72,140 +73,148 @@ class _TaskManagerPageState extends State<TaskManagerPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SingleChildScrollView(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.start,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            header(context, 'Task Scheduler'),
-            Padding(
-              padding: const EdgeInsets.only(
-                left: kPagePadding,
-                top: kPagePadding,
-                right: kPagePadding,
-              ),
-              child: TextField(
-                decoration: InputDecoration(
-                  hintText: 'Search tasks',
-                  prefixIcon: Icon(Icons.search),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(kBorderRadius),
-                    borderSide: BorderSide.none,
-                  ),
-                  filled: true,
+      body: RefreshIndicator(
+        onRefresh: () async => _getAllTasks(),
+        notificationPredicate: (_) => true,
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              header(context, 'Task Scheduler'),
+              Padding(
+                padding: const EdgeInsets.only(
+                  left: kPagePadding,
+                  top: kPagePadding,
+                  right: kPagePadding,
                 ),
-                onChanged: (value) async {
-                  if (value.isEmpty) {
-                    _getAllTasks();
-                  } else {
-                    _searchTasks(value);
-                  }
-                },
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(
-                left: kPagePadding,
-                top: kPagePadding,
-                right: kPagePadding,
-              ),
-              child: Row(
-                children: [
-                  Text("Scheduled tasks (${tasks.length})"),
-                ],
-              ),
-            ),
-            tasks.isEmpty
-                ? Padding(
-                    padding: const EdgeInsets.all(kPagePadding),
-                    child: Center(
-                      child: Text(
-                        'No tasks scheduled yet. Click the + button to add a new task.',
-                        style: TextStyle(color: Colors.grey[600]),
-                      ),
+                child: TextField(
+                  decoration: InputDecoration(
+                    hintText: 'Search tasks',
+                    prefixIcon: Icon(Icons.search),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(kBorderRadius),
+                      borderSide: BorderSide.none,
                     ),
-                  )
-                : ListView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    itemCount: tasks.length,
-                    itemBuilder: (context, index) {
-                      final task = tasks[index];
-                      return Padding(
-                        padding: const EdgeInsets.only(
-                          left: kPagePadding,
-                          right: kPagePadding,
-                          bottom: kPagePadding / 2,
-                        ),
-                        child: GestureDetector(
-                          onTap: () async {
-                            await Navigator.of(context)
-                                .push(
-                              PageRouteBuilder(
-                                pageBuilder:
-                                    (context, animation, secondaryAnimation) =>
-                                        EditTaskPage(taskId: task['id']),
-                                transitionsBuilder: (context, animation,
-                                    secondaryAnimation, child) {
-                                  return CupertinoPageTransition(
-                                    primaryRouteAnimation: animation,
-                                    secondaryRouteAnimation: secondaryAnimation,
-                                    linearTransition: true,
-                                    child: child,
-                                  );
-                                },
-                              ),
-                            )
-                                .then((value) {
-                              if (value == true) {
-                                _getAllTasks();
-                                setState(() {});
-                              }
-                            });
-                          },
-                          onLongPress: () {
-                            _showDeleteSheet(task['id']);
-                          },
-                          child: taskListItem(
-                            context,
-                            task['code'],
-                            getNormalDate(DateTime.fromMillisecondsSinceEpoch(
-                              task['startDate'],
-                            )),
-                            getNormalDate(DateTime.fromMillisecondsSinceEpoch(
-                              task['startDate'],
-                            ).add(Duration(days: task['duration']))),
-                            task['id'],
-                            _getAllTasks,
-                          ),
-                        ),
-                      );
-                    },
+                    filled: true,
                   ),
-          ],
+                  onChanged: (value) async {
+                    if (value.isEmpty) {
+                      _getAllTasks();
+                    } else {
+                      _searchTasks(value);
+                    }
+                  },
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(
+                  left: kPagePadding,
+                  top: kPagePadding,
+                  right: kPagePadding,
+                ),
+                child: Row(
+                  children: [
+                    Text("Scheduled tasks (${tasks.length})"),
+                  ],
+                ),
+              ),
+              tasks.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.all(kPagePadding),
+                      child: Center(
+                        child: Text(
+                          'No tasks scheduled yet. Click the + button to add a new task.',
+                          style: TextStyle(color: Colors.grey[600]),
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: tasks.length,
+                      itemBuilder: (context, index) {
+                        final task = tasks[index];
+                        return Padding(
+                          padding: const EdgeInsets.only(
+                            left: kPagePadding,
+                            right: kPagePadding,
+                            bottom: kPagePadding / 2,
+                          ),
+                          child: GestureDetector(
+                            onTap: () async {
+                              await Navigator.of(context)
+                                  .push(
+                                PageRouteBuilder(
+                                  pageBuilder: (context, animation,
+                                          secondaryAnimation) =>
+                                      EditTaskPage(taskId: task['id']),
+                                  transitionsBuilder: (context, animation,
+                                      secondaryAnimation, child) {
+                                    return CupertinoPageTransition(
+                                      primaryRouteAnimation: animation,
+                                      secondaryRouteAnimation:
+                                          secondaryAnimation,
+                                      linearTransition: true,
+                                      child: child,
+                                    );
+                                  },
+                                ),
+                              )
+                                  .then((value) {
+                                if (value == true) {
+                                  _getAllTasks();
+                                  setState(() {});
+                                }
+                              });
+                            },
+                            onLongPress: () {
+                              _showDeleteSheet(task['id']);
+                            },
+                            child: taskListItem(
+                              context,
+                              task['code'],
+                              getNormalDate(DateTime.fromMillisecondsSinceEpoch(
+                                task['startDate'],
+                              )),
+                              getNormalDate(DateTime.fromMillisecondsSinceEpoch(
+                                task['startDate'],
+                              ).add(Duration(days: task['duration']))),
+                              task['id'],
+                              _getAllTasks,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ],
+          ),
         ),
       ),
-      floatingActionButton: FloatingActionButton(
-        child: const Icon(CupertinoIcons.add),
-        onPressed: () async {
-          await Navigator.of(context).push(
-            PageRouteBuilder(
-              pageBuilder: (context, animation, secondaryAnimation) =>
-                  const EditTaskPage(taskId: -1),
-              transitionsBuilder:
-                  (context, animation, secondaryAnimation, child) {
-                return CupertinoPageTransition(
-                  primaryRouteAnimation: animation,
-                  secondaryRouteAnimation: secondaryAnimation,
-                  linearTransition: true,
-                  child: child,
-                );
-              },
-            ),
-          );
+      floatingActionButton: AutoHideFab(
+        child: FloatingActionButton(
+          child: const Icon(CupertinoIcons.add),
+          onPressed: () async {
+            await Navigator.of(context).push(
+              PageRouteBuilder(
+                pageBuilder: (context, animation, secondaryAnimation) =>
+                    const EditTaskPage(taskId: -1),
+                transitionsBuilder:
+                    (context, animation, secondaryAnimation, child) {
+                  return CupertinoPageTransition(
+                    primaryRouteAnimation: animation,
+                    secondaryRouteAnimation: secondaryAnimation,
+                    linearTransition: true,
+                    child: child,
+                  );
+                },
+              ),
+            );
 
-          _getAllTasks();
-        },
+            _getAllTasks();
+          },
+        ),
       ),
     );
   }
@@ -315,7 +324,8 @@ class _TaskManagerPageState extends State<TaskManagerPage> {
                           ).then(
                             (value) async {
                               if (value == true && context.mounted) {
-                                showLoadingDialog(context, text: 'Deleting tasks...');
+                                showLoadingDialog(context,
+                                    text: 'Deleting tasks...');
                                 await _deleteSelected(selectedIds);
                                 if (!context.mounted) return;
                                 Navigator.pop(context);

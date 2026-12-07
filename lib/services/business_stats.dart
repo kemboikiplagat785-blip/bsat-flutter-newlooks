@@ -20,6 +20,10 @@ class Sale {
   /// Safaricom pays no commission on it.
   final bool pataTwice;
 
+  /// The repeat fee the customer paid on top of [amount] for a Pata Twice
+  /// sale (KSh 1 for a 20 bundle sold again at 21); 0 when none.
+  final int repeatFee;
+
   /// When it was dialed; the start of [date] when unknown.
   final DateTime time;
 
@@ -35,6 +39,7 @@ class Sale {
     DateTime? time,
     this.costPer100 = 100,
     this.pataTwice = false,
+    this.repeatFee = 0,
   }) : time = time ?? BusinessStats.parseDate(date) ?? DateTime(1970);
 
   double get commission =>
@@ -55,8 +60,9 @@ class Sale {
   /// Earned by buying the airtime below its face value: 2 in that example.
   double get rateProfit => bundlePrice - airtimeCost;
 
-  /// Commission plus the amount sold above the bundle price.
-  double get salesProfit => commission + extra;
+  /// Commission, the amount sold above the bundle price, and any repeat
+  /// fee.
+  double get salesProfit => commission + extra + repeatFee;
 
   /// Everything the sale earns: [salesProfit] plus [rateProfit]. The same as
   /// what the customer paid, plus commission, less what the airtime cost.
@@ -106,6 +112,7 @@ class SalesTotals {
   double commission = 0;
   double commissionMissed = 0;
   double extra = 0;
+  double repeatFees = 0;
   double rateProfit = 0;
 
   SalesTotals();
@@ -127,6 +134,7 @@ class SalesTotals {
         ..commission += part.commission
         ..commissionMissed += part.commissionMissed
         ..extra += part.extra
+        ..repeatFees += part.repeatFees
         ..rateProfit += part.rateProfit;
     }
     return totals;
@@ -134,16 +142,17 @@ class SalesTotals {
 
   void add(Sale sale) {
     count++;
-    paid += sale.amount;
+    paid += sale.amount + sale.repeatFee;
     airtime += sale.bundlePrice;
     airtimeCost += sale.airtimeCost;
     commission += sale.commission;
     commissionMissed += sale.commissionMissed;
     extra += sale.extra;
+    repeatFees += sale.repeatFee;
     rateProfit += sale.rateProfit;
   }
 
-  double get salesProfit => commission + extra;
+  double get salesProfit => commission + extra + repeatFees;
   double get profit => salesProfit + rateProfit;
 
   /// Profit as a share of what customers paid, in percent.
@@ -514,7 +523,7 @@ class BusinessStats {
     final prices = await bundlePrices();
     final rates = await purchaseRates();
     final rows = await SQLiteService().rawQueryInput('''
-      SELECT date, amount, ussdDialed, timeStamp, status
+      SELECT date, amount, ussdDialed, timeStamp, status, repeatFeeAmount
       FROM transactions
       WHERE timeStamp >= ? ${endMs == null ? '' : 'AND timeStamp < ?'}
         AND $saleStatusSql
@@ -537,35 +546,26 @@ class BusinessStats {
         costPer100:
             costPer100On(rates, parseDate(date) ?? time ?? DateTime(1970)),
         pataTwice: row['status'] == TransactionStatuses.pataTwice,
+        repeatFee: row['status'] == TransactionStatuses.pataTwice
+            ? int.tryParse(row['repeatFeeAmount']?.toString() ?? '') ?? 0
+            : 0,
       ));
     }
     return sales;
   }
 
-  /// The windows Pata Twice is totalled over: label and calendar days.
-  static const pataTwiceWindows = [
-    ('Today', 1),
-    ('7 days', 7),
-    ('30 days', 30),
-    ('3 months', 91),
-    ('6 months', 182),
-    ('12 months', 365),
-  ];
-
-  /// This phone's Pata Twice sales totalled over each of
-  /// [pataTwiceWindows], in that order.
-  static Future<List<SalesTotals>> pataTwiceTotals() async {
-    final longest = pataTwiceWindows.last.$2;
-    final pataTwice = [
-      for (final sale in await sales(longest))
-        if (sale.pataTwice) sale
-    ];
+  /// The Pata Twice sales among [sales], totalled per bundle price (20, 55
+  /// and every other *180* bundle sold), cheapest first.
+  static List<({int bundlePrice, SalesTotals totals})> pataTwiceByBundle(
+      Iterable<Sale> sales) {
+    final byPrice = <int, SalesTotals>{};
+    for (final sale in sales) {
+      if (!sale.pataTwice) continue;
+      byPrice.putIfAbsent(sale.bundlePrice, SalesTotals.new).add(sale);
+    }
+    final prices = byPrice.keys.toList()..sort();
     return [
-      for (final (_, days) in pataTwiceWindows)
-        SalesTotals.of(pataTwice.where(
-          (sale) => !sale.time
-              .isBefore(DateTime.fromMillisecondsSinceEpoch(startOfDays(days))),
-        )),
+      for (final price in prices) (bundlePrice: price, totals: byPrice[price]!)
     ];
   }
 

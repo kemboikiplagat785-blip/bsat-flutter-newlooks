@@ -83,9 +83,8 @@ class _DashBoardPageState extends State<DashBoardPage>
     final now = DateTime.now();
     final hm = '${at.hour.toString().padLeft(2, '0')}:'
         '${at.minute.toString().padLeft(2, '0')}';
-    final today = at.year == now.year &&
-        at.month == now.month &&
-        at.day == now.day;
+    final today =
+        at.year == now.year && at.month == now.month && at.day == now.day;
     if (today) return hm;
     const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     return '${days[at.weekday - 1]} ${at.day}/${at.month} $hm';
@@ -129,209 +128,216 @@ class _DashBoardPageState extends State<DashBoardPage>
         builder: (context, vm, child) {
           final theme = Theme.of(context);
           return Scaffold(
-            body: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                        kPagePadding, 22, kPagePadding, 18),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                getGreeting(withEmoji: true),
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  color: theme.hintColor,
-                                  fontWeight: FontWeight.w500,
+            body: RefreshIndicator(
+              onRefresh: vm.reload,
+              child: SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                          kPagePadding, 22, kPagePadding, 18),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  getGreeting(withEmoji: true),
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    color: theme.hintColor,
+                                    fontWeight: FontWeight.w500,
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                vm.userName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.headlineMedium
-                                    ?.copyWith(fontSize: 26),
-                              ),
-                            ],
+                                const SizedBox(height: 2),
+                                Text(
+                                  vm.userName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.headlineMedium
+                                      ?.copyWith(fontSize: 26),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        IconButton(
-                          tooltip: vm.bsatPaused ? 'Resume BSAT' : 'Pause BSAT',
-                          onPressed: () => _togglePause(vm),
-                          style: IconButton.styleFrom(
-                            backgroundColor: vm.bsatPaused
-                                ? kWarningColor
-                                : theme.cardColor,
-                            foregroundColor: vm.bsatPaused
-                                ? Colors.white
-                                : theme.colorScheme.primary,
-                            minimumSize: const Size(44, 44),
-                            side: BorderSide(color: hairlineColor(context)),
+                          const SizedBox(width: 12),
+                          IconButton(
+                            tooltip:
+                                vm.bsatPaused ? 'Resume BSAT' : 'Pause BSAT',
+                            onPressed: () => _togglePause(vm),
+                            style: IconButton.styleFrom(
+                              backgroundColor: vm.bsatPaused
+                                  ? kWarningColor
+                                  : theme.cardColor,
+                              foregroundColor: vm.bsatPaused
+                                  ? Colors.white
+                                  : theme.colorScheme.primary,
+                              minimumSize: const Size(44, 44),
+                              side: BorderSide(color: hairlineColor(context)),
+                            ),
+                            icon: Icon(
+                                vm.bsatPaused
+                                    ? CupertinoIcons.play_fill
+                                    : CupertinoIcons.pause_fill,
+                                size: 22),
                           ),
-                          icon: Icon(
-                              vm.bsatPaused
-                                  ? CupertinoIcons.play_fill
-                                  : CupertinoIcons.pause_fill,
-                              size: 22),
-                        ),
-                        const SizedBox(width: 8),
-                        IconButton(
-                          tooltip: 'How to use BSAT',
-                          onPressed: () => Navigator.of(context)
-                              .push(appRoute(const HowToUsePage())),
-                          style: IconButton.styleFrom(
-                            backgroundColor: theme.cardColor,
-                            foregroundColor: theme.colorScheme.primary,
-                            minimumSize: const Size(44, 44),
-                            side: BorderSide(color: hairlineColor(context)),
+                          const SizedBox(width: 8),
+                          IconButton(
+                            tooltip: 'How to use BSAT',
+                            onPressed: () => Navigator.of(context)
+                                .push(appRoute(const HowToUsePage())),
+                            style: IconButton.styleFrom(
+                              backgroundColor: theme.cardColor,
+                              foregroundColor: theme.colorScheme.primary,
+                              minimumSize: const Size(44, 44),
+                              side: BorderSide(color: hairlineColor(context)),
+                            ),
+                            icon: const Icon(
+                                CupertinoIcons.question_circle_fill,
+                                size: 24),
                           ),
-                          icon: const Icon(
-                              CupertinoIcons.question_circle_fill,
-                              size: 24),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          width: 50,
-                          height: 50,
-                          padding: const EdgeInsets.all(7),
-                          decoration: surfaceDecoration(context, radius: 16),
-                          child: Image.asset('assets/icons/icon.png'),
-                        ),
-                      ],
+                          const SizedBox(width: 8),
+                          Container(
+                            width: 50,
+                            height: 50,
+                            padding: const EdgeInsets.all(7),
+                            decoration: surfaceDecoration(context, radius: 16),
+                            child: Image.asset('assets/icons/icon.png'),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: kPagePadding),
-                    child: _BalanceCard(vm: vm),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                        kPagePadding, 18, kPagePadding, 0),
-                    child: Column(
-                      children: [
-                        if (vm.pendingUpdate != null)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: NoticeBanner(
-                              text: 'Version ${vm.pendingUpdate!.latest} is '
-                                  "ready. See what's new",
-                              color: kPrimaryColor,
-                              icon: CupertinoIcons.arrow_down_circle_fill,
+                    Padding(
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: kPagePadding),
+                      child: _BalanceCard(vm: vm),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                          kPagePadding, 18, kPagePadding, 0),
+                      child: Column(
+                        children: [
+                          if (vm.pendingUpdate != null)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 12),
+                              child: NoticeBanner(
+                                text: 'Version ${vm.pendingUpdate!.latest} is '
+                                    "ready. See what's new",
+                                color: kPrimaryColor,
+                                icon: CupertinoIcons.arrow_down_circle_fill,
+                                onTap: () async {
+                                  await Navigator.of(context).push(
+                                      appRoute(const ApkDownloaderPage()));
+                                  vm.reload();
+                                },
+                              ),
+                            ),
+                          if (vm.bsatPaused)
+                            appPausedButton(
+                              context,
+                              text: vm.bsatPausedAt == null
+                                  ? 'BSAT is paused. Tap to resume'
+                                  : 'BSAT paused since '
+                                      '${_pausedSince(vm.bsatPausedAt!)}. '
+                                      'Tap to resume',
+                              onTap: () => _togglePause(vm),
+                            ),
+                          if (!vm.hasActiveSubscription)
+                            noBalanceButton(context),
+                          if (vm.offersMightHaveChanged)
+                            appPausedButton(
+                              context,
+                              text:
+                                  'Offers might have changed. Click to resume',
                               onTap: () async {
-                                await Navigator.of(context).push(
-                                    appRoute(const ApkDownloaderPage()));
+                                if ((await showConfirmDeleteDialog(
+                                      context,
+                                      title: 'Warning',
+                                      message:
+                                          'Make sure you have checked the offers and they are correct before resuming.',
+                                    )) ??
+                                    false) {
+                                  await vm.acknowledgeOffersChecked();
+                                  if (context.mounted) {
+                                    showSuccessDialog(context, text: 'Resumed');
+                                  }
+                                }
                                 vm.reload();
                               },
                             ),
-                          ),
-                        if (vm.bsatPaused)
-                          appPausedButton(
-                            context,
-                            text: vm.bsatPausedAt == null
-                                ? 'BSAT is paused. Tap to resume'
-                                : 'BSAT paused since '
-                                    '${_pausedSince(vm.bsatPausedAt!)}. '
-                                    'Tap to resume',
-                            onTap: () => _togglePause(vm),
-                          ),
-                        if (!vm.hasActiveSubscription) noBalanceButton(context),
-                        if (vm.offersMightHaveChanged)
-                          appPausedButton(
-                            context,
-                            text: 'Offers might have changed. Click to resume',
-                            onTap: () async {
-                              if ((await showConfirmDeleteDialog(
-                                    context,
-                                    title: 'Warning',
-                                    message:
-                                        'Make sure you have checked the offers and they are correct before resuming.',
-                                  )) ??
-                                  false) {
-                                await vm.acknowledgeOffersChecked();
-                                if (context.mounted) {
-                                  showSuccessDialog(context, text: 'Resumed');
-                                }
-                              }
-                              vm.reload();
-                            },
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                        kPagePadding, 8, kPagePadding, 12),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text("History",
-                              style: theme.textTheme.titleMedium
-                                  ?.copyWith(fontSize: 17)),
-                        ),
-                        toolButton(
-                          () => _openHistory(vm),
-                          const Icon(CupertinoIcons.eye, size: 0),
-                          "All (${vm.transactionToday}) >",
-                          context,
-                          withBorder: true,
-                        ),
-                      ],
-                    ),
-                  ),
-                  Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: kPagePadding),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _statusChips(context, vm),
-                        vm.recentTransactions.isNotEmpty
-                            ? _recentTransaction(context, vm)
-                            : DecoratedBox(
-                                decoration:
-                                    surfaceDecoration(context, radius: 18),
-                                child: const EmptyState(
-                                  message: "No transactions today",
-                                  icon: CupertinoIcons.clock,
-                                ),
-                              ),
-                      ],
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                        kPagePadding, 14, kPagePadding, 4),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text("My tools",
-                              style: theme.textTheme.titleMedium
-                                  ?.copyWith(fontSize: 17)),
-                        ),
-                        if (widget.onOpenTab != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                          kPagePadding, 8, kPagePadding, 12),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text("History",
+                                style: theme.textTheme.titleMedium
+                                    ?.copyWith(fontSize: 17)),
+                          ),
                           toolButton(
-                            () => widget.onOpenTab!(HomeTab.tools),
+                            () => _openHistory(vm),
                             const Icon(CupertinoIcons.eye, size: 0),
-                            "All tools >",
+                            "All (${vm.transactionToday}) >",
                             context,
                             withBorder: true,
                           ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  if (vm.showToolsSection)
-                    DashboardToolsSection(onReload: vm.reload),
-                  const SizedBox(height: kHomeNavClearance),
-                ],
+                    Padding(
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: kPagePadding),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _statusChips(context, vm),
+                          vm.recentTransactions.isNotEmpty
+                              ? _recentTransaction(context, vm)
+                              : DecoratedBox(
+                                  decoration:
+                                      surfaceDecoration(context, radius: 18),
+                                  child: const EmptyState(
+                                    message: "No transactions today",
+                                    icon: CupertinoIcons.clock,
+                                  ),
+                                ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                          kPagePadding, 14, kPagePadding, 4),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text("My tools",
+                                style: theme.textTheme.titleMedium
+                                    ?.copyWith(fontSize: 17)),
+                          ),
+                          if (widget.onOpenTab != null)
+                            toolButton(
+                              () => widget.onOpenTab!(HomeTab.tools),
+                              const Icon(CupertinoIcons.eye, size: 0),
+                              "All tools >",
+                              context,
+                              withBorder: true,
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    if (vm.showToolsSection)
+                      DashboardToolsSection(onReload: vm.reload),
+                    const SizedBox(height: kHomeNavClearance),
+                  ],
+                ),
               ),
             ),
           );
@@ -591,8 +597,9 @@ class _BalanceCard extends StatelessWidget {
                             ),
                           ),
                           _CardButton(
-                            tooltip:
-                                vm.hideBalance ? 'Show balance' : 'Hide balance',
+                            tooltip: vm.hideBalance
+                                ? 'Show balance'
+                                : 'Hide balance',
                             icon: vm.hideBalance
                                 ? CupertinoIcons.eye
                                 : CupertinoIcons.eye_slash,

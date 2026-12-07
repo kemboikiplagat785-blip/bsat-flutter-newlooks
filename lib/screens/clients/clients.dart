@@ -1,3 +1,4 @@
+import 'package:bsat/components/auto_hide_fab.dart';
 import 'package:bsat/screens/online_management/lan/lan_data_share_page.dart';
 import 'package:bsat/services/lan/lan_messages.dart';
 import 'package:bsat/components/header.dart';
@@ -181,12 +182,14 @@ class _ClientsPageState extends State<ClientsPage> {
   Widget build(BuildContext context) {
     return SafeArea(
       child: Scaffold(
-        floatingActionButton: FloatingActionButton(
-          onPressed: () async {
-            await showAddClientDialog(context);
-            _getClients();
-          },
-          child: const Icon(CupertinoIcons.add),
+        floatingActionButton: AutoHideFab(
+          child: FloatingActionButton(
+            onPressed: () async {
+              await showAddClientDialog(context);
+              _getClients();
+            },
+            child: const Icon(CupertinoIcons.add),
+          ),
         ),
         body: Column(
           children: [
@@ -212,6 +215,21 @@ class _ClientsPageState extends State<ClientsPage> {
                     Row(
                       children: [
                         if (!_isRangeSelectMode) ...[
+                          // Every client shown (after search), to delete
+                          // or message them all at once.
+                          TextButton(
+                            onPressed: () {
+                              setState(() {
+                                _selectedClientIds.addAll(_filteredClients
+                                    .map((client) => client.id)
+                                    .whereType<int>());
+                              });
+                            },
+                            child: const Text(
+                              'All',
+                              style: TextStyle(color: Colors.white),
+                            ),
+                          ),
                           TextButton(
                             onPressed: () {
                               setState(() {
@@ -284,221 +302,241 @@ class _ClientsPageState extends State<ClientsPage> {
                   thickness: 10,
                   radius: const Radius.circular(12),
                   trackVisibility: true,
-                  child: CustomScrollView(
-                    controller: _scrollController,
-                    slivers: [
-                      SliverToBoxAdapter(
-                        child: header(
-                          context,
-                          "Clients",
-                          trailing: IconButton(
-                            tooltip: 'Share / Download',
-                            icon: const Icon(
-                                CupertinoIcons.arrow_up_arrow_down_circle),
-                            onPressed: () => Navigator.of(context).push(
-                              CupertinoPageRoute(
-                                builder: (context) => const LanDataSharePage(
-                                    initialDataset: LanDataSets.clients),
+                  child: RefreshIndicator(
+                    onRefresh: _getClients,
+                    child: CustomScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      controller: _scrollController,
+                      slivers: [
+                        SliverToBoxAdapter(
+                          child: header(
+                            context,
+                            "Clients",
+                            trailing: IconButton(
+                              tooltip: 'Share / Download',
+                              icon: const Icon(
+                                  CupertinoIcons.arrow_up_arrow_down_circle),
+                              onPressed: () => Navigator.of(context).push(
+                                CupertinoPageRoute(
+                                  builder: (context) => const LanDataSharePage(
+                                      initialDataset: LanDataSets.clients),
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: kPagePaddingInsets,
-                          child: Container(
-                            padding: const EdgeInsets.all(kPagePadding),
-                            decoration: BoxDecoration(
-                              color: Theme.of(context).cardColor,
-                              borderRadius:
-                                  BorderRadius.circular(kBorderRadius),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceAround,
-                              children: [
-                                Column(
-                                  children: [
-                                    Text(
-                                      _clients.length.toString(),
-                                      style: const TextStyle(
-                                        fontSize: 20,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 4),
-                                    const Text('Total Clients'),
-                                  ],
-                                ),
-                                Column(
-                                  children: [
-                                    Text(
-                                      _clients
-                                          .fold<int>(
-                                              0,
-                                              (sum, client) =>
-                                                  sum + client.noOfPurchases)
-                                          .toString(),
-                                      style: const TextStyle(
-                                        fontSize: 20,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 4),
-                                    const Text('Total Purchases'),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      SliverToBoxAdapter(
-                        child: buttonDescriptive(
-                          context,
-                          title: 'Import/export all clients and contacts data',
-                          subtitle: 'Sync client data',
-                          onTap: () async {
-                            await Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (context) => const SyncDataPage(),
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: kPagePaddingInsets,
+                            child: Container(
+                              padding: const EdgeInsets.all(kPagePadding),
+                              decoration: BoxDecoration(
+                                color: Theme.of(context).cardColor,
+                                borderRadius:
+                                    BorderRadius.circular(kBorderRadius),
                               ),
-                            );
-                            _getClients();
-                          },
-                          icon: Icon(
-                            CupertinoIcons.arrow_2_circlepath,
-                            color: kPrimaryColor,
-                          ),
-                        ),
-                      ),
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(
-                              kPagePadding, 0, kPagePadding, kPagePadding),
-                          child: Column(
-                            children: [
-                              const SizedBox(height: kPagePadding),
-                              TextField(
-                                controller: _searchController,
-                                onChanged: _filterClients,
-                                decoration: InputDecoration(
-                                  hintText: 'Search by name or phone',
-                                  prefixIcon: const Icon(CupertinoIcons.search),
-                                  suffixIcon: _searchController.text.isNotEmpty
-                                      ? GestureDetector(
-                                          onTap: () {
-                                            _searchController.clear();
-                                            _filterClients('');
-                                          },
-                                          child: const Icon(
-                                              CupertinoIcons.xmark_circle_fill),
-                                        )
-                                      : null,
-                                  border: OutlineInputBorder(
-                                    borderRadius:
-                                        BorderRadius.circular(kBorderRadius),
-                                    borderSide: BorderSide.none,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              Row(
+                              child: Row(
                                 mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
+                                    MainAxisAlignment.spaceAround,
                                 children: [
-                                  const Text(
-                                    'Sort by:',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                    ),
+                                  Column(
+                                    children: [
+                                      Text(
+                                        _clients.length.toString(),
+                                        style: const TextStyle(
+                                          fontSize: 20,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      const Text('Total Clients'),
+                                    ],
                                   ),
-                                  DropdownButton<String>(
-                                    value: _sortBy,
-                                    underline: Container(),
-                                    icon: const Icon(CupertinoIcons.sort_down),
-                                    onChanged: (String? newValue) {
-                                      if (newValue != null) {
-                                        setState(() {
-                                          _sortBy = newValue;
-                                          _sortClients();
-                                        });
-                                      }
-                                    },
-                                    items: _sortOptions
-                                        .map<DropdownMenuItem<String>>(
-                                            (String value) {
-                                      return DropdownMenuItem<String>(
-                                        value: value,
-                                        child: Text(value),
-                                      );
-                                    }).toList(),
+                                  Column(
+                                    children: [
+                                      Text(
+                                        _clients
+                                            .fold<int>(
+                                                0,
+                                                (sum, client) =>
+                                                    sum + client.noOfPurchases)
+                                            .toString(),
+                                        style: const TextStyle(
+                                          fontSize: 20,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      const Text('Total Purchases'),
+                                    ],
                                   ),
                                 ],
                               ),
-                            ],
+                            ),
                           ),
                         ),
-                      ),
-                      if (_isLoading)
-                        const SliverFillRemaining(
-                          hasScrollBody: false,
-                          child: Center(child: CircularProgressIndicator()),
-                        )
-                      else if (_filteredClients.isEmpty)
-                        SliverFillRemaining(
-                          hasScrollBody: false,
-                          child: Center(
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                const Icon(
-                                  CupertinoIcons.person_2,
-                                  size: 64,
+                        SliverToBoxAdapter(
+                          child: buttonDescriptive(
+                            context,
+                            title:
+                                'Import/export all clients and contacts data',
+                            subtitle: 'Sync client data',
+                            onTap: () async {
+                              await Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (context) => const SyncDataPage(),
                                 ),
+                              );
+                              _getClients();
+                            },
+                            icon: Icon(
+                              CupertinoIcons.arrow_2_circlepath,
+                              color: kPrimaryColor,
+                            ),
+                          ),
+                        ),
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(
+                                kPagePadding, 0, kPagePadding, kPagePadding),
+                            child: Column(
+                              children: [
                                 const SizedBox(height: kPagePadding),
-                                Text(
-                                  "No clients yet",
-                                  style: TextStyle(
-                                    color: Theme.of(context)
-                                        .textTheme
-                                        .bodyLarge
-                                        ?.color
-                                        ?.withValues(alpha: 0.5),
+                                TextField(
+                                  controller: _searchController,
+                                  onChanged: _filterClients,
+                                  decoration: InputDecoration(
+                                    hintText: 'Search by name or phone',
+                                    prefixIcon:
+                                        const Icon(CupertinoIcons.search),
+                                    suffixIcon:
+                                        _searchController.text.isNotEmpty
+                                            ? GestureDetector(
+                                                onTap: () {
+                                                  _searchController.clear();
+                                                  _filterClients('');
+                                                },
+                                                child: const Icon(CupertinoIcons
+                                                    .xmark_circle_fill),
+                                              )
+                                            : null,
+                                    border: OutlineInputBorder(
+                                      borderRadius:
+                                          BorderRadius.circular(kBorderRadius),
+                                      borderSide: BorderSide.none,
+                                    ),
                                   ),
+                                ),
+                                const SizedBox(height: 10),
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    const Text(
+                                      'Sort by:',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    DropdownButton<String>(
+                                      value: _sortBy,
+                                      underline: Container(),
+                                      icon:
+                                          const Icon(CupertinoIcons.sort_down),
+                                      onChanged: (String? newValue) {
+                                        if (newValue != null) {
+                                          setState(() {
+                                            _sortBy = newValue;
+                                            _sortClients();
+                                          });
+                                        }
+                                      },
+                                      items: _sortOptions
+                                          .map<DropdownMenuItem<String>>(
+                                              (String value) {
+                                        return DropdownMenuItem<String>(
+                                          value: value,
+                                          child: Text(value),
+                                        );
+                                      }).toList(),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
                           ),
-                        )
-                      else
-                        SliverPadding(
-                          padding: kPagePaddingInsets,
-                          sliver: SliverList(
-                            delegate: SliverChildBuilderDelegate(
-                              (context, index) {
-                                final client = _filteredClients[index];
-                                final isSelected =
-                                    _selectedClientIds.contains(client.id);
+                        ),
+                        if (_isLoading)
+                          const SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: Center(child: CircularProgressIndicator()),
+                          )
+                        else if (_filteredClients.isEmpty)
+                          SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: Center(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Icon(
+                                    CupertinoIcons.person_2,
+                                    size: 64,
+                                  ),
+                                  const SizedBox(height: kPagePadding),
+                                  Text(
+                                    "No clients yet",
+                                    style: TextStyle(
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodyLarge
+                                          ?.color
+                                          ?.withValues(alpha: 0.5),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        else
+                          SliverPadding(
+                            padding: kPagePaddingInsets,
+                            sliver: SliverList(
+                              delegate: SliverChildBuilderDelegate(
+                                (context, index) {
+                                  final client = _filteredClients[index];
+                                  final isSelected =
+                                      _selectedClientIds.contains(client.id);
 
-                                return InkWell(
-                                  onTap: () {
-                                    if (_isRangeSelectMode) {
-                                      // FIX: Calculate the range BEFORE overwriting _lastSelectedIndex
-                                      _selectRange(index);
-                                      _lastSelectedIndex = index;
-                                    } else if (_selectedClientIds.isEmpty) {
-                                      Navigator.of(context)
-                                          .push(
-                                            MaterialPageRoute(
-                                              builder: (context) =>
-                                                  SingleClientPage(
-                                                id: client.id!,
+                                  return InkWell(
+                                    onTap: () {
+                                      if (_isRangeSelectMode) {
+                                        // FIX: Calculate the range BEFORE overwriting _lastSelectedIndex
+                                        _selectRange(index);
+                                        _lastSelectedIndex = index;
+                                      } else if (_selectedClientIds.isEmpty) {
+                                        Navigator.of(context)
+                                            .push(
+                                              MaterialPageRoute(
+                                                builder: (context) =>
+                                                    SingleClientPage(
+                                                  id: client.id!,
+                                                ),
                                               ),
-                                            ),
-                                          )
-                                          .then((_) => _getClients());
-                                    } else {
+                                            )
+                                            .then((_) => _getClients());
+                                      } else {
+                                        setState(() {
+                                          if (isSelected) {
+                                            _selectedClientIds
+                                                .remove(client.id);
+                                          } else {
+                                            _selectedClientIds.add(client.id!);
+                                            _lastSelectedIndex = index;
+                                          }
+                                        });
+                                      }
+                                    },
+                                    onLongPress: () {
                                       setState(() {
                                         if (isSelected) {
                                           _selectedClientIds.remove(client.id);
@@ -507,102 +545,94 @@ class _ClientsPageState extends State<ClientsPage> {
                                           _lastSelectedIndex = index;
                                         }
                                       });
-                                    }
-                                  },
-                                  onLongPress: () {
-                                    setState(() {
-                                      if (isSelected) {
-                                        _selectedClientIds.remove(client.id);
-                                      } else {
-                                        _selectedClientIds.add(client.id!);
-                                        _lastSelectedIndex = index;
-                                      }
-                                    });
-                                  },
-                                  child: Card(
-                                    margin: const EdgeInsets.only(
-                                        bottom: kPagePadding / 2),
-                                    elevation: 0,
-                                    color: isSelected
-                                        ? kPrimaryColor.withValues(alpha: 0.1)
-                                        : Theme.of(context).cardColor,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius:
-                                          BorderRadius.circular(kBorderRadius),
-                                      side: isSelected
-                                          ? BorderSide(
-                                              color: kPrimaryColor, width: 2)
-                                          : BorderSide.none,
-                                    ),
-                                    child: Padding(
-                                      padding: const EdgeInsets.all(12.0),
-                                      child: Row(
-                                        children: [
-                                          CircleAvatar(
-                                            backgroundColor: kPrimaryColor
-                                                .withValues(alpha: 0.1),
-                                            child: Text(
-                                              client.firstName.isNotEmpty
-                                                  ? client.firstName[0]
-                                                      .toUpperCase()
-                                                  : "#",
-                                              style: TextStyle(
-                                                color: kPrimaryColor,
-                                                fontWeight: FontWeight.bold,
+                                    },
+                                    child: Card(
+                                      margin: const EdgeInsets.only(
+                                          bottom: kPagePadding / 2),
+                                      elevation: 0,
+                                      color: isSelected
+                                          ? kPrimaryColor.withValues(alpha: 0.1)
+                                          : Theme.of(context).cardColor,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(
+                                            kBorderRadius),
+                                        side: isSelected
+                                            ? BorderSide(
+                                                color: kPrimaryColor, width: 2)
+                                            : BorderSide.none,
+                                      ),
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(12.0),
+                                        child: Row(
+                                          children: [
+                                            CircleAvatar(
+                                              backgroundColor: kPrimaryColor
+                                                  .withValues(alpha: 0.1),
+                                              child: Text(
+                                                client.firstName.isNotEmpty
+                                                    ? client.firstName[0]
+                                                        .toUpperCase()
+                                                    : "#",
+                                                style: TextStyle(
+                                                  color: kPrimaryColor,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
                                               ),
                                             ),
-                                          ),
-                                          const SizedBox(width: kPagePadding),
-                                          Expanded(
-                                            child: Column(
+                                            const SizedBox(width: kPagePadding),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    client.fullName.isNotEmpty
+                                                        ? client.fullName
+                                                        : client.phoneNumber,
+                                                    style: const TextStyle(
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 4),
+                                                  Text(client.formattedPhone),
+                                                ],
+                                              ),
+                                            ),
+                                            Column(
                                               crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
+                                                  CrossAxisAlignment.end,
                                               children: [
                                                 Text(
-                                                  client.fullName.isNotEmpty
-                                                      ? client.fullName
-                                                      : client.phoneNumber,
-                                                  style: const TextStyle(
+                                                  "${client.noOfPurchases} Purchases",
+                                                  style: TextStyle(
                                                     fontWeight: FontWeight.bold,
+                                                    color: kPrimaryColor,
                                                   ),
                                                 ),
                                                 const SizedBox(height: 4),
-                                                Text(client.formattedPhone),
+                                                if (client.lastBought != null)
+                                                  Text(
+                                                      _lastActiveLabel(client)),
                                               ],
                                             ),
-                                          ),
-                                          Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.end,
-                                            children: [
-                                              Text(
-                                                "${client.noOfPurchases} Purchases",
-                                                style: TextStyle(
-                                                  fontWeight: FontWeight.bold,
-                                                  color: kPrimaryColor,
-                                                ),
-                                              ),
-                                              const SizedBox(height: 4),
-                                              if (client.lastBought != null)
-                                                Text(_lastActiveLabel(client)),
-                                            ],
-                                          ),
-                                          const SizedBox(width: 8),
-                                          const Icon(
-                                            CupertinoIcons.chevron_forward,
-                                            size: 16,
-                                          ),
-                                        ],
+                                            const SizedBox(width: 8),
+                                            const Icon(
+                                              CupertinoIcons.chevron_forward,
+                                              size: 16,
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                );
-                              },
-                              childCount: _filteredClients.length,
+                                  );
+                                },
+                                childCount: _filteredClients.length,
+                              ),
                             ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),

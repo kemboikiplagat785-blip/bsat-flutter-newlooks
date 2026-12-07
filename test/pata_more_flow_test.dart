@@ -10,6 +10,7 @@ import 'package:bsat/services/firebase_messaging_service.dart';
 import 'package:bsat/services/sqlite_service.dart';
 import 'package:bsat/services/lan/lan_messages.dart';
 import 'package:bsat/utils/constants.dart';
+import 'package:bsat/utils/repeat_purchase.dart';
 import 'package:bsat/utils/transaction_categories.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
@@ -209,6 +210,38 @@ void main() {
       expect(original['pataMoreDeviceName'], 'Phone B');
       expect(original['pataMoreTransport'], 'online');
       expect(original['pataMoreState'], isNull);
+      expect(h.ussdCalls, isEmpty);
+    });
+
+    test(
+        "Phone B's repeat purchase hold awaits its fee, not a Pata More "
+        'top-up', () async {
+      // A configured Second Attempt target is ignored: Phone B sent the fee.
+      await seedSecondAttemptReplyTargeting21();
+      final id = await seedOriginal();
+      final base = _confirmation(
+        from: 'Phone B',
+        jobId: _jobB,
+        transactionId: 'SJK1ABCD23',
+        resultStatus: TransactionStatuses.secondAttempt,
+      );
+
+      try {
+        await h.capture(() => handleRemoteMessage(RemoteMessage(
+              messageId: base.messageId,
+              data: {...base.data, 'requiredTopUp': 2, 'targetAmount': 22},
+            )));
+      } on AssertionError {
+        // processReply reaches Telephony, which is Android-only.
+      }
+
+      final original = await row(id);
+      expect(original['status'], TransactionStatuses.secondAttempt);
+      expect(original['awaitingTopUp'], 1);
+      expect(original['requiredTopUp'], 2);
+      expect(original['targetAmount'], 22);
+      expect(isRepeatPurchaseHold(original['ussdReply']?.toString()), isTrue);
+      expect(original['pataMoreJobId'], isNull);
       expect(h.ussdCalls, isEmpty);
     });
 

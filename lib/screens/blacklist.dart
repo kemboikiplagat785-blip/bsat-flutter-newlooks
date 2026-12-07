@@ -1,5 +1,7 @@
+import 'package:bsat/components/auto_hide_fab.dart';
 import 'package:bsat/components/dialogs/blacklist_entry.dart';
 import 'package:bsat/components/header.dart';
+import 'package:bsat/components/selection_app_bar.dart';
 import 'package:bsat/services/sqlite_service.dart';
 import 'package:bsat/utils/constants.dart';
 import 'package:flutter/material.dart';
@@ -20,7 +22,7 @@ class _BlacklistPageState extends State<BlacklistPage> {
 
   void getData() async {
     items = await _sqliteService.queryAll('blacklist');
-
+    if (!mounted) return;
     setState(() {});
   }
 
@@ -46,93 +48,153 @@ class _BlacklistPageState extends State<BlacklistPage> {
     await _sqliteService.deleteStuff(id, 'blacklist');
   }
 
+  /// Selection mode: long-press a number, then Select all and Delete.
+  bool _selecting = false;
+  final Set<int> _selected = {};
+
+  int? _idOf(Map<String, dynamic> item) =>
+      int.tryParse(item['id']?.toString() ?? '');
+
+  void _toggle(Map<String, dynamic> item) {
+    final id = _idOf(item);
+    if (id == null) return;
+    setState(() {
+      _selecting = true;
+      if (!_selected.remove(id)) _selected.add(id);
+    });
+  }
+
+  void _stopSelecting() => setState(() {
+        _selecting = false;
+        _selected.clear();
+      });
+
+  Future<void> _deleteSelected() async {
+    final ids = _selected.toList();
+    if (!await confirmDeleteSelected(context,
+        count: ids.length, what: 'numbers')) {
+      return;
+    }
+    for (final id in ids) {
+      await deleteNumber(id);
+    }
+    _stopSelecting();
+    getData();
+  }
+
+  Future<void> _refresh() async => getData();
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: SingleChildScrollView(
-        child: Column(
+    return PopScope(
+      // Back leaves selection mode first.
+      canPop: !_selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selecting) _stopSelecting();
+      },
+      child: Scaffold(
+        appBar: _selecting
+            ? SelectionAppBar(
+                selectedCount: _selected.length,
+                totalCount: items.length,
+                onClose: _stopSelecting,
+                onSelectAll: () => setState(() {
+                  _selected.addAll(items.map(_idOf).whereType<int>());
+                }),
+                onDeselectAll: () => setState(_selected.clear),
+                onDelete: _deleteSelected,
+              )
+            : null,
+        body: Column(
           children: [
-            header(context, 'Blacklst'),
+            if (!_selecting) header(context, 'Blacklist'),
             Padding(
               padding: kPagePaddingInsets,
               child: TextField(
-                // keyboardType: TextInputType.number,
                 decoration: InputDecoration(
                   hintText: 'Search numbers...',
-                  prefixIcon: Icon(Icons.search),
+                  prefixIcon: const Icon(Icons.search),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(kBorderRadius),
                     borderSide: BorderSide.none,
                   ),
                   filled: true,
                 ),
-                onChanged: (value) async {
-                  // smsList = await searchSms(value);
-                  // setState(() {
-                  //   //print(smsList.length);
-                  // });
-                  searchList(value);
-                },
+                onChanged: searchList,
               ),
             ),
-            Container(
-              padding: kPagePaddingInsets,
-              height: MediaQuery.of(context).size.height * 0.8,
-              child: ListView.builder(
-                itemCount: items.length,
-                itemBuilder: (context, index) {
-                  return ListTile(
-                    // title: Text(
-                    //   '${index + 1}',
-                    //   style: TextStyle(
-                    //       color: Theme.of(context).hintColor.withOpacity(.2)),
-                    // ),
-                    subtitle: Text('0${items[index]['number']}'),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          icon: Icon(Icons.copy_all,
-                              color: Theme.of(context).indicatorColor),
-                          onPressed: () async {
-                            await Clipboard.setData(
-                              ClipboardData(
-                                text: "0${items[index]['number']}",
-                              ),
-                            );
-                            if (!context.mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                    '0${items[index]['number']} copied to clipboard'),
-                              ),
-                            );
-                          },
-                        ),
-                        const SizedBox(width: kPagePadding / 2),
-                        IconButton(
-                          icon: Icon(Icons.delete, color: kErrorColor),
-                          onPressed: () async {
-                            deleteNumber(items[index]['id']).then(
-                              (value) => getData(),
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                  );
-                },
+            Expanded(
+              child: RefreshIndicator(
+                onRefresh: _refresh,
+                child: ListView.builder(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(
+                      kPagePadding, 0, kPagePadding, kPagePadding * 5),
+                  itemCount: items.length,
+                  itemBuilder: (context, index) {
+                    final item = items[index];
+                    final selected = _selected.contains(_idOf(item));
+                    return ListTile(
+                      onLongPress: () => _toggle(item),
+                      onTap: _selecting ? () => _toggle(item) : null,
+                      leading: _selecting
+                          ? Checkbox(
+                              value: selected,
+                              onChanged: (_) => _toggle(item),
+                            )
+                          : null,
+                      subtitle: Text('0${item['number']}'),
+                      trailing: _selecting
+                          ? null
+                          : Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: Icon(Icons.copy_all,
+                                      color: Theme.of(context).indicatorColor),
+                                  onPressed: () async {
+                                    await Clipboard.setData(
+                                      ClipboardData(text: "0${item['number']}"),
+                                    );
+                                    if (!context.mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                            '0${item['number']} copied to clipboard'),
+                                      ),
+                                    );
+                                  },
+                                ),
+                                const SizedBox(width: kPagePadding / 2),
+                                IconButton(
+                                  icon: const Icon(Icons.delete,
+                                      color: kErrorColor),
+                                  onPressed: () async {
+                                    deleteNumber(item['id']).then(
+                                      (value) => getData(),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                    );
+                  },
+                ),
               ),
             ),
-            const SizedBox(height: kPagePadding * 2),
           ],
         ),
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () {
-          showBlacklistEntryDialog(context).then((value) => getData());
-        },
-        child: Icon(Icons.add),
+        floatingActionButton: _selecting
+            ? null
+            : AutoHideFab(
+                child: FloatingActionButton(
+                  onPressed: () {
+                    showBlacklistEntryDialog(context)
+                        .then((value) => getData());
+                  },
+                  child: const Icon(Icons.add),
+                ),
+              ),
       ),
     );
   }

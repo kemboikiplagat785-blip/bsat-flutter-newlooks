@@ -245,6 +245,9 @@ class SQLiteService {
         // fee. Its sale is Pata Twice, never Successful (Confirmed), until
         // the user changes its category.
         'repeatFeePaid': 'INTEGER NOT NULL DEFAULT 0',
+        // The repeat fee the customer paid for this Pata Twice sale (KSh),
+        // for Business insights. Null when none was paid.
+        'repeatFeeAmount': 'INTEGER',
         // Phone B: when Phone A receipted this forwarded job's result. Until
         // then a confirmed result is sent to Phone A again.
         'forwardingConfirmationReceivedAt': 'INTEGER',
@@ -3006,14 +3009,22 @@ class SQLiteService {
         )
       ''');
 
+  /// Recorded as the status of a deleted transaction that was combined with
+  /// the customer's next payment (19 + 4 sold as 23): the sale has the other
+  /// payment's code, and this one's SMS shows as combined, never retried.
+  static const combinedTransactionStatus = 'combined';
+
   /// Deletes the transactions matching [where] (the user deleting them from
   /// History) and remembers each deleted M-PESA code, so Check transactions
   /// shows its SMS as deleted instead of unprocessed, and never retries
-  /// (re-buys) it. Returns the number of transactions deleted.
+  /// (re-buys) it. [recordStatus], when given, is recorded instead of each
+  /// row's status ([combinedTransactionStatus]). Returns the number of
+  /// transactions deleted.
   Future<int> deleteTransactionsWhere(
     String where,
-    List<dynamic> whereArgs,
-  ) async {
+    List<dynamic> whereArgs, {
+    String? recordStatus,
+  }) async {
     final db = await database;
     await _ensureDeletedTransactionsTable(db);
     return db.transaction((txn) async {
@@ -3035,7 +3046,7 @@ class SQLiteService {
             'transactionRowId': row['id'],
             'number': row['number']?.toString(),
             'amount': row['amount']?.toString(),
-            'status': row['status']?.toString(),
+            'status': recordStatus ?? row['status']?.toString(),
             'deletedAt': deletedAt,
           },
           conflictAlgorithm: ConflictAlgorithm.replace,
@@ -3283,10 +3294,16 @@ class SQLiteService {
   }
 
   /// The amounts in Pata More on [date], with how many transactions each has.
-  Future<List<({int amount, int count})>> pataMoreAmounts(String date) async {
+  Future<List<({int amount, int count})>> pataMoreAmounts(String date) =>
+      categoryAmounts(TransactionCategory.pataMore, date);
+
+  /// The amounts of [category]'s transactions on [date], with how many of
+  /// each: History's sub categories (Pata More, Pata Twice).
+  Future<List<({int amount, int count})>> categoryAmounts(
+      TransactionCategory category, String date) async {
     final rows = await rawQueryInput(
       'SELECT amount, COUNT(*) AS total FROM transactions '
-      'WHERE ${TransactionCategory.pataMore.onDate(date)} '
+      'WHERE ${category.onDate(date)} '
       'GROUP BY amount ORDER BY amount',
       [],
     );

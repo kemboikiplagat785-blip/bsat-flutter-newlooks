@@ -30,7 +30,8 @@ void main() {
     return id;
   }
 
-  Future<void> sale(int amount, String status, {int daysAgo = 0}) async {
+  Future<void> sale(int amount, String status,
+      {int daysAgo = 0, int? repeatFee}) async {
     final now = DateTime.now();
     final day = DateTime(now.year, now.month, now.day, 12)
         .subtract(Duration(days: daysAgo));
@@ -41,6 +42,7 @@ void main() {
       'ussdDialed': '*180*5*2*0712345678*2*1#',
       'date': getNormalDate(day),
       'timeStamp': day.millisecondsSinceEpoch,
+      'repeatFeeAmount': repeatFee,
     });
   }
 
@@ -115,18 +117,31 @@ void main() {
     expect(await BusinessStats.sales(1), isEmpty);
   });
 
-  test('Pata Twice airtime per window, today to 12 months', () async {
+  test('Pata Twice per bundle price, with the repeat fees paid', () async {
     await offer(20, '*180*5*2*n*2*1#');
+    await offer(55, '*180*5*2*n*6*1#');
+    await sale(20, TransactionStatuses.pataTwice, repeatFee: 1);
     await sale(20, TransactionStatuses.pataTwice);
-    await sale(20, TransactionStatuses.pataTwice, daysAgo: 10);
-    await sale(20, TransactionStatuses.pataTwice, daysAgo: 100);
-    await sale(20, TransactionStatuses.pataTwice, daysAgo: 300);
+    await sale(55, TransactionStatuses.pataTwice, repeatFee: 3);
     await sale(20, TransactionStatuses.doneConfirmed);
 
-    final totals = await BusinessStats.pataTwiceTotals();
-    expect([for (final t in totals) t.count], [1, 1, 2, 2, 3, 4]);
-    expect(totals.last.airtime, 80);
-    expect(totals.last.commissionMissed, 8);
+    final rows = BusinessStats.pataTwiceByBundle(await BusinessStats.sales(1));
+    expect([for (final r in rows) r.bundlePrice], [20, 55]);
+    expect(rows[0].totals.count, 2);
+    expect(rows[0].totals.airtime, 40);
+    expect(rows[0].totals.repeatFees, 1);
+    expect(rows[0].totals.commissionMissed, 4);
+    expect(rows[1].totals.repeatFees, 3);
+  });
+
+  test('a repeat fee is paid by the customer and is profit', () async {
+    await offer(20, '*180*5*2*n*2*1#');
+    await sale(20, TransactionStatuses.pataTwice, repeatFee: 2);
+
+    final totals = SalesTotals.of(await BusinessStats.sales(1));
+    expect(totals.paid, 22);
+    expect(totals.repeatFees, 2);
+    expect(totals.salesProfit, 2);
   });
 
   test('airtime bought at 90 per 100 earns 10% of the airtime used',

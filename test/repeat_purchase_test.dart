@@ -4,7 +4,9 @@
 // the customer adds the fee, or until midnight. Synthetic data only.
 import 'package:bsat/controllers/transaction_controller.dart';
 import 'package:bsat/services/payments.dart';
+import 'package:bsat/services/sms_sevice.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
+import 'package:bsat/services/sqlite_service.dart';
 import 'package:bsat/utils/constants.dart';
 import 'package:bsat/utils/repeat_purchase.dart';
 import 'package:bsat/utils/transaction_execution_safety.dart';
@@ -378,6 +380,164 @@ void main() {
           ));
 
       expect(dials, isEmpty);
+    });
+  });
+
+  group('forwarded from Phone A (this is Phone B)', () {
+    Future<void> receive(String code, int ksh, {bool feePaid = false}) => run(
+          () => controller.makeTransactionGivenSmsBody(
+            feePaid ? markRepeatFeePaid(_paid(code, ksh)) : _paid(code, ksh),
+            forwardingJobId: 'job-$code${feePaid ? '-paid' : ''}',
+            forwardingSenderDeviceName: 'Phone A',
+          ),
+        );
+
+    test('a repeat is held, and Phone A is told the fee to ask for', () async {
+      await seedSale();
+
+      await receive('SJK1REPT20', 20);
+
+      expect(dials, isEmpty, reason: 'not dialed');
+      final row = await rowFor('SJK1REPT20');
+      expect(row['status'], TransactionStatuses.secondAttempt);
+      expect(isRepeatPurchaseHold(row['ussdReply']?.toString()), isTrue);
+      expect(row['forwardingJobId'], 'job-SJK1REPT20');
+      expect(controller.replies, isEmpty,
+          reason: 'Phone A replies to the customer');
+      final report = (await (await h.db).query('forwardingConfirmations'))
+          .single;
+      expect(report['forwardingJobId'], 'job-SJK1REPT20');
+      expect(report['recipientDeviceName'], 'Phone A');
+      expect(report['resultStatus'], TransactionStatuses.secondAttempt);
+      expect(report['requiredTopUp'], 1);
+      expect(report['targetAmount'], 21);
+    });
+
+    test('the payment sent back with its fee paid is dialed', () async {
+      await seedSale();
+      await receive('SJK1REPT20', 20);
+
+      await receive('SJK1REPT20', 20, feePaid: true);
+
+      expect(dials, [20]);
+    });
+
+    test('a repeat of an offer without a fee is dialed', () async {
+      await (await h.db).update('ussdCodes', {'repeatFee': null},
+          where: 'id = ?', whereArgs: [offer20]);
+      await seedSale();
+
+      await receive('SJK1REPT20', 20);
+
+      expect(dials, [20]);
+    });
+  });
+
+  group('held by Phone B (this is Phone A)', () {
+    Future<int> seedForwardedHold({int hoursAgo = 0}) async =>
+        (await h.db).insert('transactions', {
+          'transactionId': 'SJK1REPT20',
+          'initialMessage': _paid('SJK1REPT20', 20),
+          'amount': 20,
+          'number': _number,
+          'source': 'JOHN DOE',
+          'canRetry': 0,
+          'status': TransactionStatuses.secondAttempt,
+          'ussdReply': repeatPurchaseHoldReply(amount: 20, fee: 1),
+          'awaitingTopUp': 1,
+          'requiredTopUp': 1,
+          'targetAmount': 21,
+          'forwardingJobId': 'job-old',
+          'forwardingSenderDeviceName': 'Phone A',
+          'forwardingRecipientDeviceName': 'Phone B',
+          'timeStamp': DateTime.now()
+              .subtract(Duration(hours: hoursAgo))
+              .millisecondsSinceEpoch,
+        });
+
+    test('the fee sends the payment back to Phone B, marked paid', () async {
+      await seedForwardedHold();
+
+      await pay('SJK1FEE001', 1);
+
+      expect(dials, isEmpty, reason: 'Phone B sells it');
+      final row = await rowFor('SJK1REPT20');
+      expect(isRepeatFeePaidMessage(row['initialMessage']?.toString()), isTrue);
+      expect(repeatFeeOfMessage(row['initialMessage']?.toString()), 1,
+          reason: 'Phone B records the fee with its sale');
+      expect(row['repeatFeePaid'], 1);
+      expect(row['awaitingTopUp'], 0);
+      expect(row['forwardingRecipientDeviceName'], 'Phone B');
+      expect(row['forwardingJobId'], isNot('job-old'),
+          reason: 'a new job: Phone B completed the old one');
+      expect(row['status'], isNot(TransactionStatuses.pataTwice),
+          reason: 'Pata Twice is the selling phone\'s category');
+    });
+
+    test('at midnight it goes back to Phone B, not dialed here', () async {
+      await seedForwardedHold(hoursAgo: 1);
+
+      await run(() => controller.autoScheduleFailedRecommendations(
+            repeatPurchasesOnly: true,
+          ));
+
+      expect(dials, isEmpty);
+      final row = await rowFor('SJK1REPT20');
+      expect(row['initialMessage'].toString(),
+          startsWith("Yesterday's transaction redone: "));
+      expect(row['repeatFeePaid'], isNot(1));
+    });
+
+    test("Phone B leaves its forwarded hold to Phone A at midnight", () async {
+      final id = await seedForwardedHold(hoursAgo: 1);
+      await (await h.db).update(
+          'transactions', {'forwardingRecipientDeviceName': null},
+          where: 'id = ?', whereArgs: [id]);
+
+      await run(() => controller.autoScheduleFailedRecommendations(
+            repeatPurchasesOnly: true,
+          ));
+
+      expect(dials, isEmpty);
+      expect((await rowFor('SJK1REPT20'))['status'],
+          TransactionStatuses.secondAttempt);
+    });
+  });
+
+  test('a payment combined with the next one is recorded as combined',
+      () async {
+    await pay('SJK1PART05', 5);
+    expect(dials, isEmpty, reason: 'no offer for 5');
+
+    await pay('SJK1PART15', 15);
+
+    expect(dials, [20], reason: '5 + 15 sold as 20');
+    final db = await h.db;
+    expect(
+        await db.query('transactions',
+            where: 'transactionId = ?', whereArgs: ['SJK1PART05']),
+        isEmpty);
+    final record = (await db.query('deletedTransactions',
+            where: 'transactionId = ?', whereArgs: ['SJK1PART05']))
+        .single;
+    expect(record['status'], SQLiteService.combinedTransactionStatus);
+  });
+
+  group('fee-paid mark', () {
+    test('carries the fee, and the payment still reads as before', () {
+      final marked = markRepeatFeePaid(_paid('SJK1REPT20', 20), fee: 2);
+      expect(isRepeatFeePaidMessage(marked), isTrue);
+      expect(repeatFeeOfMessage(marked), 2);
+      expect(markRepeatFeePaid(marked, fee: 2), marked);
+      expect(getAmount(marked), 20);
+      expect(getMpesaCode(marked), 'SJK1REPT20');
+      expect(extract9DigitNumber(marked), _number);
+    });
+
+    test('a mark without a fee is still a paid repeat', () {
+      final marked = markRepeatFeePaid(_paid('SJK1REPT20', 20));
+      expect(isRepeatFeePaidMessage(marked), isTrue);
+      expect(repeatFeeOfMessage(marked), isNull);
     });
   });
 

@@ -1,3 +1,5 @@
+import 'package:bsat/components/auto_hide_fab.dart';
+import 'package:bsat/components/selection_app_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:bsat/services/sqlite_service.dart';
 import 'package:bsat/utils/constants.dart';
@@ -145,54 +147,124 @@ class _CustomStatusesPageState extends State<CustomStatusesPage> {
     await _loadCodes();
   }
 
+  /// Selection mode: long-press a code, then Select all and Delete.
+  bool _selecting = false;
+  final Set<int> _selected = {};
+
+  void _toggle(int id) => setState(() {
+        _selecting = true;
+        if (!_selected.remove(id)) _selected.add(id);
+      });
+
+  void _stopSelecting() => setState(() {
+        _selecting = false;
+        _selected.clear();
+      });
+
+  Future<void> _deleteSelected() async {
+    final ids = _selected.toList();
+    if (!await confirmDeleteSelected(context,
+        count: ids.length, what: 'custom codes')) {
+      return;
+    }
+    for (final id in ids) {
+      await _sqliteService.deleteCustomCode(id);
+    }
+    _stopSelecting();
+    await _loadCodes();
+  }
+
   @override
   Widget build(BuildContext context) {
+    return PopScope(
+      // Back leaves selection mode first.
+      canPop: !_selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selecting) _stopSelecting();
+      },
+      child: _buildPage(context),
+    );
+  }
+
+  Widget _buildPage(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Custom Codes'),
-        actions: [
-          IconButton(
-            onPressed: () => _showEditor(),
-            icon: const Icon(Icons.add),
-            tooltip: 'Add',
-          ),
-        ],
-      ),
+      appBar: _selecting
+          ? SelectionAppBar(
+              selectedCount: _selected.length,
+              totalCount: _codes.length,
+              onClose: _stopSelecting,
+              onSelectAll: () => setState(() {
+                _selected.addAll(_codes.map((c) => c['id']).whereType<int>());
+              }),
+              onDeselectAll: () => setState(_selected.clear),
+              onDelete: _deleteSelected,
+            )
+          : AppBar(
+              title: const Text('Custom Codes'),
+              actions: [
+                IconButton(
+                  onPressed: () => _showEditor(),
+                  icon: const Icon(Icons.add),
+                  tooltip: 'Add',
+                ),
+              ],
+            ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _codes.isEmpty
               ? const Center(child: Text('No custom codes yet'))
-              : ListView.separated(
-                  itemCount: _codes.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1),
-                  itemBuilder: (context, index) {
-                    final item = _codes[index];
-                    return ListTile(
-                      title: Text((item['pattern'] ?? '').toString()),
-                      subtitle: Text(
-                        'Status: ${(item['transactionStatus'] ?? '').toString()}'
-                        ' • ${((item['isCaseSensitive'] ?? 0) == 1) ? "Case-sensitive" : "Case-insensitive"}',
-                      ),
-                      trailing: Wrap(
-                        spacing: 6,
-                        children: [
-                          IconButton(
-                            icon: const Icon(Icons.edit),
-                            onPressed: () => _showEditor(item: item),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.delete),
-                            onPressed: () => _deleteCode(item['id'] as int),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
+              : RefreshIndicator(
+                  onRefresh: _loadCodes,
+                  child: ListView.separated(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.only(bottom: kPagePadding * 5),
+                    itemCount: _codes.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (context, index) {
+                      final item = _codes[index];
+                      final id = item['id'] as int;
+                      return ListTile(
+                        onLongPress: () => _toggle(id),
+                        onTap: _selecting ? () => _toggle(id) : null,
+                        leading: _selecting
+                            ? Checkbox(
+                                value: _selected.contains(id),
+                                onChanged: (_) => _toggle(id),
+                              )
+                            : null,
+                        title: Text((item['pattern'] ?? '').toString()),
+                        subtitle: Text(
+                          'Status: ${(item['transactionStatus'] ?? '').toString()}'
+                          ' • ${((item['isCaseSensitive'] ?? 0) == 1) ? "Case-sensitive" : "Case-insensitive"}',
+                        ),
+                        trailing: _selecting
+                            ? null
+                            : Wrap(
+                                spacing: 6,
+                                children: [
+                                  IconButton(
+                                    icon: const Icon(Icons.edit),
+                                    onPressed: () => _showEditor(item: item),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.delete),
+                                    onPressed: () =>
+                                        _deleteCode(item['id'] as int),
+                                  ),
+                                ],
+                              ),
+                      );
+                    },
+                  ),
                 ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => _showEditor(),
-        child: const Icon(Icons.add),
-      ),
+      floatingActionButton: _selecting
+          ? null
+          : AutoHideFab(
+              child: FloatingActionButton(
+                onPressed: () => _showEditor(),
+                child: const Icon(Icons.add),
+              ),
+            ),
     );
   }
 }

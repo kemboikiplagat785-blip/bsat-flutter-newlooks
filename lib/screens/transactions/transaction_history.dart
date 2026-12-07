@@ -77,8 +77,8 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
       _pataMoreCount = 0,
       _pataTwiceCount = 0;
 
-  /// Pata More's sub categories: its amounts on the selected date, and the one
-  /// chosen (null for all of them).
+  /// The sub categories of Pata More or Pata Twice (whichever is shown):
+  /// their amounts on the selected date, and the one chosen (null for all).
   List<({int amount, int count})> _pataMoreAmounts = [];
   int? _pataMoreAmount;
 
@@ -139,7 +139,10 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
       count(TransactionCategory.offerChanged),
       count(TransactionCategory.pataTwice),
     ]);
-    final pataMoreAmounts = await databaseHelper.pataMoreAmounts(dateStr);
+    final subCategory = _subCategory;
+    final pataMoreAmounts = subCategory == null
+        ? <({int amount, int count})>[]
+        : await databaseHelper.categoryAmounts(subCategory, dateStr);
 
     if (!mounted) return;
     final chosenAmountIsGone = _pataMoreAmount != null &&
@@ -211,6 +214,14 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
     ];
   }
 
+  /// The category History is filtered to when it has sub categories by
+  /// amount (Pata More, Pata Twice); null otherwise.
+  TransactionCategory? get _subCategory => switch (_statusFilter) {
+        TransactionStatuses.pataMore => TransactionCategory.pataMore,
+        TransactionStatuses.pataTwice => TransactionCategory.pataTwice,
+        _ => null,
+      };
+
   Widget _buildPataMoreAmounts() {
     Widget chip(String label, int? amount) => Padding(
           padding: const EdgeInsets.only(right: kPagePadding / 2),
@@ -232,7 +243,7 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
       ),
       child: Row(
         children: [
-          chip('All ($_pataMoreCount)', null),
+          chip('All (${_categoryCounts[_subCategory] ?? 0})', null),
           for (final entry in _pataMoreAmounts)
             chip('Ksh ${entry.amount} (${entry.count})', entry.amount),
         ],
@@ -247,9 +258,8 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
       if (category != null) {
         // The transactions the category's count covers: its statuses, on
         // the selected date.
-        final pataMoreAmount = category == TransactionCategory.pataMore
-            ? _pataMoreAmount
-            : null;
+        final pataMoreAmount =
+            category == _subCategory ? _pataMoreAmount : null;
         newItems = await databaseHelper.queryCustom(
           'transactions',
           '(${category.where}) AND date = ?'
@@ -443,8 +453,8 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
             ),
             // Search Bar with Debounce
             Padding(
-              padding: const EdgeInsets.fromLTRB(
-                  kPagePadding, 12, kPagePadding, 14),
+              padding:
+                  const EdgeInsets.fromLTRB(kPagePadding, 12, kPagePadding, 14),
               child: TextField(
                 controller: _searchBarController,
                 textInputAction: TextInputAction.search,
@@ -480,114 +490,121 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
             ),
             // Tool Buttons (Exact original UI)
             _buildToolButtons(),
-            if (_statusFilter == TransactionStatuses.pataMore)
-              _buildPataMoreAmounts(),
+            if (_subCategory != null) _buildPataMoreAmounts(),
             // Action Text Buttons
             _buildOptionLinks(),
             // The List (Optimized)
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.only(right: 4),
-                child: RawScrollbar(
-                  controller: _scrollController,
-                  thumbVisibility: true,
-                  interactive: true,
-                  thickness: 6,
-                  radius: const Radius.circular(12),
-                  thumbColor: kPrimaryColor.withValues(alpha: 0.7),
-                  child: PagedListView<int, dynamic>.separated(
-                    pagingController: _pagingController,
-                    scrollController: _scrollController,
-                    padding: const EdgeInsets.fromLTRB(
-                        kPagePadding, 4, kPagePadding - 4, 32),
-                    separatorBuilder: (_, index) => const SizedBox.shrink(),
-                    builderDelegate: PagedChildBuilderDelegate<dynamic>(
-                      itemBuilder: (context, transaction, index) {
-                        final id = transaction['id'] as int;
-                        final isSelected = _selectedTransactionIds.contains(id);
-                        return RepaintBoundary(
-                          // Performance Fix: Stops unnecessary UI repainting
-                          child: GestureDetector(
-                            onLongPress: () => setState(() {
-                              _selectionMode = true;
-                              _selectedTransactionIds.add(id);
-                              _isRangeSelectMode = false;
-                              _lastSelectedVisibleIndex = index;
-                            }),
-                            onTap: () {
-                              if (_selectionMode) {
-                                setState(() {
-                                  if (_isRangeSelectMode) {
-                                    _selectRangeByVisibleIndex(index);
-                                  } else {
-                                    isSelected
-                                        ? _selectedTransactionIds.remove(id)
-                                        : _selectedTransactionIds.add(id);
-                                    _lastSelectedVisibleIndex = index;
-                                  }
-                                  if (_selectedTransactionIds.isEmpty) {
-                                    _clearSelectionState();
-                                  }
-                                });
-                              }
-                            },
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: isSelected
-                                    ? kIndigoColor.withValues(alpha: 0.16)
-                                    : null,
-                                borderRadius: BorderRadius.circular(18),
-                              ),
-                              child: Row(
-                                children: [
-                                  if (_selectionMode)
-                                    Checkbox(
-                                        value: isSelected,
-                                        onChanged: (checked) {
-                                          setState(() {
-                                            checked == true
-                                                ? _selectedTransactionIds
-                                                    .add(id)
-                                                : _selectedTransactionIds
-                                                    .remove(id);
-                                            if (checked == true) {
-                                              _lastSelectedVisibleIndex = index;
-                                            }
-                                            if (_selectedTransactionIds
-                                                .isEmpty) {
-                                              _clearSelectionState();
-                                            }
-                                          });
-                                        }),
-                                  Expanded(
-                                    child: transactionListItem(
-                                        context,
-                                        transaction['number'],
-                                        transaction['amount'],
-                                        transaction['status'],
-                                        transaction['ussdReply'],
-                                        transaction['date'],
-                                        transaction['time'],
-                                        transaction['id'],
-                                        transaction['ussdDialed'],
-                                        transaction['source'],
-                                        transaction['simSubId'],
-                                        transaction['canRetry'] ?? 0,
-                                        selectionMode: _selectionMode,
-                                        transaction["ussdReply"],
-                                        destinationDeviceName: transaction[
-                                                'forwardingRecipientDeviceName']
-                                            ?.toString(),
-                                        transactionId:
-                                            transaction['transactionId']
-                                                ?.toString()),
-                                  ),
-                                ],
+                child: RefreshIndicator(
+                  onRefresh: () async {
+                    await _getCounts();
+                    _pagingController.refresh();
+                  },
+                  child: RawScrollbar(
+                    controller: _scrollController,
+                    thumbVisibility: true,
+                    interactive: true,
+                    thickness: 6,
+                    radius: const Radius.circular(12),
+                    thumbColor: kPrimaryColor.withValues(alpha: 0.7),
+                    child: PagedListView<int, dynamic>.separated(
+                      pagingController: _pagingController,
+                      scrollController: _scrollController,
+                      padding: const EdgeInsets.fromLTRB(
+                          kPagePadding, 4, kPagePadding - 4, 32),
+                      separatorBuilder: (_, index) => const SizedBox.shrink(),
+                      builderDelegate: PagedChildBuilderDelegate<dynamic>(
+                        itemBuilder: (context, transaction, index) {
+                          final id = transaction['id'] as int;
+                          final isSelected =
+                              _selectedTransactionIds.contains(id);
+                          return RepaintBoundary(
+                            // Performance Fix: Stops unnecessary UI repainting
+                            child: GestureDetector(
+                              onLongPress: () => setState(() {
+                                _selectionMode = true;
+                                _selectedTransactionIds.add(id);
+                                _isRangeSelectMode = false;
+                                _lastSelectedVisibleIndex = index;
+                              }),
+                              onTap: () {
+                                if (_selectionMode) {
+                                  setState(() {
+                                    if (_isRangeSelectMode) {
+                                      _selectRangeByVisibleIndex(index);
+                                    } else {
+                                      isSelected
+                                          ? _selectedTransactionIds.remove(id)
+                                          : _selectedTransactionIds.add(id);
+                                      _lastSelectedVisibleIndex = index;
+                                    }
+                                    if (_selectedTransactionIds.isEmpty) {
+                                      _clearSelectionState();
+                                    }
+                                  });
+                                }
+                              },
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: isSelected
+                                      ? kIndigoColor.withValues(alpha: 0.16)
+                                      : null,
+                                  borderRadius: BorderRadius.circular(18),
+                                ),
+                                child: Row(
+                                  children: [
+                                    if (_selectionMode)
+                                      Checkbox(
+                                          value: isSelected,
+                                          onChanged: (checked) {
+                                            setState(() {
+                                              checked == true
+                                                  ? _selectedTransactionIds
+                                                      .add(id)
+                                                  : _selectedTransactionIds
+                                                      .remove(id);
+                                              if (checked == true) {
+                                                _lastSelectedVisibleIndex =
+                                                    index;
+                                              }
+                                              if (_selectedTransactionIds
+                                                  .isEmpty) {
+                                                _clearSelectionState();
+                                              }
+                                            });
+                                          }),
+                                    Expanded(
+                                      child: transactionListItem(
+                                          context,
+                                          transaction['number'],
+                                          transaction['amount'],
+                                          transaction['status'],
+                                          transaction['ussdReply'],
+                                          transaction['date'],
+                                          transaction['time'],
+                                          transaction['id'],
+                                          transaction['ussdDialed'],
+                                          transaction['source'],
+                                          transaction['simSubId'],
+                                          transaction['canRetry'] ?? 0,
+                                          selectionMode: _selectionMode,
+                                          transaction["ussdReply"],
+                                          destinationDeviceName: transaction[
+                                                  'forwardingRecipientDeviceName']
+                                              ?.toString(),
+                                          transactionId:
+                                              transaction['transactionId']
+                                                  ?.toString()),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),
@@ -805,9 +822,8 @@ class _TransactionHistoryPageState extends State<TransactionHistoryPage> {
     reloadForNewDate();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-          content:
-              Text('Forwarded $forwarded transaction(s). '
-                  'Failed $failed. Skipped $skipped.')),
+          content: Text('Forwarded $forwarded transaction(s). '
+              'Failed $failed. Skipped $skipped.')),
     );
   }
 

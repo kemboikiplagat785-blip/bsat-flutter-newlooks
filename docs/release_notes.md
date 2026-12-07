@@ -4,6 +4,41 @@ Changes since the new-look app (4.2.23+12), newest first.
 
 ---
 
+## 4.2.62+12 (7 Dec 2026)
+
+Install this version on both paired phones: Phone B now checks forwarded payments for repeat purchases.
+
+### Changed
+- **Repeat purchases forwarded to Phone B wait for the repeat fee.** Before, Phone B sold the bundle at once and Second Attempt was skipped. Now:
+  1. Phone B sees that the customer already bought this bundle today. It keeps the payment as Second Attempt and tells Phone A the fee.
+  2. Phone A puts the transaction in Second Attempt and asks the customer for the fee.
+  3. When the customer pays, Phone A sends the payment back to the same Phone B. Phone B sells the bundle and moves its Second Attempt to Pata Twice. Phone A shows Forwarded (Successful).
+  - With no repeat fee set, Phone B sells it straight away as Pata Twice.
+  - If the customer never pays, Phone A sends it to Phone B at midnight to be sold, once.
+- **Pata Twice in Business Insights follows the period you pick at the top** (day, week, month or year). It shows each bundle price (20, 55 and every other \*180\* bundle) with:
+  - the number of sales
+  - the airtime used
+  - the commission not paid
+  - the repeat fees customers paid
+  - a total row
+- **Repeat fees count as profit.** They appear as *Repeat fees* in the profit summary.
+- **Pata Twice in History has sub categories by amount,** like Pata More.
+
+### New
+- **Yellow cards in Check transactions.** A payment combined with another of the customer's (19 + 4 sold as 23) now has a yellow border and a note, instead of red. It is not an error and is never retried.
+- **Select all and delete** in Blacklist and Custom statuses: long-press an item to start. Clients has an *All* button. Forwarding rules and the whitelist have *Delete all*.
+- **Pull down to refresh** on the Dashboard, History, Check transactions, Clients, Offers, Replies, Tasks, Paired devices, Blacklist, Custom statuses and Forwarding rules.
+
+### Improved
+- **Nothing is hidden behind the phone's navigation keys** on any screen, dialog or bottom sheet.
+- **The + button moves out of the way.** It slides away when you scroll down a long list and comes back when you scroll up.
+
+### Fixed
+- **A combined payment could be bought again.** After 19 + 4 was sold as 23, the 19's SMS showed as unprocessed (red) in Check transactions, and auto-retry could buy it again.
+- **A repeat fee paid by M-Pesa SMS could leave the purchase unsold.** BSAT could mistake the sale for the same payment arriving twice, so the transaction stayed in Second Attempt.
+
+---
+
 ## 4.2.61+12 (7 Dec 2026)
 
 ### Changed

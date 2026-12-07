@@ -10,6 +10,7 @@ import 'package:another_telephony/telephony.dart';
 
 import '../components/chip_input_field.dart';
 import '../components/header.dart';
+import '../components/selection_app_bar.dart';
 import '../services/sqlite_service.dart';
 import '../utils/constants.dart';
 
@@ -34,11 +35,9 @@ class _ForwardSmsPageState extends State<ForwardSmsPage> {
 
   int _dialSim = -1;
 
-
   List<Map<String, dynamic>> _forwards = [];
 
   String _error = "";
-
 
   // void _processWhitelist() {
   //   // if (text.length >= 9 && text.length <= 13) {
@@ -138,343 +137,397 @@ class _ForwardSmsPageState extends State<ForwardSmsPage> {
     _getData();
   }
 
+  /// Deletes every forwarding rule, after asking.
+  Future<void> _deleteAllForwards() async {
+    if (!await confirmDeleteSelected(context,
+        count: _forwards.length, what: 'forwarding rules')) {
+      return;
+    }
+    await _sqliteService.deleteWhere('forwarded', '1 = 1', []);
+    _getData();
+  }
+
+  /// Deletes every whitelisted number, after asking.
+  Future<void> _deleteAllWhitelisted() async {
+    if (!await confirmDeleteSelected(context,
+        count: _whitelistedNumbers.length, what: 'whitelisted numbers')) {
+      return;
+    }
+    await _sqliteService.deleteWhere('processText', '1 = 1', []);
+    _getData();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SingleChildScrollView(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.start,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            header(context, 'Forward/Process Texts'),
-            Padding(
-              padding: kPagePaddingInsets,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Forward MPESA messages.',
-                      ),
-                      SizedBox(height: kPagePadding / 3),
-                      InkWell(
-                        onTap: () {
-                          // Add your onPressed code here!
-                          showDialog(
-                            context: context,
-                            builder: (context) {
-                              return AlertDialog(
-                                title: Text("How it works"),
-                                content: SingleChildScrollView(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                          "Forwarding helps you share the load of processing MPESA transactions between two phones. For example, you can have one phone that receives all MPESA messages and forwards only those with certain amounts to another phone that processes them. This is useful if you have multiple offers to run on different phones or if you want to separate simple and advanced USSDs."),
-                                      SizedBox(height: kPagePadding),
-                                      Text(
-                                          "1. The receiving phone must have BSAT installed."),
-                                      SizedBox(height: kPagePadding),
-                                      Text(
-                                          "2. Set up forwarding rules below. By clicking +"),
-                                      SizedBox(height: kPagePadding / 2),
-                                      Padding(
-                                        padding: kPagePaddingInsets / 2,
-                                        child: Text(
-                                            "\ta. Enter all the amounts you want to be processed by the receiving phone."),
-                                      ),
-                                      SizedBox(height: kPagePadding / 2),
-                                      Padding(
-                                        padding: kPagePaddingInsets / 2,
-                                        child: Text(
-                                            "\tb. Enter the phone number of the SIM card in the receiving phone."),
-                                      ),
-                                      SizedBox(height: kPagePadding / 2),
-                                      // Text(
-                                      //   "3. Set up and have the number (on this phone) that will send the message whitelisted in order for the message to be processed."),
-                                      // SizedBox(height: kPagePadding / 2),
-                                      // Text("\tc. "),
-                                    ],
-                                  ),
+      body: RefreshIndicator(
+        onRefresh: () async => _getData(),
+        child: _buildBody(context),
+      ),
+    );
+  }
+
+  Widget _buildBody(BuildContext context) {
+    return SingleChildScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          header(context, 'Forward/Process Texts'),
+          Padding(
+            padding: kPagePaddingInsets,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Forward MPESA messages.',
+                    ),
+                    SizedBox(height: kPagePadding / 3),
+                    InkWell(
+                      onTap: () {
+                        // Add your onPressed code here!
+                        showDialog(
+                          context: context,
+                          builder: (context) {
+                            return AlertDialog(
+                              title: Text("How it works"),
+                              content: SingleChildScrollView(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                        "Forwarding helps you share the load of processing MPESA transactions between two phones. For example, you can have one phone that receives all MPESA messages and forwards only those with certain amounts to another phone that processes them. This is useful if you have multiple offers to run on different phones or if you want to separate simple and advanced USSDs."),
+                                    SizedBox(height: kPagePadding),
+                                    Text(
+                                        "1. The receiving phone must have BSAT installed."),
+                                    SizedBox(height: kPagePadding),
+                                    Text(
+                                        "2. Set up forwarding rules below. By clicking +"),
+                                    SizedBox(height: kPagePadding / 2),
+                                    Padding(
+                                      padding: kPagePaddingInsets / 2,
+                                      child: Text(
+                                          "\ta. Enter all the amounts you want to be processed by the receiving phone."),
+                                    ),
+                                    SizedBox(height: kPagePadding / 2),
+                                    Padding(
+                                      padding: kPagePaddingInsets / 2,
+                                      child: Text(
+                                          "\tb. Enter the phone number of the SIM card in the receiving phone."),
+                                    ),
+                                    SizedBox(height: kPagePadding / 2),
+                                    // Text(
+                                    //   "3. Set up and have the number (on this phone) that will send the message whitelisted in order for the message to be processed."),
+                                    // SizedBox(height: kPagePadding / 2),
+                                    // Text("\tc. "),
+                                  ],
                                 ),
-                                actions: [
-                                  TextButton(
-                                    onPressed: () {
-                                      Navigator.pop(context);
-                                    },
-                                    child: Text("Got it"),
-                                  ),
-                                ],
-                              );
-                            },
-                          );
-                        },
-                        child: Text(
-                          'ⓘ How it works',
-                          style: TextStyle(
-                            color: kPrimaryColor,
-                            fontWeight: FontWeight.bold,
-                          ),
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () {
+                                    Navigator.pop(context);
+                                  },
+                                  child: Text("Got it"),
+                                ),
+                              ],
+                            );
+                          },
+                        );
+                      },
+                      child: Text(
+                        'ⓘ How it works',
+                        style: TextStyle(
+                          color: kPrimaryColor,
+                          fontWeight: FontWeight.bold,
                         ),
                       ),
-                    ],
-                  ),
-                  SizedBox(height: kPagePadding),
-                  Container(
-                    padding: kPagePaddingInsets,
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).cardColor,
-                      borderRadius: BorderRadius.circular(kBorderRadius),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Column(
-                          children: [
-                            Text("Forward messages for specific amounts"),
-                            SizedBox(height: kPagePadding / 2),
-                            ...(_forwards.map((forward) {
-                              bool isPaused = (forward['paused'] ?? 0) == 1;
-                              return Padding(
-                                padding:
-                                    const EdgeInsets.only(bottom: kPagePadding),
-                                child: Container(
-                                  padding: kPagePaddingInsets,
-                                  decoration: BoxDecoration(
-                                    color: Theme.of(context).cardColor,
-                                    borderRadius: BorderRadius.circular(
-                                      kBorderRadius / 2,
-                                    ),
-                                    border: isPaused
-                                        ? Border.all(
-                                            color: Colors.orange, width: 2)
-                                        : null,
+                  ],
+                ),
+                SizedBox(height: kPagePadding),
+                Container(
+                  padding: kPagePaddingInsets,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).cardColor,
+                    borderRadius: BorderRadius.circular(kBorderRadius),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Column(
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Flexible(
+                                child: Text(
+                                    "Forward messages for specific amounts"),
+                              ),
+                              if (_forwards.length > 1)
+                                TextButton.icon(
+                                  onPressed: _deleteAllForwards,
+                                  icon: const Icon(Icons.delete_sweep,
+                                      color: kErrorColor),
+                                  label: const Text('Delete all',
+                                      style: TextStyle(color: kErrorColor)),
+                                ),
+                            ],
+                          ),
+                          SizedBox(height: kPagePadding / 2),
+                          ...(_forwards.map((forward) {
+                            bool isPaused = (forward['paused'] ?? 0) == 1;
+                            return Padding(
+                              padding:
+                                  const EdgeInsets.only(bottom: kPagePadding),
+                              child: Container(
+                                padding: kPagePaddingInsets,
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context).cardColor,
+                                  borderRadius: BorderRadius.circular(
+                                    kBorderRadius / 2,
                                   ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        "To: ${forward['numberToReceive']}",
-                                        style: TextStyle(
-                                            fontWeight: FontWeight.bold),
-                                      ),
-                                      SizedBox(height: 4),
-                                      Text(
-                                        "Amounts: ${jsonDecode(forward['amounts']).join(', ')}",
-                                        style:
-                                            TextStyle(color: Colors.grey[600]),
-                                      ),
-                                      if (isPaused)
-                                        Padding(
-                                          padding:
-                                              const EdgeInsets.only(top: 4.0),
-                                          child: Text(
-                                            "PAUSED",
-                                            style: TextStyle(
-                                                color: Colors.orange,
-                                                fontWeight: FontWeight.bold,
-                                                fontSize: 12),
-                                          ),
+                                  border: isPaused
+                                      ? Border.all(
+                                          color: Colors.orange, width: 2)
+                                      : null,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      "To: ${forward['numberToReceive']}",
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.bold),
+                                    ),
+                                    SizedBox(height: 4),
+                                    Text(
+                                      "Amounts: ${jsonDecode(forward['amounts']).join(', ')}",
+                                      style: TextStyle(color: Colors.grey[600]),
+                                    ),
+                                    if (isPaused)
+                                      Padding(
+                                        padding:
+                                            const EdgeInsets.only(top: 4.0),
+                                        child: Text(
+                                          "PAUSED",
+                                          style: TextStyle(
+                                              color: Colors.orange,
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 12),
                                         ),
-                                      SizedBox(height: kPagePadding / 2),
-                                      Divider(),
-                                      Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.end,
-                                        children: [
-                                          // Edit Button
-                                          IconButton(
-                                            icon: Icon(CupertinoIcons.pencil,
-                                                color: kPrimaryColor),
-                                            tooltip: 'Edit',
-                                            onPressed: () async {
-                                              await showForwardingDialog(
-                                                context,
-                                                id: forward['id'],
-                                              );
-                                              _getData();
-                                            },
+                                      ),
+                                    SizedBox(height: kPagePadding / 2),
+                                    Divider(),
+                                    Row(
+                                      mainAxisAlignment: MainAxisAlignment.end,
+                                      children: [
+                                        // Edit Button
+                                        IconButton(
+                                          icon: Icon(CupertinoIcons.pencil,
+                                              color: kPrimaryColor),
+                                          tooltip: 'Edit',
+                                          onPressed: () async {
+                                            await showForwardingDialog(
+                                              context,
+                                              id: forward['id'],
+                                            );
+                                            _getData();
+                                          },
+                                        ),
+                                        // Pause/Resume Button
+                                        IconButton(
+                                          icon: Icon(
+                                            isPaused
+                                                ? CupertinoIcons.play_circle
+                                                : CupertinoIcons.pause_circle,
+                                            color: isPaused
+                                                ? Colors.green
+                                                : Colors.orange,
                                           ),
-                                          // Pause/Resume Button
-                                          IconButton(
-                                            icon: Icon(
-                                              isPaused
-                                                  ? CupertinoIcons.play_circle
-                                                  : CupertinoIcons.pause_circle,
-                                              color: isPaused
-                                                  ? Colors.green
-                                                  : Colors.orange,
-                                            ),
-                                            tooltip:
-                                                isPaused ? 'Resume' : 'Pause',
-                                            onPressed: () async {
-                                              try {
-                                                await _sqliteService
-                                                    .updateStuff(
-                                                  {'paused': isPaused ? 0 : 1},
-                                                  'id = ?',
-                                                  [forward['id']],
-                                                  'forwarded',
-                                                );
-                                              } catch (e) {
-                                                debugPrint(
-                                                    "Error updating paused state: $e");
-                                              }
-                                              _getData();
-                                              if (!context.mounted) return;
-                                              ScaffoldMessenger.of(context)
-                                                  .showSnackBar(
-                                                SnackBar(
-                                                    content: Text(isPaused
-                                                        ? "Resumed"
-                                                        : "Paused")),
-                                              );
-                                            },
-                                          ),
-                                          // Delete Button
-                                          IconButton(
-                                            icon: Icon(Icons.delete,
-                                                color: kErrorColor),
-                                            tooltip: 'Delete',
-                                            onPressed: () async {
-                                              bool delete =
-                                                  await showConfirmDeleteDialog(
-                                                        context,
-                                                        title: 'Warning',
-                                                        message:
-                                                            'Are you sure you want to delete this forwarding rule?',
-                                                      ) ??
-                                                      false;
-
-                                              if (!delete || !context.mounted) {
-                                                return;
-                                              }
-                                              showLoadingDialog(context);
-                                              await _sqliteService.deleteWhere(
-                                                'forwarded',
+                                          tooltip:
+                                              isPaused ? 'Resume' : 'Pause',
+                                          onPressed: () async {
+                                            try {
+                                              await _sqliteService.updateStuff(
+                                                {'paused': isPaused ? 0 : 1},
                                                 'id = ?',
                                                 [forward['id']],
+                                                'forwarded',
                                               );
-                                              _getData();
-                                              if (context.mounted) {
-                                                Navigator.pop(context);
-                                              }
-                                            },
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
+                                            } catch (e) {
+                                              debugPrint(
+                                                  "Error updating paused state: $e");
+                                            }
+                                            _getData();
+                                            if (!context.mounted) return;
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              SnackBar(
+                                                  content: Text(isPaused
+                                                      ? "Resumed"
+                                                      : "Paused")),
+                                            );
+                                          },
+                                        ),
+                                        // Delete Button
+                                        IconButton(
+                                          icon: Icon(Icons.delete,
+                                              color: kErrorColor),
+                                          tooltip: 'Delete',
+                                          onPressed: () async {
+                                            bool delete =
+                                                await showConfirmDeleteDialog(
+                                                      context,
+                                                      title: 'Warning',
+                                                      message:
+                                                          'Are you sure you want to delete this forwarding rule?',
+                                                    ) ??
+                                                    false;
+
+                                            if (!delete || !context.mounted) {
+                                              return;
+                                            }
+                                            showLoadingDialog(context);
+                                            await _sqliteService.deleteWhere(
+                                              'forwarded',
+                                              'id = ?',
+                                              [forward['id']],
+                                            );
+                                            _getData();
+                                            if (context.mounted) {
+                                              Navigator.pop(context);
+                                            }
+                                          },
+                                        ),
+                                      ],
+                                    ),
+                                  ],
                                 ),
-                              );
-                            }).toList())
-                          ],
-                        ),
-                        InkWell(
-                          onTap: () {
-                            showForwardingDialog(context);
-                          },
-                          child: Center(
-                            child: Padding(
-                              padding: kPagePaddingInsets,
-                              child: Center(
-                                child: Icon(CupertinoIcons.add_circled),
                               ),
+                            );
+                          }).toList())
+                        ],
+                      ),
+                      InkWell(
+                        onTap: () {
+                          showForwardingDialog(context);
+                        },
+                        child: Center(
+                          child: Padding(
+                            padding: kPagePaddingInsets,
+                            child: Center(
+                              child: Icon(CupertinoIcons.add_circled),
                             ),
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                  SizedBox(height: kPagePadding),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Whitelist',
-                      ),
-                      SizedBox(height: kPagePadding / 3),
-                      GestureDetector(
-                        onTap: () {
-                          // Add your onPressed code here!
-                          showDialog(
-                            context: context,
-                            builder: (context) {
-                              return AlertDialog(
-                                title: Text("How it works"),
-                                content: SingleChildScrollView(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                          "Set up this phone to process messages from certain numbers as legitimate MPESA messages."),
-                                    ],
-                                  ),
-                                ),
-                                actions: [
-                                  TextButton(
-                                    onPressed: () {
-                                      Navigator.pop(context);
-                                    },
-                                    child: Text("Got it"),
-                                  ),
-                                ],
-                              );
-                            },
-                          );
-                        },
-                        child: Text(
-                          'ⓘ How it works',
-                          style: TextStyle(
-                            color: kPrimaryColor,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
                       ),
                     ],
                   ),
-                  SizedBox(height: kPagePadding),
-                  Container(
-                    padding: kPagePaddingInsets,
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).cardColor,
-                      borderRadius: BorderRadius.circular(kBorderRadius),
+                ),
+                SizedBox(height: kPagePadding),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Whitelist',
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text("Numbers that can forward messages to me:"),
-                        SizedBox(height: kPagePadding / 3),
-                        ChipInputField(
-                          chips: _whitelistedNumbers,
-                          controller: _whitelistedNumberTextController,
-                          onAddChip: () {
-                            setState(() {
-                              _addToWhitelistedDB();
-                            });
+                    SizedBox(height: kPagePadding / 3),
+                    GestureDetector(
+                      onTap: () {
+                        // Add your onPressed code here!
+                        showDialog(
+                          context: context,
+                          builder: (context) {
+                            return AlertDialog(
+                              title: Text("How it works"),
+                              content: SingleChildScrollView(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                        "Set up this phone to process messages from certain numbers as legitimate MPESA messages."),
+                                  ],
+                                ),
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () {
+                                    Navigator.pop(context);
+                                  },
+                                  child: Text("Got it"),
+                                ),
+                              ],
+                            );
                           },
-                          onRemoveChip: (chip) {
-                            // _whitelistedNumbers.remove(int.parse(chip));
-                            _removeFromWhitelistDB(chip);
-                          },
-                          keyboardType: TextInputType.number,
-                          spacing: kPagePadding / 3,
-                          borderRadius: kBorderRadius,
-                          addIconColor: kPrimaryColor,
-                        )
-                      ],
+                        );
+                      },
+                      child: Text(
+                        'ⓘ How it works',
+                        style: TextStyle(
+                          color: kPrimaryColor,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                     ),
+                  ],
+                ),
+                SizedBox(height: kPagePadding),
+                Container(
+                  padding: kPagePaddingInsets,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).cardColor,
+                    borderRadius: BorderRadius.circular(kBorderRadius),
                   ),
-                ],
-              ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Flexible(
+                            child: Text(
+                                "Numbers that can forward messages to me:"),
+                          ),
+                          if (_whitelistedNumbers.length > 1)
+                            TextButton.icon(
+                              onPressed: _deleteAllWhitelisted,
+                              icon: const Icon(Icons.delete_sweep,
+                                  color: kErrorColor),
+                              label: const Text('Delete all',
+                                  style: TextStyle(color: kErrorColor)),
+                            ),
+                        ],
+                      ),
+                      SizedBox(height: kPagePadding / 3),
+                      ChipInputField(
+                        chips: _whitelistedNumbers,
+                        controller: _whitelistedNumberTextController,
+                        onAddChip: () {
+                          setState(() {
+                            _addToWhitelistedDB();
+                          });
+                        },
+                        onRemoveChip: (chip) {
+                          // _whitelistedNumbers.remove(int.parse(chip));
+                          _removeFromWhitelistDB(chip);
+                        },
+                        keyboardType: TextInputType.number,
+                        spacing: kPagePadding / 3,
+                        borderRadius: kBorderRadius,
+                        addIconColor: kPrimaryColor,
+                      )
+                    ],
+                  ),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

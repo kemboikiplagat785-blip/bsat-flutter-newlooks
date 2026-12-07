@@ -1,3 +1,4 @@
+import 'package:bsat/components/auto_hide_fab.dart';
 import 'package:bsat/components/card_with_number.dart';
 import 'package:bsat/components/dialogs/choose_sim.dart';
 import 'package:bsat/components/dialogs/confirm_delete_dialog.dart';
@@ -536,187 +537,191 @@ class _OffersPageState extends State<OffersPage> {
       },
       child: Scaffold(
         body: SafeArea(
-          child: CustomScrollView(
-            slivers: [
-              SliverToBoxAdapter(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.start,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // -------------------------------------------------------------
-                    // SELECTION BAR
-                    // -------------------------------------------------------------
+          child: RefreshIndicator(
+            onRefresh: getAllUSSDCodes,
+            child: CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // -------------------------------------------------------------
+                      // SELECTION BAR
+                      // -------------------------------------------------------------
 
-                    if (_selectionMode)
-                      Container(
-                        padding: kPagePaddingInsets,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.only(
-                            bottomLeft: Radius.circular(
-                              kBorderRadius,
+                      if (_selectionMode)
+                        Container(
+                          padding: kPagePaddingInsets,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.only(
+                              bottomLeft: Radius.circular(
+                                kBorderRadius,
+                              ),
+                              bottomRight: Radius.circular(
+                                kBorderRadius,
+                              ),
                             ),
-                            bottomRight: Radius.circular(
-                              kBorderRadius,
-                            ),
+                            color: Theme.of(context).cardColor,
                           ),
-                          color: Theme.of(context).cardColor,
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            // Select all
-                            IconButton(
-                              icon: Icon(
-                                _selectedTransactionIds.length ==
-                                        ussdCodes
-                                            .map((e) => e['id'])
-                                            .toSet()
-                                            .length
-                                    ? Icons.check_box
-                                    : Icons.check_box_outline_blank,
-                              ),
-                              onPressed: () {
-                                setState(() {
-                                  final ids = ussdCodes
-                                      .map(
-                                        (code) => code['id'] as int,
-                                      )
-                                      .toSet();
-
-                                  if (_selectedTransactionIds.length ==
-                                      ids.length) {
-                                    _selectedTransactionIds.clear();
-                                    _selectionMode = false;
-                                  } else {
-                                    _selectedTransactionIds
-                                      ..clear()
-                                      ..addAll(ids);
-                                  }
-                                });
-                              },
-                            ),
-
-                            // Delete selected
-                            IconButton(
-                              icon: const Icon(
-                                CupertinoIcons.delete,
-                              ),
-                              onPressed: () async {
-                                final bool isConfirmed =
-                                    await showConfirmDeleteDialog(
-                                          context,
-                                          title: "Delete",
-                                          message:
-                                              "Are you sure you want to delete the selected offers?",
-                                        ) ??
-                                        false;
-
-                                if (!isConfirmed) return;
-
-                                final ids =
-                                    Set<int>.from(_selectedTransactionIds);
-
-                                for (final id in ids) {
-                                  await _sqliteService.deleteWhere(
-                                    'ussdCodeVariants',
-                                    'ussdCodeId = ?',
-                                    [id],
-                                  );
-
-                                  await _sqliteService.deleteStuff(
-                                    id,
-                                    'ussdCodes',
-                                  );
-                                }
-
-                                if (context.mounted) {
-                                  showSuccessDialog(
-                                    context,
-                                    text: 'Deleted offers successfully',
-                                  );
-
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              // Select all
+                              IconButton(
+                                icon: Icon(
+                                  _selectedTransactionIds.length ==
+                                          ussdCodes
+                                              .map((e) => e['id'])
+                                              .toSet()
+                                              .length
+                                      ? Icons.check_box
+                                      : Icons.check_box_outline_blank,
+                                ),
+                                onPressed: () {
                                   setState(() {
-                                    _selectionMode = false;
-                                    _selectedTransactionIds.clear();
-                                  });
-                                }
+                                    final ids = ussdCodes
+                                        .map(
+                                          (code) => code['id'] as int,
+                                        )
+                                        .toSet();
 
-                                await getAllUSSDCodes();
-                              },
-                            ),
-                          ],
+                                    if (_selectedTransactionIds.length ==
+                                        ids.length) {
+                                      _selectedTransactionIds.clear();
+                                      _selectionMode = false;
+                                    } else {
+                                      _selectedTransactionIds
+                                        ..clear()
+                                        ..addAll(ids);
+                                    }
+                                  });
+                                },
+                              ),
+
+                              // Delete selected
+                              IconButton(
+                                icon: const Icon(
+                                  CupertinoIcons.delete,
+                                ),
+                                onPressed: () async {
+                                  final bool isConfirmed =
+                                      await showConfirmDeleteDialog(
+                                            context,
+                                            title: "Delete",
+                                            message:
+                                                "Are you sure you want to delete the selected offers?",
+                                          ) ??
+                                          false;
+
+                                  if (!isConfirmed) return;
+
+                                  final ids =
+                                      Set<int>.from(_selectedTransactionIds);
+
+                                  for (final id in ids) {
+                                    await _sqliteService.deleteWhere(
+                                      'ussdCodeVariants',
+                                      'ussdCodeId = ?',
+                                      [id],
+                                    );
+
+                                    await _sqliteService.deleteStuff(
+                                      id,
+                                      'ussdCodes',
+                                    );
+                                  }
+
+                                  if (context.mounted) {
+                                    showSuccessDialog(
+                                      context,
+                                      text: 'Deleted offers successfully',
+                                    );
+
+                                    setState(() {
+                                      _selectionMode = false;
+                                      _selectedTransactionIds.clear();
+                                    });
+                                  }
+
+                                  await getAllUSSDCodes();
+                                },
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        header(
+                          context,
+                          'My Offers',
                         ),
-                      )
-                    else
-                      header(
-                        context,
-                        'My Offers',
+
+                      const SizedBox(
+                        height: kPagePadding / 2,
                       ),
 
-                    const SizedBox(
-                      height: kPagePadding / 2,
-                    ),
+                      // -------------------------------------------------------------
+                      // TOP BAR
+                      // -------------------------------------------------------------
 
-                    // -------------------------------------------------------------
-                    // TOP BAR
-                    // -------------------------------------------------------------
-
-                    Padding(
-                      padding: const EdgeInsets.all(8.0),
-                      child: _topBar(),
-                    ),
-
-                    // -------------------------------------------------------------
-                    // EMPTY / SEARCH
-                    // -------------------------------------------------------------
-
-                    if (ussdCodes.isEmpty)
                       Padding(
-                        padding: kPagePaddingInsets,
-                        child: GestureDetector(
-                          onTap: () {
-                            makeOfferTutorialDialog(context);
-                          },
-                          child: Container(
-                            padding: kPagePaddingInsets,
-                            decoration: BoxDecoration(
-                              color: Theme.of(context).cardColor,
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  CupertinoIcons.question_square,
-                                  color: Theme.of(context).indicatorColor,
-                                ),
-                                SizedBox(
-                                  width: kPagePadding / 4,
-                                ),
-                                const Text(
-                                  'How to make an offer',
-                                ),
-                              ],
+                        padding: const EdgeInsets.all(8.0),
+                        child: _topBar(),
+                      ),
+
+                      // -------------------------------------------------------------
+                      // EMPTY / SEARCH
+                      // -------------------------------------------------------------
+
+                      if (ussdCodes.isEmpty)
+                        Padding(
+                          padding: kPagePaddingInsets,
+                          child: GestureDetector(
+                            onTap: () {
+                              makeOfferTutorialDialog(context);
+                            },
+                            child: Container(
+                              padding: kPagePaddingInsets,
+                              decoration: BoxDecoration(
+                                color: Theme.of(context).cardColor,
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    CupertinoIcons.question_square,
+                                    color: Theme.of(context).indicatorColor,
+                                  ),
+                                  SizedBox(
+                                    width: kPagePadding / 4,
+                                  ),
+                                  const Text(
+                                    'How to make an offer',
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                      )
-                    else
-                      _searchBar(),
-                  ],
+                        )
+                      else
+                        _searchBar(),
+                    ],
+                  ),
                 ),
-              ),
 
-              // ---------------------------------------------------------------
-              // OFFER LIST
-              // ---------------------------------------------------------------
+                // ---------------------------------------------------------------
+                // OFFER LIST
+                // ---------------------------------------------------------------
 
-              if (ussdCodes.isNotEmpty) _offerListSliver(),
+                if (ussdCodes.isNotEmpty) _offerListSliver(),
 
-              const SliverToBoxAdapter(
-                child: SizedBox(
-                  height: kPagePadding * 2,
+                const SliverToBoxAdapter(
+                  child: SizedBox(
+                    height: kPagePadding * 2,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
 
@@ -724,38 +729,40 @@ class _OffersPageState extends State<OffersPage> {
         // ADD OFFER
         // ---------------------------------------------------------------------
 
-        floatingActionButton: FloatingActionButton(
-          onPressed: () {
-            Navigator.of(context)
-                .push(
-                  PageRouteBuilder(
-                    pageBuilder: (
-                      context,
-                      animation,
-                      secondaryAnimation,
-                    ) =>
-                        const EditOfferPage(),
-                    transitionsBuilder: (
-                      context,
-                      animation,
-                      secondaryAnimation,
-                      child,
-                    ) {
-                      return CupertinoPageTransition(
-                        primaryRouteAnimation: animation,
-                        secondaryRouteAnimation: secondaryAnimation,
-                        linearTransition: true,
-                        child: child,
-                      );
-                    },
-                  ),
-                )
-                .then(
-                  (_) => getAllUSSDCodes(),
-                );
-          },
-          child: const Icon(
-            CupertinoIcons.plus,
+        floatingActionButton: AutoHideFab(
+          child: FloatingActionButton(
+            onPressed: () {
+              Navigator.of(context)
+                  .push(
+                    PageRouteBuilder(
+                      pageBuilder: (
+                        context,
+                        animation,
+                        secondaryAnimation,
+                      ) =>
+                          const EditOfferPage(),
+                      transitionsBuilder: (
+                        context,
+                        animation,
+                        secondaryAnimation,
+                        child,
+                      ) {
+                        return CupertinoPageTransition(
+                          primaryRouteAnimation: animation,
+                          secondaryRouteAnimation: secondaryAnimation,
+                          linearTransition: true,
+                          child: child,
+                        );
+                      },
+                    ),
+                  )
+                  .then(
+                    (_) => getAllUSSDCodes(),
+                  );
+            },
+            child: const Icon(
+              CupertinoIcons.plus,
+            ),
           ),
         ),
       ),

@@ -30,7 +30,6 @@ class _StatisticsPageState extends State<StatisticsPage> {
   List<AirtimeRate> _rates = const [];
   List<NewClient> _newClients = const [];
   int _previousNewClients = 0;
-  List<SalesTotals> _pataTwice = const [];
   bool _loading = true;
   int _request = 0;
 
@@ -47,7 +46,6 @@ class _StatisticsPageState extends State<StatisticsPage> {
     final sales = await BusinessStats.salesOf(period);
     final rates = await BusinessStats.purchaseRates();
     final newClients = await BusinessStats.newClientsOf(period);
-    final pataTwice = await BusinessStats.pataTwiceTotals();
     // A newer period was picked while this one loaded.
     if (!mounted || request != _request) return;
     setState(() {
@@ -56,7 +54,6 @@ class _StatisticsPageState extends State<StatisticsPage> {
       _rates = rates;
       _newClients = newClients.current;
       _previousNewClients = newClients.previous;
-      _pataTwice = pataTwice;
       _loading = false;
     });
   }
@@ -110,7 +107,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
             ),
             _CommissionSection(
                 period: period, buckets: buckets, totals: totals),
-            _PataTwiceSection(totals: _pataTwice),
+            _PataTwiceSection(period: period, sales: _sales),
             _ExtraSection(period: period, buckets: buckets, totals: totals),
             _ProfitSection(
               period: period,
@@ -309,6 +306,10 @@ class _ProfitHero extends StatelessWidget {
                   _plus(),
                   _part('Sold above price', totals.extra),
                   _plus(),
+                  if (totals.repeatFees > 0) ...[
+                    _part('Repeat fees', totals.repeatFees),
+                    _plus(),
+                  ],
                   if (rateSet)
                     _part('Airtime rate', totals.rateProfit)
                   else
@@ -604,70 +605,92 @@ class _CommissionSection extends StatelessWidget {
 }
 
 /// Pata Twice: bundles sold again to customers Safaricom had already
-/// recommended that day. The airtime goes out, the commission does not
-/// come in. Over fixed windows, whatever period is picked above.
+/// recommended that day. The airtime goes out, the commission does not come
+/// in, and the customer may have paid a repeat fee. For the period picked
+/// above, per bundle price (20, 55, ...), with the total.
 class _PataTwiceSection extends StatelessWidget {
-  const _PataTwiceSection({required this.totals});
+  const _PataTwiceSection({required this.period, required this.sales});
 
-  /// One per [BusinessStats.pataTwiceWindows].
-  final List<SalesTotals> totals;
+  final Period period;
+
+  /// The period's sales (all of them; the Pata Twice ones are picked here).
+  final List<Sale> sales;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     const color = kIndigoColor;
-    final bold = theme.textTheme.bodyMedium?.copyWith(
-      fontWeight: FontWeight.w700,
-    );
+    final body = theme.textTheme.bodyMedium;
+    final bold = body?.copyWith(fontWeight: FontWeight.w700);
     final head = theme.textTheme.bodySmall?.copyWith(
       color: theme.hintColor,
       fontWeight: FontWeight.w600,
     );
-    final windows = BusinessStats.pataTwiceWindows;
-    Widget cell(String text, TextStyle? style, {bool start = false}) =>
-        Padding(
+    final rows = BusinessStats.pataTwiceByBundle(sales);
+    final total = SalesTotals.sum(rows.map((row) => row.totals));
+    Widget cell(String text, TextStyle? style, {bool start = false}) => Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Text(text,
               style: style, textAlign: start ? TextAlign.start : TextAlign.end),
         );
+    TableRow line(String label, SalesTotals t, {bool isTotal = false}) =>
+        TableRow(
+          decoration: isTotal
+              ? BoxDecoration(
+                  border: Border(top: BorderSide(color: theme.dividerColor)))
+              : null,
+          children: [
+            cell(label, isTotal ? bold : body, start: true),
+            cell('${t.count}', isTotal ? bold : body),
+            cell(ksh(t.airtime), bold?.copyWith(color: color)),
+            cell(
+                ksh(t.commissionMissed, decimals: true), isTotal ? bold : body),
+            cell(ksh(t.repeatFees),
+                (isTotal ? bold : body)?.copyWith(color: Colors.green)),
+          ],
+        );
     return InsightSection(
       title: 'Pata Twice',
-      subtitle: 'Sold again to customers already recommended that day: '
-          'the airtime is used, but Safaricom pays no commission',
+      subtitle: 'Sold again to customers already recommended that day '
+          '(${_periodLabel(period)}): the airtime is used, Safaricom pays no '
+          'commission, and the customer may pay a repeat fee',
       icon: Icons.repeat_on_rounded,
       color: color,
-      child: totals.length != windows.length
-          ? Text('No Pata Twice sales yet',
-              style: theme.textTheme.bodyMedium
-                  ?.copyWith(color: theme.hintColor))
+      child: rows.isEmpty
+          ? Text('No Pata Twice sales in this period',
+              style: body?.copyWith(color: theme.hintColor))
           : Table(
               columnWidths: const {
-                0: FlexColumnWidth(1.3),
+                0: FlexColumnWidth(1.1),
                 1: FlexColumnWidth(0.8),
                 2: FlexColumnWidth(1.2),
                 3: FlexColumnWidth(1.3),
+                4: FlexColumnWidth(1.2),
               },
               children: [
                 TableRow(children: [
-                  cell('Period', head, start: true),
+                  cell('Bundle', head, start: true),
                   cell('Sales', head),
-                  cell('Airtime used', head),
-                  cell('No commission', head),
+                  cell('Airtime', head),
+                  cell('No comm.', head),
+                  cell('Repeat fees', head),
                 ]),
-                for (var i = 0; i < windows.length; i++)
-                  TableRow(children: [
-                    cell(windows[i].$1, theme.textTheme.bodyMedium,
-                        start: true),
-                    cell('${totals[i].count}', theme.textTheme.bodyMedium),
-                    cell(ksh(totals[i].airtime), bold?.copyWith(color: color)),
-                    cell(ksh(totals[i].commissionMissed, decimals: true),
-                        theme.textTheme.bodyMedium),
-                  ]),
+                for (final row in rows)
+                  line('Ksh ${row.bundlePrice}', row.totals),
+                if (rows.length > 1) line('Total', total, isTotal: true),
               ],
             ),
     );
   }
 }
+
+/// "today", "these 7 days", ... for the section subtitles.
+String _periodLabel(Period period) => switch (period.timeframe) {
+      Timeframe.day => period.isCurrent ? 'today' : 'this day',
+      Timeframe.week => 'these 7 days',
+      Timeframe.month => 'these 30 days',
+      Timeframe.year => 'these 12 months',
+    };
 
 class _ExtraSection extends StatelessWidget {
   const _ExtraSection(

@@ -1,6 +1,7 @@
 // Check transactions cards: which are green, what message and number they
 // show for masked SMS, and when they auto-retry.
 import 'package:another_telephony/telephony.dart';
+import 'package:bsat/services/sqlite_service.dart';
 import 'package:bsat/services/unprocessed_sms_retry.dart';
 import 'package:bsat/utils/constants.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -188,6 +189,74 @@ void main() {
       expect(item.deleted, isFalse);
       expect(item.unmatched, isFalse);
       expect(item.successful, isTrue);
+    });
+  });
+
+  group('combined with another payment', () {
+    UnprocessedSmsItem withRecord(String status) => UnprocessedSmsItem(
+          sms: SmsMessage.fromMap(
+            {
+              'address': 'MPESA',
+              'body': _plain,
+              'date': '${_arrived.millisecondsSinceEpoch}',
+            },
+            [SmsColumn.ADDRESS, SmsColumn.BODY, SmsColumn.DATE],
+          ),
+          code: 'SJK1ABC234',
+          transaction: null,
+          deletedTransaction: {
+            'transactionId': 'SJK1ABC234',
+            'transactionRowId': 7,
+            'status': status,
+            'amount': '19',
+            'deletedAt': DateTime(2026, 11, 15).millisecondsSinceEpoch,
+          },
+        );
+
+    test('folded into the combined sale: combined, never auto-retried', () {
+      final item = withRecord(SQLiteService.combinedTransactionStatus);
+      expect(item.combined, isTrue);
+      expect(item.unmatched, isFalse);
+      expect(item.autoRetryAt, isNull);
+    });
+
+    test('deleted by the user is not combined', () {
+      expect(withRecord(TransactionStatuses.error).combined, isFalse);
+    });
+
+    test('a waiting payment that was topped up is combined', () {
+      final tx = {
+        ..._tx(TransactionStatuses.unavailableOffer, _plain),
+        'topUpTransactionId': 'SJK1TOPUP4',
+      };
+      final item = _item(_plain, transaction: tx);
+      expect(item.combined, isTrue);
+      expect(item.autoRetryAt, isNull);
+    });
+
+    test('a part of a top-up is combined', () {
+      final tx = {
+        ..._tx(TransactionStatuses.unavailableOffer, _plain),
+        'ussdReply': 'Top-up part SJK1ABC234: Ksh 2 added',
+      };
+      expect(_item(_plain, transaction: tx).combined, isTrue);
+    });
+
+    test('once the combined purchase succeeds it is green, not yellow', () {
+      final tx = {
+        ..._tx(TransactionStatuses.doneConfirmed, _plain),
+        'topUpTransactionId': 'SJK1TOPUP4',
+      };
+      final item = _item(_plain, transaction: tx);
+      expect(item.combined, isFalse);
+      expect(item.successful, isTrue);
+    });
+
+    test('a plain failure is not combined', () {
+      expect(
+          _item(_plain, transaction: _tx(TransactionStatuses.error, _plain))
+              .combined,
+          isFalse);
     });
   });
 

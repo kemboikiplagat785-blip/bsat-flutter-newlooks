@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:developer' as developer;
 
 import 'package:bsat/controllers/transaction_controller.dart';
+import 'package:bsat/utils/repeat_purchase.dart';
 import 'package:bsat/utils/top_up.dart';
 import 'package:bsat/main.dart';
 import 'package:bsat/screens/online_management/paired_devices.dart';
@@ -2018,6 +2019,19 @@ Future<void> handleForwardedSmsAcknowledgement(
   // Phone B stayed on Second Attempt (no alternative code): this job is not
   // confirmed; Phone A replies to the customer and may wait for a top-up.
   final isSecondAttempt = resultStatus == TransactionStatuses.secondAttempt;
+  // Phone B holds it as a repeat purchase (the customer already bought this
+  // bundle today): it sent the repeat fee to ask for. This phone asks the
+  // customer, and once the fee is paid sends the payment back to Phone B to
+  // be sold (Pata Twice there, Forwarded (Successful) here).
+  final repeatFee =
+      int.tryParse(message.data['requiredTopUp']?.toString() ?? '');
+  final repeatTarget =
+      int.tryParse(message.data['targetAmount']?.toString() ?? '');
+  final isRepeatHold = isSecondAttempt &&
+      repeatFee != null &&
+      repeatFee > 0 &&
+      repeatTarget != null &&
+      repeatTarget > repeatFee;
   // Phone B sold it without commission (Pata Twice on Phone B): on this
   // phone it is Forwarded (Successful), like any job Phone B sold.
   var awaitingTopUp = false;
@@ -2047,31 +2061,39 @@ Future<void> handleForwardedSmsAcknowledgement(
         int.tryParse(sourceTransaction['amount']?.toString() ?? '') ?? 0;
     unavailableAmount = amount;
     final controller = TransactionController();
-    // A Second Attempt target comes only from its own reply.
-    final storedTargetOfferId = isSecondAttempt
-        ? null
-        : int.tryParse(sourceTransaction['targetOfferId']?.toString() ?? '');
-    final configuredTarget = storedTargetOfferId != null
-        ? (
-            id: storedTargetOfferId,
-            amount: await controller.getOfferAmountById(storedTargetOfferId),
-          )
-        : await controller.findConfiguredTopUpTarget(resultStatus, amount);
-    resolvedTargetOfferId = configuredTarget?.id ?? storedTargetOfferId;
-    final resolvedTargetAmount = configuredTarget?.amount;
-    final requiredAmount = calculateRequiredTopUp(amount, resolvedTargetAmount);
-    final hasReply = await controller.hasConfiguredReplyFor(
-      resultStatus,
-      amount,
-    );
-    if (requiredAmount != null && hasReply) {
+    if (isRepeatHold) {
+      // The fee Phone B asked for, not a configured top-up target.
       awaitingTopUp = true;
-      targetAmount = resolvedTargetAmount;
-      requiredTopUp = requiredAmount;
-    } else if (isSecondAttempt) {
-      // No target offer: the customer adds whatever the operator asked
-      // for, and the sum is forwarded as a new amount.
-      awaitingTopUp = true;
+      requiredTopUp = repeatFee;
+      targetAmount = repeatTarget;
+    } else {
+      // A Second Attempt target comes only from its own reply.
+      final storedTargetOfferId = isSecondAttempt
+          ? null
+          : int.tryParse(sourceTransaction['targetOfferId']?.toString() ?? '');
+      final configuredTarget = storedTargetOfferId != null
+          ? (
+              id: storedTargetOfferId,
+              amount: await controller.getOfferAmountById(storedTargetOfferId),
+            )
+          : await controller.findConfiguredTopUpTarget(resultStatus, amount);
+      resolvedTargetOfferId = configuredTarget?.id ?? storedTargetOfferId;
+      final resolvedTargetAmount = configuredTarget?.amount;
+      final requiredAmount =
+          calculateRequiredTopUp(amount, resolvedTargetAmount);
+      final hasReply = await controller.hasConfiguredReplyFor(
+        resultStatus,
+        amount,
+      );
+      if (requiredAmount != null && hasReply) {
+        awaitingTopUp = true;
+        targetAmount = resolvedTargetAmount;
+        requiredTopUp = requiredAmount;
+      } else if (isSecondAttempt) {
+        // No target offer: the customer adds whatever the operator asked
+        // for, and the sum is forwarded as a new amount.
+        awaitingTopUp = true;
+      }
     }
 
     unavailableNumber =
@@ -2099,9 +2121,15 @@ Future<void> handleForwardedSmsAcknowledgement(
       'requiredTopUp': requiredTopUp,
       'targetAmount': targetAmount,
       if (resolvedTargetOfferId != null) 'targetOfferId': resolvedTargetOfferId,
+      // Found by the fee payment, which sends the payment back to Phone B.
+      if (isRepeatHold)
+        'ussdReply': repeatPurchaseHoldReply(
+          amount: unavailableAmount,
+          fee: repeatFee,
+        ),
       // The top-up is forwarded as a new job; remember this one so Phone B
       // can be told when the combined amount completes.
-      if (isSecondAttempt) ...{
+      if (isSecondAttempt && !isRepeatHold) ...{
         'pataMoreJobId': forwardingJobId,
         'pataMoreDeviceName':
             sourceTransaction['forwardingRecipientDeviceName'],

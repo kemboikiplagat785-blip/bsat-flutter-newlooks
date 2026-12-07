@@ -55,6 +55,23 @@ class UnprocessedSmsItem {
   /// Not processed: no transaction, and none deleted from History.
   bool get unmatched => transaction == null && deletedTransaction == null;
 
+  /// The payment was combined with another of the customer's payments into
+  /// one purchase (19 + 4 sold as 23), and that purchase has not gone
+  /// through (then the card is green): its own transaction was folded into
+  /// the purchase, or it waits for or added to another payment. Not an
+  /// error, and never retried (the yellow cards).
+  bool get combined {
+    if (deleted) {
+      return deletedTransaction!['status'] ==
+          SQLiteService.combinedTransactionStatus;
+    }
+    final tx = transaction;
+    if (tx == null || successful) return false;
+    final topUp = (tx['topUpTransactionId'] ?? '').toString().trim();
+    final reply = (tx['ussdReply'] ?? '').toString().toUpperCase();
+    return topUp.isNotEmpty || reply.contains('TOP-UP PART');
+  }
+
   /// When the transaction was deleted from History, if it was.
   DateTime? get deletedAt {
     if (!deleted) return null;
@@ -247,10 +264,12 @@ class UnprocessedSmsRetry {
         columns: [
           'id',
           'transactionId',
+          'topUpTransactionId',
           'number',
           'amount',
           'status',
           'initialMessage',
+          'ussdReply',
         ],
         orderBy: 'id ASC',
       );

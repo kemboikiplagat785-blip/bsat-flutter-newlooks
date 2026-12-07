@@ -319,8 +319,7 @@ class _PairedDevicesState extends State<PairedDevices> {
         .then((response) async {
       if (response['success']) {
         final data = response['data'];
-        final refreshed =
-            await SQLiteService().refreshWhitelistedDevices(data);
+        final refreshed = await SQLiteService().refreshWhitelistedDevices(data);
         return refreshed ??
             await SQLiteService().queryAll('whitelistedDevices');
       } else {
@@ -352,7 +351,8 @@ class _PairedDevicesState extends State<PairedDevices> {
     final names = <String>{
       for (final device in forwardingDevices)
         device['device_name']?.toString() ?? '',
-      for (final device in pairedDevices) device['device_name']?.toString() ?? '',
+      for (final device in pairedDevices)
+        device['device_name']?.toString() ?? '',
       for (final peer in _lanPairings) peer.deviceName,
     }..remove('');
     _lanPeers = {
@@ -566,99 +566,105 @@ class _PairedDevicesState extends State<PairedDevices> {
         if (!didPop && _selectingDevices) _exitDeviceSelection();
       },
       child: Scaffold(
-      body: CustomScrollView(
-        slivers: [
-          // Modern Header
-          SliverAppBar(
-            expandedHeight: 120,
-            floating: true,
-            pinned: true,
-            elevation: 0,
-            backgroundColor: theme.colorScheme.surface,
-            flexibleSpace: FlexibleSpaceBar(
-              titlePadding:
-                  const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-              title: Text(
-                "Paired Devices & Forwarding",
-                style: TextStyle(
-                  color: theme.colorScheme.onSurface,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.5,
+        body: RefreshIndicator(
+          onRefresh: getData,
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              // Modern Header
+              SliverAppBar(
+                expandedHeight: 120,
+                floating: true,
+                pinned: true,
+                elevation: 0,
+                backgroundColor: theme.colorScheme.surface,
+                flexibleSpace: FlexibleSpaceBar(
+                  titlePadding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                  title: Text(
+                    "Paired Devices & Forwarding",
+                    style: TextStyle(
+                      color: theme.colorScheme.onSurface,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.5,
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ),
 
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const SizedBox(height: kPagePadding),
-                  _buildSectionHeader(
-                      "Pending Requests", Icons.notification_important_rounded),
-                  if (_pendingPairings.isEmpty)
-                    _buildEmptyState(
-                        "No pending requests", Icons.auto_awesome_rounded)
-                  else
-                    ..._pendingPairings
-                        .map((pairing) => _buildModernPendingItem(pairing)),
-                  const SizedBox(height: kPagePadding),
-                  _buildPairedDevicesHeader(),
-                  Text(
-                    "Phones which you trust to forward to you MPESA messages",
-                    style:
-                        theme.textTheme.bodySmall?.copyWith(color: Colors.grey),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: kPagePadding),
+                      _buildSectionHeader("Pending Requests",
+                          Icons.notification_important_rounded),
+                      if (_pendingPairings.isEmpty)
+                        _buildEmptyState(
+                            "No pending requests", Icons.auto_awesome_rounded)
+                      else
+                        ..._pendingPairings
+                            .map((pairing) => _buildModernPendingItem(pairing)),
+                      const SizedBox(height: kPagePadding),
+                      _buildPairedDevicesHeader(),
+                      Text(
+                        "Phones which you trust to forward to you MPESA messages",
+                        style: theme.textTheme.bodySmall
+                            ?.copyWith(color: Colors.grey),
+                      ),
+                      const SizedBox(height: kPagePadding / 2),
+                      if (pairedDevices.isEmpty)
+                        _buildEmptyState(
+                            "No paired devices", Icons.phonelink_off_rounded)
+                      else
+                        ..._sortedPairedDevices
+                            .map((device) => _buildModernDeviceCard(device)),
+                      if (_selectingDevices)
+                        _buildDeviceSelectionBar()
+                      else
+                        _buildAddButton(() => _navigateToPairPage()),
+                      const SizedBox(height: kPagePadding),
+                      _buildSectionHeader(
+                          "LAN Paired Devices", Icons.wifi_rounded),
+                      Text(
+                        "Phones paired for forwarding over the local network "
+                        "(same Wi-Fi or hotspot). Tap + on both phones.",
+                        style: theme.textTheme.bodySmall
+                            ?.copyWith(color: Colors.grey),
+                      ),
+                      const SizedBox(height: kPagePadding / 2),
+                      if (_lanPairings.isEmpty)
+                        _buildEmptyState(
+                            "No LAN paired devices", Icons.wifi_off_rounded)
+                      else
+                        ..._lanPairings.map(_buildLanPairingCard),
+                      _buildAddButton(() => _openLanPairing()),
+                      const SizedBox(height: kPagePadding),
+                      _buildSectionHeader("Forwarding Rules", Icons.shortcut),
+                      Text(
+                        "Forward certain amounts from MPESA ",
+                        style: theme.textTheme.bodySmall
+                            ?.copyWith(color: Colors.grey),
+                      ),
+                      const SizedBox(height: kPagePadding / 2),
+                      if (forwardingDevices.isEmpty)
+                        _buildEmptyState(
+                            "No forwarding rules", Icons.rule_rounded)
+                      else
+                        ...forwardingDevices
+                            .map((device) => _buildModernForwarderCard(device)),
+                      _buildAddButton(() => _navigateToEditForwarder()),
+                      const SizedBox(height: kPagePadding),
+                    ],
                   ),
-                  const SizedBox(height: kPagePadding / 2),
-                  if (pairedDevices.isEmpty)
-                    _buildEmptyState(
-                        "No paired devices", Icons.phonelink_off_rounded)
-                  else
-                    ..._sortedPairedDevices
-                        .map((device) => _buildModernDeviceCard(device)),
-                  if (_selectingDevices)
-                    _buildDeviceSelectionBar()
-                  else
-                    _buildAddButton(() => _navigateToPairPage()),
-                  const SizedBox(height: kPagePadding),
-                  _buildSectionHeader("LAN Paired Devices", Icons.wifi_rounded),
-                  Text(
-                    "Phones paired for forwarding over the local network "
-                    "(same Wi-Fi or hotspot). Tap + on both phones.",
-                    style:
-                        theme.textTheme.bodySmall?.copyWith(color: Colors.grey),
-                  ),
-                  const SizedBox(height: kPagePadding / 2),
-                  if (_lanPairings.isEmpty)
-                    _buildEmptyState(
-                        "No LAN paired devices", Icons.wifi_off_rounded)
-                  else
-                    ..._lanPairings.map(_buildLanPairingCard),
-                  _buildAddButton(() => _openLanPairing()),
-                  const SizedBox(height: kPagePadding),
-                  _buildSectionHeader("Forwarding Rules", Icons.shortcut),
-                  Text(
-                    "Forward certain amounts from MPESA ",
-                    style:
-                        theme.textTheme.bodySmall?.copyWith(color: Colors.grey),
-                  ),
-                  const SizedBox(height: kPagePadding / 2),
-                  if (forwardingDevices.isEmpty)
-                    _buildEmptyState("No forwarding rules", Icons.rule_rounded)
-                  else
-                    ...forwardingDevices
-                        .map((device) => _buildModernForwarderCard(device)),
-                  _buildAddButton(() => _navigateToEditForwarder()),
-                  const SizedBox(height: kPagePadding),
-                ],
+                ),
               ),
-            ),
+            ],
           ),
-        ],
+        ),
       ),
-    ),
     );
   }
 
@@ -686,8 +692,8 @@ class _PairedDevicesState extends State<PairedDevices> {
     return Row(
       children: [
         Expanded(
-          child:
-              _buildSectionHeader("Paired Devices", Icons.devices_other_rounded),
+          child: _buildSectionHeader(
+              "Paired Devices", Icons.devices_other_rounded),
         ),
         if (_selectingDevices) ...[
           TextButton(

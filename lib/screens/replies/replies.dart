@@ -1,5 +1,6 @@
 // stateful widget called RepliesPage
 
+import 'package:bsat/components/auto_hide_fab.dart';
 import 'package:bsat/utils/permission_request.dart';
 import 'dart:convert';
 
@@ -342,47 +343,55 @@ class _RepliesPageState extends State<RepliesPage> {
         if (!didPop && _selecting) _exitSelecting();
       },
       child: Scaffold(
-        body: SingleChildScrollView(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.start,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              header(
-                context,
-                _selecting ? 'Select Replies' : 'My Replies',
-                trailing: _headerActions(),
-              ),
-              Container(
-                padding: kPagePaddingInsets,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(kBorderRadius),
+        body: RefreshIndicator(
+          onRefresh: getData,
+          notificationPredicate: (_) => true,
+          child: SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                header(
+                  context,
+                  _selecting ? 'Select Replies' : 'My Replies',
+                  trailing: _headerActions(),
                 ),
-                height: MediaQuery.of(context).size.height * 0.8,
-                child: items.isEmpty
-                    ? Center(
-                        child: Text(
-                          'No replies found. Tap the + button to add a new reply.',
-                          style: TextStyle(color: Theme.of(context).hintColor),
+                Container(
+                  padding: kPagePaddingInsets,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(kBorderRadius),
+                  ),
+                  height: MediaQuery.of(context).size.height * 0.8,
+                  child: items.isEmpty
+                      ? Center(
+                          child: Text(
+                            'No replies found. Tap the + button to add a new reply.',
+                            style:
+                                TextStyle(color: Theme.of(context).hintColor),
+                          ),
+                        )
+                      : ListView.separated(
+                          itemCount: items.length,
+                          separatorBuilder: (context, index) =>
+                              const SizedBox(height: kPagePadding / 2),
+                          itemBuilder: (context, index) =>
+                              _replyTile(items[index]),
                         ),
-                      )
-                    : ListView.separated(
-                        itemCount: items.length,
-                        separatorBuilder: (context, index) =>
-                            const SizedBox(height: kPagePadding / 2),
-                        itemBuilder: (context, index) =>
-                            _replyTile(items[index]),
-                      ),
-              ),
-              const SizedBox(height: kPagePadding * 2),
-            ],
+                ),
+                const SizedBox(height: kPagePadding * 2),
+              ],
+            ),
           ),
         ),
         bottomNavigationBar: _selecting ? _selectionBar() : null,
         floatingActionButton: _selecting
             ? null
-            : FloatingActionButton(
-                onPressed: () => _openEditor(-1),
-                child: const Icon(Icons.add),
+            : AutoHideFab(
+                child: FloatingActionButton(
+                  onPressed: () => _openEditor(-1),
+                  child: const Icon(Icons.add),
+                ),
               ),
       ),
     );
