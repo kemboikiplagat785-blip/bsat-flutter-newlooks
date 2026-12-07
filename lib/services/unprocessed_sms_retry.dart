@@ -85,8 +85,18 @@ class UnprocessedSmsItem {
   bool get numberIsMasked => smsIsMasked && _unmaskedMessage == null;
 
   /// The message to show and copy: the transaction's unmasked message when
-  /// the SMS was masked and has been unmasked, the SMS otherwise.
-  String get message => _unmaskedMessage ?? sms.body ?? '';
+  /// the SMS was masked and has been unmasked; otherwise the SMS, with the
+  /// number from My clients in place of the masked one when there is one.
+  String get message {
+    final unmasked = _unmaskedMessage;
+    if (unmasked != null) return unmasked;
+    final body = sms.body ?? '';
+    final fromClients = numberFromClients;
+    if (smsIsMasked && fromClients != null && fromClients.isNotEmpty) {
+      return unmaskNumberInMessage(fromClients, body) ?? body;
+    }
+    return body;
+  }
 
   /// Identifies the message for retry tracking; the M-PESA code when it has
   /// one, so every isolate derives the same key.
@@ -254,6 +264,50 @@ class UnprocessedSmsRetry {
             (current['status'] == TransactionStatuses.masked &&
                 tx['status'] != TransactionStatuses.masked)) {
           byCode[id] = tx;
+        }
+      }
+    }
+
+    // A payment used as a top-up has no row of its own: it completed (or
+    // was added to) the customer's waiting transaction, which shows it.
+    final missing = unique.where((code) => !byCode.containsKey(code)).toList();
+    const partsPerQuery = 50;
+    for (var i = 0; i < missing.length; i += partsPerQuery) {
+      final chunk = missing.sublist(
+          i,
+          (i + partsPerQuery) < missing.length
+              ? i + partsPerQuery
+              : missing.length);
+      final rows = await _db.queryCustom(
+        'transactions',
+        'UPPER(TRIM(topUpTransactionId)) IN '
+            '(${List.filled(chunk.length, '?').join(',')}) OR '
+            '${List.filled(chunk.length, 'UPPER(ussdReply) LIKE ?').join(' OR ')}',
+        [
+          ...chunk,
+          for (final code in chunk) '%TOP-UP PART $code%',
+        ],
+        columns: [
+          'id',
+          'transactionId',
+          'topUpTransactionId',
+          'number',
+          'amount',
+          'status',
+          'initialMessage',
+          'ussdReply',
+        ],
+        orderBy: 'id ASC',
+      );
+      for (final tx in rows) {
+        final topUp =
+            (tx['topUpTransactionId'] ?? '').toString().trim().toUpperCase();
+        final reply = (tx['ussdReply'] ?? '').toString().toUpperCase();
+        for (final code in chunk) {
+          if (byCode.containsKey(code)) continue;
+          if (topUp == code || reply.contains('TOP-UP PART $code')) {
+            byCode[code] = tx;
+          }
         }
       }
     }

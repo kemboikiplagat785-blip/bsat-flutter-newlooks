@@ -92,6 +92,43 @@ void main() {
     expect(await BusinessStats.sales(7), hasLength(1));
   });
 
+  test('Pata Twice is a sale that uses airtime but earns no commission',
+      () async {
+    await offer(20, '*180*5*2*n*2*1#');
+    await sale(20, TransactionStatuses.doneConfirmed);
+    await sale(20, TransactionStatuses.pataTwice);
+
+    final sales = await BusinessStats.sales(1);
+    final totals = SalesTotals.of(sales);
+    expect(totals.count, 2);
+    expect(totals.airtime, 40);
+    expect(totals.commission, 2);
+    expect(totals.commissionMissed, 2);
+  });
+
+  test('a forwarded Pata Twice counts on the phone that dialed it', () async {
+    await offer(20, '*180*5*2*n*2*1#');
+    await sale(20, TransactionStatuses.pataTwice);
+    await (await h.db).update(
+        'transactions', {'forwardingRecipientDeviceName': 'Phone B'});
+
+    expect(await BusinessStats.sales(1), isEmpty);
+  });
+
+  test('Pata Twice airtime per window, today to 12 months', () async {
+    await offer(20, '*180*5*2*n*2*1#');
+    await sale(20, TransactionStatuses.pataTwice);
+    await sale(20, TransactionStatuses.pataTwice, daysAgo: 10);
+    await sale(20, TransactionStatuses.pataTwice, daysAgo: 100);
+    await sale(20, TransactionStatuses.pataTwice, daysAgo: 300);
+    await sale(20, TransactionStatuses.doneConfirmed);
+
+    final totals = await BusinessStats.pataTwiceTotals();
+    expect([for (final t in totals) t.count], [1, 1, 2, 2, 3, 4]);
+    expect(totals.last.airtime, 80);
+    expect(totals.last.commissionMissed, 8);
+  });
+
   test('airtime bought at 90 per 100 earns 10% of the airtime used',
       () async {
     await offer(20, '*180*5*2*n*2*1#');

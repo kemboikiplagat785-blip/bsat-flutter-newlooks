@@ -16,6 +16,10 @@ class Sale {
   /// Bingwa bundles (codes starting *180*) earn 10% commission.
   final bool earnsCommission;
 
+  /// Sold again to a customer already recommended today (Pata Twice):
+  /// Safaricom pays no commission on it.
+  final bool pataTwice;
+
   /// When it was dialed; the start of [date] when unknown.
   final DateTime time;
 
@@ -30,9 +34,16 @@ class Sale {
     this.earnsCommission, {
     DateTime? time,
     this.costPer100 = 100,
+    this.pataTwice = false,
   }) : time = time ?? BusinessStats.parseDate(date) ?? DateTime(1970);
 
-  double get commission => earnsCommission ? bundlePrice * 0.1 : 0;
+  double get commission =>
+      earnsCommission && !pataTwice ? bundlePrice * 0.1 : 0;
+
+  /// The commission a Bingwa sale would have earned had it not been Pata
+  /// Twice.
+  double get commissionMissed =>
+      earnsCommission && pataTwice ? bundlePrice * 0.1 : 0;
 
   /// Paid above the bundle price, e.g. 1 for a 20 bundle sold at 21.
   int get extra => amount - bundlePrice;
@@ -93,6 +104,7 @@ class SalesTotals {
   double airtime = 0;
   double airtimeCost = 0;
   double commission = 0;
+  double commissionMissed = 0;
   double extra = 0;
   double rateProfit = 0;
 
@@ -113,6 +125,7 @@ class SalesTotals {
         ..airtime += part.airtime
         ..airtimeCost += part.airtimeCost
         ..commission += part.commission
+        ..commissionMissed += part.commissionMissed
         ..extra += part.extra
         ..rateProfit += part.rateProfit;
     }
@@ -125,6 +138,7 @@ class SalesTotals {
     airtime += sale.bundlePrice;
     airtimeCost += sale.airtimeCost;
     commission += sale.commission;
+    commissionMissed += sale.commissionMissed;
     extra += sale.extra;
     rateProfit += sale.rateProfit;
   }
@@ -297,8 +311,13 @@ class BusinessStats {
     TransactionStatuses.advancedUssd,
   ];
 
+  /// A sale: [saleStatuses], or Pata Twice dialed here (sold without
+  /// commission). A Pata Twice row that was forwarded (it names the phone
+  /// it went to) is that phone's sale.
   static String get saleStatusSql =>
-      "status IN (${saleStatuses.map((s) => "'$s'").join(', ')})";
+      "(status IN (${saleStatuses.map((s) => "'$s'").join(', ')}) OR "
+      "(status = '${TransactionStatuses.pataTwice}' AND "
+      "COALESCE(forwardingRecipientDeviceName, '') = ''))";
 
   /// Midnight [days] - 1 days ago: with today, [days] calendar days.
   static int startOfDays(int days) {
@@ -495,7 +514,7 @@ class BusinessStats {
     final prices = await bundlePrices();
     final rates = await purchaseRates();
     final rows = await SQLiteService().rawQueryInput('''
-      SELECT date, amount, ussdDialed, timeStamp
+      SELECT date, amount, ussdDialed, timeStamp, status
       FROM transactions
       WHERE timeStamp >= ? ${endMs == null ? '' : 'AND timeStamp < ?'}
         AND $saleStatusSql
@@ -517,9 +536,37 @@ class BusinessStats {
         time: time,
         costPer100:
             costPer100On(rates, parseDate(date) ?? time ?? DateTime(1970)),
+        pataTwice: row['status'] == TransactionStatuses.pataTwice,
       ));
     }
     return sales;
+  }
+
+  /// The windows Pata Twice is totalled over: label and calendar days.
+  static const pataTwiceWindows = [
+    ('Today', 1),
+    ('7 days', 7),
+    ('30 days', 30),
+    ('3 months', 91),
+    ('6 months', 182),
+    ('12 months', 365),
+  ];
+
+  /// This phone's Pata Twice sales totalled over each of
+  /// [pataTwiceWindows], in that order.
+  static Future<List<SalesTotals>> pataTwiceTotals() async {
+    final longest = pataTwiceWindows.last.$2;
+    final pataTwice = [
+      for (final sale in await sales(longest))
+        if (sale.pataTwice) sale
+    ];
+    return [
+      for (final (_, days) in pataTwiceWindows)
+        SalesTotals.of(pataTwice.where(
+          (sale) => !sale.time
+              .isBefore(DateTime.fromMillisecondsSinceEpoch(startOfDays(days))),
+        )),
+    ];
   }
 
   /// Customers whose first sale on this phone falls between [startMs] and
@@ -542,7 +589,7 @@ class BusinessStats {
       ) f ON t.number = f.number AND t.timeStamp = f.firstAt
       LEFT JOIN clients c ON c.phoneNumber = CAST(t.number AS TEXT)
       WHERE f.firstAt >= ? AND f.firstAt < ?
-        AND t.$saleStatusSql
+        AND $saleStatusSql
         AND (c.id IS NULL OR c.createdAt >= ?)
       GROUP BY t.number
       ORDER BY t.timeStamp DESC

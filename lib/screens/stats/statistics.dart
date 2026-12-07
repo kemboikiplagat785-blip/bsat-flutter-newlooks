@@ -30,6 +30,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
   List<AirtimeRate> _rates = const [];
   List<NewClient> _newClients = const [];
   int _previousNewClients = 0;
+  List<SalesTotals> _pataTwice = const [];
   bool _loading = true;
   int _request = 0;
 
@@ -46,6 +47,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
     final sales = await BusinessStats.salesOf(period);
     final rates = await BusinessStats.purchaseRates();
     final newClients = await BusinessStats.newClientsOf(period);
+    final pataTwice = await BusinessStats.pataTwiceTotals();
     // A newer period was picked while this one loaded.
     if (!mounted || request != _request) return;
     setState(() {
@@ -54,6 +56,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
       _rates = rates;
       _newClients = newClients.current;
       _previousNewClients = newClients.previous;
+      _pataTwice = pataTwice;
       _loading = false;
     });
   }
@@ -107,6 +110,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
             ),
             _CommissionSection(
                 period: period, buckets: buckets, totals: totals),
+            _PataTwiceSection(totals: _pataTwice),
             _ExtraSection(period: period, buckets: buckets, totals: totals),
             _ProfitSection(
               period: period,
@@ -595,6 +599,72 @@ class _CommissionSection extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Pata Twice: bundles sold again to customers Safaricom had already
+/// recommended that day. The airtime goes out, the commission does not
+/// come in. Over fixed windows, whatever period is picked above.
+class _PataTwiceSection extends StatelessWidget {
+  const _PataTwiceSection({required this.totals});
+
+  /// One per [BusinessStats.pataTwiceWindows].
+  final List<SalesTotals> totals;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    const color = kIndigoColor;
+    final bold = theme.textTheme.bodyMedium?.copyWith(
+      fontWeight: FontWeight.w700,
+    );
+    final head = theme.textTheme.bodySmall?.copyWith(
+      color: theme.hintColor,
+      fontWeight: FontWeight.w600,
+    );
+    final windows = BusinessStats.pataTwiceWindows;
+    Widget cell(String text, TextStyle? style, {bool start = false}) =>
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Text(text,
+              style: style, textAlign: start ? TextAlign.start : TextAlign.end),
+        );
+    return InsightSection(
+      title: 'Pata Twice',
+      subtitle: 'Sold again to customers already recommended that day: '
+          'the airtime is used, but Safaricom pays no commission',
+      icon: Icons.repeat_on_rounded,
+      color: color,
+      child: totals.length != windows.length
+          ? Text('No Pata Twice sales yet',
+              style: theme.textTheme.bodyMedium
+                  ?.copyWith(color: theme.hintColor))
+          : Table(
+              columnWidths: const {
+                0: FlexColumnWidth(1.3),
+                1: FlexColumnWidth(0.8),
+                2: FlexColumnWidth(1.2),
+                3: FlexColumnWidth(1.3),
+              },
+              children: [
+                TableRow(children: [
+                  cell('Period', head, start: true),
+                  cell('Sales', head),
+                  cell('Airtime used', head),
+                  cell('No commission', head),
+                ]),
+                for (var i = 0; i < windows.length; i++)
+                  TableRow(children: [
+                    cell(windows[i].$1, theme.textTheme.bodyMedium,
+                        start: true),
+                    cell('${totals[i].count}', theme.textTheme.bodyMedium),
+                    cell(ksh(totals[i].airtime), bold?.copyWith(color: color)),
+                    cell(ksh(totals[i].commissionMissed, decimals: true),
+                        theme.textTheme.bodyMedium),
+                  ]),
+              ],
+            ),
     );
   }
 }

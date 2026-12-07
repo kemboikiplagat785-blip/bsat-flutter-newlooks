@@ -21,11 +21,10 @@ class _CustomStatusesPageState extends State<CustomStatusesPage> {
   void initState() {
     super.initState();
     _statusOptions = TransactionStatuses.statuses.values
-        // Set by the app itself, never by a USSD reply's wording.
-        .where((status) =>
-            status != TransactionStatuses.pataMore &&
-            status != TransactionStatuses.pataTwice &&
-            status != TransactionStatuses.offerChanged)
+        // Offer Changed is set by the app itself, never by a USSD reply's
+        // wording. Pata More and Pata Twice can be: a custom code can
+        // name the reply Safaricom sends for them.
+        .where((status) => status != TransactionStatuses.offerChanged)
         .toSet()
         .map((e) => e.toString())
         .toList()

@@ -124,6 +124,30 @@ void main() {
     });
   });
 
+  group('number from My clients', () {
+    UnprocessedSmsItem withClient() => UnprocessedSmsItem(
+          sms: SmsMessage.fromMap(
+            {
+              'address': 'MPESA',
+              'body': _masked,
+              'date': '${_arrived.millisecondsSinceEpoch}',
+            },
+            [SmsColumn.ADDRESS, SmsColumn.BODY, SmsColumn.DATE],
+          ),
+          code: 'SJK1ABC234',
+          transaction: null,
+          numberFromClients: '0712345678',
+        );
+
+    test('replaces the masked number in the message shown', () {
+      final item = withClient();
+      expect(item.message, _unmasked);
+      expect(item.phoneNumber, '0712345678');
+      // Still processed from the SMS itself, as it arrived.
+      expect(item.sms.body, _masked);
+    });
+  });
+
   group('deleted from History', () {
     final record = {
       'transactionId': 'SJK1ABC234',

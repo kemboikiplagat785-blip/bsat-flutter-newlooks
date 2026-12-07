@@ -5448,7 +5448,11 @@ class TransactionController {
             },
           );
         }
-        await _sqliteService.deleteStuff(transactionId, 'transactions');
+        // The dial's own row, folded into this one. Kept when it is this
+        // row (a retry kept as Paused returns the row itself).
+        if (transactionId != id) {
+          await _sqliteService.deleteStuff(transactionId, 'transactions');
+        }
         await _retryUnresolvedSafaricomMessages();
         return;
       }
@@ -5629,7 +5633,10 @@ class TransactionController {
             );
           }
         }
-        await _sqliteService.deleteStuff(newTxId, 'transactions');
+        // Kept when the dial returned this row itself (kept as Paused).
+        if (newTxId != id) {
+          await _sqliteService.deleteStuff(newTxId, 'transactions');
+        }
         await _retryUnresolvedSafaricomMessages();
         final latestRetry = await _sqliteService.queryCustom(
           'transactions',
@@ -10060,6 +10067,9 @@ class TransactionController {
   }
 
   Future<void> purgeAndMerge(int toPurgeId, int toMergeId) async {
+    // The redo kept the row itself (a retry kept as Paused): nothing to
+    // merge, and merging would delete and rebuild the row.
+    if (toPurgeId == toMergeId) return;
     // Read the original transaction before deleting it.
     final originalTransaction =
         await _sqliteService.queryOne('transactions', toMergeId);

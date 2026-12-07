@@ -4,6 +4,22 @@ Changes since the new-look app (4.2.23+12), newest first.
 
 ---
 
+## 4.2.59+12 (7 Dec 2026)
+
+### New
+- **Pata Twice in Business Insights.** A new **Pata Twice** section shows how many bundles were sold again without commission, the airtime they used and the commission Safaricom did not pay: today, 7 days, 30 days, 3 months, 6 months and 12 months.
+- **Pata More and Pata Twice in custom codes.** *Settings → Custom Statuses → Add custom code* now lists Pata More and Pata Twice as transaction statuses.
+
+### Improved
+- **Business Insights counts Pata Twice sales.** They count in sales, airtime used and profit, with no commission. Before, they were left out, so airtime used was too low.
+- **Check transactions shows the full number in the message.** When the number comes from *My clients*, it replaces the masked one (0712***678) in the message too, and copying the message copies the full number.
+- **Top-up payments are no longer left red in Check transactions.** A payment that completed, or was added to, a customer's waiting transaction now shows that transaction.
+
+### Fixed
+- **A transaction could disappear when it was retried while BSAT was paused.** Its payment then stayed red in Check transactions and could be processed again. The transaction is now kept.
+
+---
+
 ## 4.2.58+12 (7 Dec 2026)
 
 ### New
