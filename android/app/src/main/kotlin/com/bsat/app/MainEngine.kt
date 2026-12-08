@@ -50,6 +50,7 @@ object MainEngine {
         LanIdentityKeyWrapper.register(messenger, app)
         LanNetworkLocks.register(messenger, app)
         CpuWakeLock.register(messenger, app)
+        WhatsappBotBridge.register(messenger, app)
         channel = MethodChannel(messenger, CHANNEL).also {
             it.setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -75,9 +76,18 @@ object MainEngine {
         )
     }
 
-    private fun startHeadless(context: Context) {
+    /**
+     * Runs the main engine now if it is not running (the WhatsApp bot got a
+     * message, or its listener connected, while BSAT's screen was closed).
+     */
+    fun ensureStarted(context: Context) {
+        Handler(Looper.getMainLooper()).post { startHeadless(context.applicationContext, force = true) }
+    }
+
+    private fun startHeadless(context: Context, force: Boolean = false) {
         if (FlutterEngineCache.getInstance().get(ID) != null) return
-        if (!LanNetworkLocks.autoStartWanted(context)) return
+        if (!force && !LanNetworkLocks.autoStartWanted(context) &&
+            !WhatsappBotBridge.isEnabled(context)) return
         try {
             val engine = getOrCreate(context)
             val loader = FlutterInjector.instance().flutterLoader()
@@ -85,7 +95,7 @@ object MainEngine {
                 DartExecutor.DartEntrypoint(loader.findAppBundlePath(), HEADLESS_ENTRYPOINT)
             )
             startedHeadless = true
-            Log.i(TAG, "Main engine started without the screen (LAN pairing present)")
+            Log.i(TAG, "Main engine started without the screen")
         } catch (e: Exception) {
             Log.e(TAG, "Could not start the main engine: ${e.javaClass.simpleName}: ${e.message}")
         }

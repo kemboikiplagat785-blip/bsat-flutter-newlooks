@@ -26,6 +26,9 @@ import 'package:flutter/foundation.dart';
 
 import '../models/client.dart';
 import '../models/code_signature.dart';
+import '../services/rewards_service.dart';
+import '../services/whatsapp_bot/sms_bot_service.dart';
+import '../services/whatsapp_bot/whatsapp_bot_service.dart';
 import '../services/sms_buy_for_another.dart';
 import '../models/transaction_message.dart';
 import '../models/ussd_code.dart';
@@ -1708,23 +1711,43 @@ class TransactionController {
       return int.tryParse(claim['localTransactionId']?.toString() ?? '');
     }
 
-    // Online shop "Buy for another number": the SMS shows the payer, so send
-    // the bundle to the number the customer chose instead.
+    // WhatsApp bot: the payment of a customer's bot order buys the offer
+    // they chose, for the number they chose.
     var shopMatched = false;
     try {
-      final shop = await ShopOrderService()
-          .matchIncoming(smsMessage.body ?? '', receiptCode);
-      shopMatched = shop != null;
-      if (shop != null && shop.body != smsMessage.body) {
+      final bot =
+          await WhatsappBotPayments().claim(smsMessage.body ?? '', receiptCode);
+      if (bot != null) {
+        shopMatched = true;
         smsMessage = TransactionMessage(
-          body: shop.body,
+          body: WhatsappBotPayments.bodyFor(smsMessage.body ?? '', bot),
           subscriptionId: smsMessage.subscriptionId,
           date: smsMessage.date,
           address: smsMessage.address,
         );
       }
     } catch (e) {
-      debugPrint('Shop order check failed for $receiptCode: $e');
+      debugPrint('WhatsApp bot payment check failed for $receiptCode: $e');
+    }
+
+    // Online shop "Buy for another number": the SMS shows the payer, so send
+    // the bundle to the number the customer chose instead.
+    if (!shopMatched) {
+      try {
+        final shop = await ShopOrderService()
+            .matchIncoming(smsMessage.body ?? '', receiptCode);
+        shopMatched = shop != null;
+        if (shop != null && shop.body != smsMessage.body) {
+          smsMessage = TransactionMessage(
+            body: shop.body,
+            subscriptionId: smsMessage.subscriptionId,
+            date: smsMessage.date,
+            address: smsMessage.address,
+          );
+        }
+      } catch (e) {
+        debugPrint('Shop order check failed for $receiptCode: $e');
+      }
     }
 
     // The data-free way: the payer texted the number it is for first.
@@ -5062,7 +5085,9 @@ class TransactionController {
         final saleId = int.tryParse(pair['saleId']?.toString() ?? '');
         if (heldId == null || saleId == null) continue;
         if (done.contains(heldId) || done.contains(saleId)) continue;
-        done..add(heldId)..add(saleId);
+        done
+          ..add(heldId)
+          ..add(saleId);
         final saleMessage = pair['saleMessage']?.toString();
         final saleJobId = pair['saleJobId']?.toString() ?? '';
         final heldSender = pair['heldSender']?.toString().trim() ?? '';
@@ -8347,7 +8372,9 @@ class TransactionController {
             : null);
     var message = '';
     if (reply != null) {
-      final template = reply['reply']?.toString() ?? '';
+      // Rewards placeholders: refc? (the customer's code), pnts? (points).
+      final template = await _fillRewardsPlaceholders(
+          reply['reply']?.toString() ?? '', number);
       message = fillReplyTemplate(
         template,
         number: number,
@@ -8372,6 +8399,7 @@ class TransactionController {
     if (key.isNotEmpty && key != '00' && key != 'null') {
       final replyKey = '$key|$transactionStatus|$number';
       if (!await _sqliteService.claimCustomerReply(replyKey)) return;
+      message = await _withRewardsShareLine(message, transactionStatus, number);
       final result =
           await _sendCustomerReply(number, message, viaWhatsapp: viaWhatsapp);
       if (result == 'Failed') {
@@ -8397,11 +8425,46 @@ class TransactionController {
     );
     if (similar.isNotEmpty) return;
 
+    message = await _withRewardsShareLine(message, transactionStatus, number);
     final result =
         await _sendCustomerReply(number, message, viaWhatsapp: viaWhatsapp);
     if (result != 'Failed') {
       _reportReplyToAdmin(
           transactionStatus, number, amount, '$firstName $lastName', message);
+    }
+  }
+
+  /// Successful purchases whose reply may carry the customer's rewards code.
+  static const _rewardsShareStatuses = {
+    TransactionStatuses.done,
+    TransactionStatuses.successfulPending,
+    TransactionStatuses.doneConfirmed,
+    TransactionStatuses.forwardedConfirmed,
+    TransactionStatuses.pataMore,
+  };
+
+  Future<String> _fillRewardsPlaceholders(String template, int number) async {
+    try {
+      return await RewardsService().fillPlaceholders(template, number);
+    } catch (e) {
+      debugPrint('REWARDS: placeholders not filled: $e');
+      return template.replaceAll('refc?', '').replaceAll('pnts?', '');
+    }
+  }
+
+  /// [message] with the customer's rewards code added (Rewards → Share code
+  /// in replies), at most once a week, unless the reply already shows it.
+  Future<String> _withRewardsShareLine(
+      String message, String status, int number) async {
+    if (!_rewardsShareStatuses.contains(status)) return message;
+    try {
+      final code = await RewardsService().codeIfEnabled(number);
+      if (code != null && message.contains(code)) return message;
+      final line = await RewardsService().shareLineFor(number);
+      return line == null ? message : '$message\n$line';
+    } catch (e) {
+      debugPrint('REWARDS: share line not added: $e');
+      return message;
     }
   }
 
@@ -9954,6 +10017,71 @@ class TransactionController {
     }
   }
 
+  /// Rewards: dials offer [offerId]'s bundle to [number] on this phone, as a
+  /// free bundle the customer's points paid for. The row is marked source
+  /// 'reward': it is never retried by itself (RewardsService retries it),
+  /// earns no points, and costs its bundle price in Business Insights.
+  Future<RewardDial> dialReward(int number, int offerId) async {
+    const notDialed = (transactionId: null, status: null);
+    final offers = await _sqliteService.queryCustom(
+      'ussdCodes',
+      'id = ?',
+      [offerId],
+      limit: 1,
+    );
+    if (offers.isEmpty) return notDialed;
+    final offer = offers.first;
+    final code = await selectBongaUssdCode(offerId);
+    if (code.trim().isEmpty) return notDialed;
+    final id = await transactGivenUssdAndDialSim(
+      replaceNWithNumber(code, number),
+      int.tryParse(offer['dialSim']?.toString() ?? '') ?? -1,
+      int.tryParse(offer['amount']?.toString() ?? '') ?? 0,
+      offer['isAdvanced'] == 1,
+      number,
+      message: 'Reward: free bundle for 0$number',
+    );
+    if (id == null) return notDialed;
+    await _sqliteService.updateStuff(
+      {'source': 'reward', 'canRetry': 0, 'targetOfferId': offerId},
+      'id = ?',
+      [id],
+      'transactions',
+    );
+    final rows = await _sqliteService.queryCustom(
+      'transactions',
+      'id = ?',
+      [id],
+      columns: ['status'],
+      limit: 1,
+    );
+    return (
+      transactionId: id,
+      status: rows.firstOrNull?['status']?.toString(),
+    );
+  }
+
+  /// Rewards: whether a free bundle of offer [offerId] for [number] now would
+  /// be a Bingwa repeat purchase (no commission), so it waits for midnight.
+  Future<bool> rewardWouldRepeat(int number, int offerId) async {
+    final offers = await _sqliteService.queryCustom(
+      'ussdCodes',
+      'id = ?',
+      [offerId],
+      limit: 1,
+    );
+    if (offers.isEmpty) return false;
+    final offer = offers.first;
+    if (!await _isBingwaOffer(offer, await selectBongaUssdCode(offerId))) {
+      return false;
+    }
+    return _boughtOfferToday(
+      number,
+      offerId,
+      int.tryParse(offer['amount']?.toString() ?? '') ?? 0,
+    );
+  }
+
   Future<String> selectBongaUssdCode(int id) async {
     // Load the ussdCodes row
     List<Map<String, dynamic>> ussdCodeItem = await _sqliteService.queryCustom(
@@ -10176,6 +10304,28 @@ class TransactionController {
       // remove leading 254 if present
       if (number.toString().startsWith('254')) {
         number = int.parse(number.toString().substring(3));
+      }
+
+      // SMS bot: a trigger (BUY) or an answer in the sender's open session
+      // is the bot's, and nothing else is done with it.
+      try {
+        if (await SmsBotService().handle(
+            message.address ?? '', message.body!,
+            receivedAt: message.date)) {
+          return null;
+        }
+      } catch (e) {
+        debugPrint('SMS BOT: customer text not handled: $e');
+      }
+
+      // Rewards: a friend's code (BS4821), POINTS or REDEEM. Such a text has
+      // no phone number, so what follows only unmasks a waiting payment of
+      // the sender, as for any text from them.
+      try {
+        await RewardsService()
+            .handleCustomerText(message.address ?? '', message.body!);
+      } catch (e) {
+        debugPrint('REWARDS: customer text not handled: $e');
       }
 
       // "Buy for another number" by SMS: the one other number in the text.

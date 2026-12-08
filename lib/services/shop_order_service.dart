@@ -69,6 +69,10 @@ class ShopOrderService {
         _enabledCheckedKey, DateTime.now().millisecondsSinceEpoch);
   }
 
+  /// Whether online M-Pesa payments (My Link → M-Pesa Till) are set up and
+  /// on for this agent; checked with the server at most every 6 hours.
+  Future<bool> shopPaymentsEnabled() => _shopEnabled();
+
   Future<bool> _shopEnabled() async {
     final prefs = await SharedPreferences.getInstance();
     final checkedAt = prefs.getInt(_enabledCheckedKey) ?? 0;

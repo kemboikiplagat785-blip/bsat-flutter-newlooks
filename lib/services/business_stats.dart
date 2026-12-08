@@ -24,6 +24,10 @@ class Sale {
   /// sale (KSh 1 for a 20 bundle sold again at 21); 0 when none.
   final int repeatFee;
 
+  /// A free bundle a customer's rewards points paid for: [amount] is 0, so
+  /// its bundle price counts against the profit.
+  final bool reward;
+
   /// When it was dialed; the start of [date] when unknown.
   final DateTime time;
 
@@ -40,6 +44,7 @@ class Sale {
     this.costPer100 = 100,
     this.pataTwice = false,
     this.repeatFee = 0,
+    this.reward = false,
   }) : time = time ?? BusinessStats.parseDate(date) ?? DateTime(1970);
 
   double get commission =>
@@ -51,7 +56,11 @@ class Sale {
       earnsCommission && pataTwice ? bundlePrice * 0.1 : 0;
 
   /// Paid above the bundle price, e.g. 1 for a 20 bundle sold at 21.
-  int get extra => amount - bundlePrice;
+  /// 0 for a free bundle: its cost is [rewardCost].
+  int get extra => reward ? 0 : amount - bundlePrice;
+
+  /// What a free bundle cost: its bundle price; 0 for a sale.
+  int get rewardCost => reward ? bundlePrice : 0;
 
   /// What the airtime of this sale cost the user: 18 for a 20 bundle when
   /// Ksh 90 buys Ksh 100 of airtime.
@@ -62,7 +71,7 @@ class Sale {
 
   /// Commission, the amount sold above the bundle price, and any repeat
   /// fee.
-  double get salesProfit => commission + extra + repeatFee;
+  double get salesProfit => commission + extra + repeatFee - rewardCost;
 
   /// Everything the sale earns: [salesProfit] plus [rateProfit]. The same as
   /// what the customer paid, plus commission, less what the airtime cost.
@@ -115,6 +124,10 @@ class SalesTotals {
   double repeatFees = 0;
   double rateProfit = 0;
 
+  /// Free bundles given for rewards points, and their bundle price.
+  int rewards = 0;
+  double rewardsCost = 0;
+
   SalesTotals();
 
   factory SalesTotals.of(Iterable<Sale> sales) {
@@ -135,7 +148,9 @@ class SalesTotals {
         ..commissionMissed += part.commissionMissed
         ..extra += part.extra
         ..repeatFees += part.repeatFees
-        ..rateProfit += part.rateProfit;
+        ..rateProfit += part.rateProfit
+        ..rewards += part.rewards
+        ..rewardsCost += part.rewardsCost;
     }
     return totals;
   }
@@ -150,9 +165,13 @@ class SalesTotals {
     extra += sale.extra;
     repeatFees += sale.repeatFee;
     rateProfit += sale.rateProfit;
+    if (sale.reward) {
+      rewards++;
+      rewardsCost += sale.bundlePrice;
+    }
   }
 
-  double get salesProfit => commission + extra + repeatFees;
+  double get salesProfit => commission + extra + repeatFees - rewardsCost;
   double get profit => salesProfit + rateProfit;
 
   /// Profit as a share of what customers paid, in percent.
@@ -523,7 +542,8 @@ class BusinessStats {
     final prices = await bundlePrices();
     final rates = await purchaseRates();
     final rows = await SQLiteService().rawQueryInput('''
-      SELECT date, amount, ussdDialed, timeStamp, status, repeatFeeAmount
+      SELECT date, amount, ussdDialed, timeStamp, status, repeatFeeAmount,
+        source
       FROM transactions
       WHERE timeStamp >= ? ${endMs == null ? '' : 'AND timeStamp < ?'}
         AND $saleStatusSql
@@ -536,9 +556,11 @@ class BusinessStats {
       final stamp = int.tryParse(row['timeStamp']?.toString() ?? '');
       final time =
           stamp == null ? null : DateTime.fromMillisecondsSinceEpoch(stamp);
+      // A free bundle: the customer paid nothing for it.
+      final reward = row['source'] == 'reward';
       sales.add(Sale(
         date,
-        amount,
+        reward ? 0 : amount,
         prices[amount]?.price ?? amount,
         (row['ussdDialed']?.toString().trim().startsWith('*180*') ?? false) ||
             (prices[amount]?.bingwa ?? false),
@@ -549,6 +571,7 @@ class BusinessStats {
         repeatFee: row['status'] == TransactionStatuses.pataTwice
             ? int.tryParse(row['repeatFeeAmount']?.toString() ?? '') ?? 0
             : 0,
+        reward: reward,
       ));
     }
     return sales;

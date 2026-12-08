@@ -24,6 +24,7 @@ import 'providers/theme_provider.dart';
 import 'screens/settings/kill_switch.dart';
 import 'services/admin_management_service.dart';
 import 'services/lan/lan_forwarding_bootstrap.dart';
+import 'services/whatsapp_bot/whatsapp_bot_service.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -84,6 +85,10 @@ Future<void> _startServices() async {
   // does nothing until a device is paired. Not awaited: startup never waits
   // for the network.
   startLanForwardingInMainIsolate();
+
+  // WhatsApp sales bot (Tools → WhatsApp Bot): answers the WhatsApp messages
+  // its notification listener reads. Idle while the bot is off.
+  WhatsappBotService.instance.start();
 
   // Firebase crashlytics is already partly integrated via captureLogs, but we can keep these
   // or let logger.dart handle it if we want to forward it there instead.

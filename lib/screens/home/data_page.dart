@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 
 import '../blacklist.dart';
 import '../clients/clients.dart';
+import '../clients/rewards.dart';
 import '../clients/sync_data.dart';
 
 /// Everything the app has recorded: transactions, messages and clients.
@@ -77,6 +78,14 @@ class _DataPageState extends State<DataPage> {
                 onTap: () => _open(const ClientsPage()),
                 icon: const Icon(CupertinoIcons.person_2_fill,
                     color: kPrimaryColor),
+              ),
+              buttonDescriptive(
+                context,
+                title: 'Points for purchases and referrals, free bundles',
+                subtitle: 'Customer rewards',
+                onTap: () => _open(const RewardsPage()),
+                icon: const Icon(Icons.card_giftcard_rounded,
+                    color: kWarningColor),
               ),
               buttonDescriptive(
                 context,

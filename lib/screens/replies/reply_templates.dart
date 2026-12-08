@@ -7,6 +7,7 @@ final Map<int, List<String>> kReplyTemplates = {
   TransactionStatuses.doneConfirmedMap.keys.first: [
     'grti? fnam?, your Ksh amnt? bundle has been sent. Thank you for buying with us!',
     'Thank you fnam?! Ksh amnt? received and your offer is active. Karibu tena.',
+    'grti? fnam?, your Ksh amnt? bundle has been sent. Share your code refc? with a friend: when they buy, you earn points. You have pnts? points.',
   ],
   TransactionStatuses.successfulPendingMap.keys.first: [
     'grti? fnam?, your Ksh amnt? request has been submitted. You will receive it shortly.',
@@ -57,6 +58,7 @@ final Map<int, List<String>> kReplyTemplates = {
   ],
   TransactionStatuses.pataTwiceMap.keys.first: [
     'grti? fnam?, your Ksh amnt? offer has been sent again. Thank you for buying with us!',
+    'grti? fnam?, your Ksh amnt? offer has been sent again. You have pnts? points. Share code refc? with friends to earn more.',
   ],
   TransactionStatuses.pataMoreMap.keys.first: [
     'Thank you fnam?! Your top-up was added and your offer has been sent.',
@@ -66,4 +68,5 @@ final Map<int, List<String>> kReplyTemplates = {
 /// Fit any trigger condition.
 const List<String> kGeneralReplyTemplates = [
   'grti? fnam?, thank you for buying with us. For help call or WhatsApp us on this number.',
+  'Thank you fnam?! Your rewards code is refc?. Ask a friend to SMS it to this number when they first buy, and you earn points. You have pnts? points.',
 ];

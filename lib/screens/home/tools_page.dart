@@ -2,6 +2,7 @@ import 'package:bsat/screens/dialpad.dart';
 import 'package:bsat/screens/foward_sms.dart';
 import 'package:bsat/screens/home/home.dart';
 import 'package:bsat/screens/messaging/bulk_sms.dart';
+import 'package:bsat/screens/messaging/whatsapp_bot_settings.dart';
 import 'package:bsat/screens/online_management/lan/lan_management.dart';
 import 'package:bsat/screens/online_management/online_management.dart';
 import 'package:bsat/screens/replies/replies.dart';
@@ -85,6 +86,21 @@ class _ToolsPageState extends State<ToolsPage> {
                 onTap: () => _open(const BulkSmsPage(whatsapp: true)),
                 icon: const Icon(CupertinoIcons.chat_bubble_text,
                     color: kPrimaryColor),
+              ),
+              buttonDescriptive(
+                context,
+                title: 'Sell offers in WhatsApp chats: menu, payment, purchase',
+                subtitle: 'WhatsApp Bot',
+                onTap: () => _open(const WhatsappBotSettingsPage()),
+                icon: const Icon(Icons.smart_toy_rounded,
+                    color: kPrimaryColor),
+              ),
+              buttonDescriptive(
+                context,
+                title: 'Sell offers by SMS: menu, payment, purchase',
+                subtitle: 'SMS Bot',
+                onTap: () => _open(const WhatsappBotSettingsPage(sms: true)),
+                icon: const Icon(Icons.sms_rounded, color: kPrimaryColor),
               ),
               const SizedBox(height: 28),
               sectionHeader('Forwarding messages'),

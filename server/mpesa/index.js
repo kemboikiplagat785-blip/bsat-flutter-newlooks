@@ -445,6 +445,45 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     });
   });
 
+  // ------------------------------------------- Agent phone: WhatsApp / SMS bot
+  // The agent's sales bot asks for a PIN prompt to the agent's own Till (the
+  // same keys and switch as the online shop). Stored as a 'shop' payment: it is
+  // the agent's money, and if the phone's bot misses the Till SMS, the shop
+  // claim still delivers it to recipientPhone. The phone polls
+  // GET /mpesa/payments/:id for the result.
+  router.post('/mpesa/bot/stk', auth, async (req, res) => {
+    const payer = normalizePhone(req.body?.payerPhone);
+    const recipient = normalizePhone(req.body?.recipientPhone || req.body?.payerPhone);
+    const amount = Number(req.body?.amount);
+    if (!payer || !recipient) return res.status(400).json({ success: false, message: 'Invalid phone number' });
+    if (!Number.isInteger(amount) || amount < 1 || amount > 150000) {
+      return res.status(400).json({ success: false, message: 'Invalid amount' });
+    }
+    try {
+      const creds = await shopPaymentFor(req.user.id);
+      if (!creds) {
+        return res.status(409).json({ success: false, notConfigured: true, message: 'Online M-Pesa payments are not set up or are off.' });
+      }
+      if (throttled(`bot:user:${req.user.id}`, 60, 10 * 60 * 1000) || throttled(`bot:payer:${payer}`, 3, 3 * 60 * 1000)) {
+        return res.status(429).json({ success: false, message: 'Too many payment prompts. Try again in a few minutes.' });
+      }
+      const offerName = String(req.body?.offerName || '').slice(0, 100);
+      const channel = req.body?.channel === 'sms' ? 'sms' : 'whatsapp';
+      const { publicId, customerMessage } = await startPayment({
+        creds,
+        description: 'Bundle',
+        row: {
+          purpose: 'shop', user_id: req.user.id,
+          offer_snapshot: { source: `${channel}_bot`, name: offerName, amount },
+          amount, payer_phone: payer, recipient_phone: recipient,
+        },
+      });
+      res.json({ success: true, paymentId: publicId, message: customerMessage || 'Prompt sent' });
+    } catch (e) {
+      res.status(502).json({ success: false, message: 'Could not send the M-Pesa prompt.' });
+    }
+  });
+
   // ------------------------------------------- Agent: shop orders to deliver
   router.get('/mpesa/shop/orders', auth, async (req, res) => {
     const [rows] = await db.query(

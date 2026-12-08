@@ -66,6 +66,7 @@ Agents enter the same three values plus their Consumer Key/Secret in the BSAT ap
 | `POST /api/mpesa/shop/orders/:id/delivered` | user | Agent phone: mark an order delivered |
 | `POST /api/sitelink/purchase` `{linkExtension, offerId, phone, mpesaNumber}` | public | Shop page: start purchase |
 | `GET  /api/sitelink/purchase/:id` | public | Shop page: poll order status and the bundle's delivery result |
+| `POST /api/mpesa/bot/stk` `{payerPhone, recipientPhone, amount, offerName, channel}` | user | Agent phone: WhatsApp / SMS bot sends a PIN prompt to the agent's own Till (409 `notConfigured` when M-Pesa Till is off; the bot then sends the Till instructions). Stored as a `shop` payment; poll `GET /api/mpesa/payments/:id` |
 | `POST /api/mpesa/shop/claim` `{receipt, amount, payerHint}` | user | Agent phone: the M-Pesa SMS it received pays which shop order (so "Buy for another number" goes to the right number) |
 | `POST /api/mpesa/shop/orders/:id/result` `{status, message}` | user | Agent phone: bundle `processing` / `delivered` / `failed`, shown on the shop page |
 | `POST /api/mpesa/callback/:MPESA_CALLBACK_TOKEN` | Safaricom | Payment result |

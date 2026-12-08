@@ -15,6 +15,8 @@ import './incoming_sms_queue.dart';
 import './shop_order_service.dart';
 import './sms_sevice.dart';
 import './mpesa_service.dart';
+import './rewards_service.dart';
+import './whatsapp_bot/sms_bot_service.dart';
 import './unprocessed_sms_retry.dart';
 import '../controllers/transaction_controller.dart';
 
@@ -176,6 +178,13 @@ void onStart(ServiceInstance serviceInstance) async {
               log.warn('Unprocessed SMS auto-retry failed: $e');
             }
           }
+          // SMS bot: ends sessions whose time is up, texts purchase results
+          // and sends replies still waiting. Nothing while it is off.
+          try {
+            await SmsBotService().tick();
+          } catch (e) {
+            log.warn('SMS bot tick failed: $e');
+          }
           // Tell online-shop customers whether their bundle was sent.
           try {
             await ShopOrderService().reportPending();
@@ -185,6 +194,14 @@ void onStart(ServiceInstance serviceInstance) async {
           if (!paused) {
             await transactionController.checkSkipped();
             await transactionController.runScheduled();
+
+            // Rewards: points for settled sales and referrals, expiry, and
+            // free bundles that are due. Nothing while rewards are off.
+            try {
+              await RewardsService().tick();
+            } catch (e) {
+              log.warn('Rewards tick failed: $e');
+            }
 
             // App alerts: accessibility, units, network and airtime checks
             // that are due (Settings → App Alert Notifications). Never throws.

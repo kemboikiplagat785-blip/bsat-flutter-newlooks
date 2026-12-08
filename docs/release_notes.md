@@ -4,6 +4,33 @@ Changes since the new-look app (4.2.23+12), newest first.
 
 ---
 
+## 4.2.65+12 (8 Dec 2026)
+
+Three new ways to sell and keep customers: customer rewards, a WhatsApp sales bot and an SMS sales bot. All three are off until you turn them on.
+
+### New
+- **Customer rewards** (Data → Customer rewards). Customers earn points for buying and for bringing friends, and get a free bundle when they have enough.
+  - Each customer gets a short code (like BS4821). A new customer who texts a friend's code earns that friend points after their first purchase.
+  - Points for every purchase too, with a daily limit on referrals and points that expire after a set number of days without earning.
+  - A customer texts **POINTS** to see their balance and **REDEEM** to get the free bundle. A bundle already bought today waits for midnight, and one that keeps failing gives the points back.
+  - Settings: points per purchase and per friend, points for a free bundle, and the free bundle, picked from the offers you have.
+  - Free bundles show as a cost in Business Insights.
+  - Replies can show the customer's code (`refc?`) and points (`pnts?`). Edit Reply has ready-made replies that use them.
+- **WhatsApp Bot** (Tools → WhatsApp Bot). Customers buy offers by chatting with your WhatsApp or WhatsApp Business on this phone. No linking is needed, only notification access.
+  - A customer sends a trigger (like Hi or *444#), picks an offer from your menu, enters the number to buy for and the paying number, and confirms. BSAT matches their M-Pesa payment, buys the offer and tells them the result.
+  - Your own triggers, menu offers, till and messages; sessions end when the customer stops replying or doesn't pay in time.
+  - Today's sessions, completed, failed and money received, plus a list of every session.
+- **SMS Bot** (Tools → SMS Bot). The same, by SMS, with fewer messages because the sender's number is known:
+  - The customer texts **BUY**, picks an offer, replies **0** to buy for their own number (or sends another number), and confirms.
+  - There's a daily limit of sessions per customer, so nobody can run up your SMS bill.
+  - Other customer texts (codes, POINTS, REDEEM, buy for another number) work as before.
+- **M-Pesa PIN prompt for both bots.** If your M-Pesa Till is set up online (My Link → M-Pesa Till), the customer gets a PIN prompt after confirming. If it isn't set up, or the prompt is cancelled, they get your till instructions instead.
+
+### Improved
+- **Bot menus show every offer you tick,** including offers turned off on this phone, as on a phone that forwards payments.
+
+---
+
 ## 4.2.63+12 (8 Dec 2026)
 
 Install this version on every phone that forwards over LAN: paired phones now answer each other when one is looked for.

@@ -328,6 +328,12 @@ class _ProfitHero extends StatelessWidget {
                         ],
                       ),
                     ),
+                  // Free bundles given for rewards points cost their price.
+                  if (totals.rewards > 0) ...[
+                    _minus(),
+                    _part('Free bundles (${totals.rewards})',
+                        totals.rewardsCost),
+                  ],
                 ],
               ),
               const SizedBox(height: 14),
@@ -396,6 +402,10 @@ class _ProfitHero extends StatelessWidget {
       );
 
   Widget _plus() => Text('+',
+      style: TextStyle(
+          color: _onCard.withValues(alpha: 0.8), fontWeight: FontWeight.w800));
+
+  Widget _minus() => Text('−',
       style: TextStyle(
           color: _onCard.withValues(alpha: 0.8), fontWeight: FontWeight.w800));
 }

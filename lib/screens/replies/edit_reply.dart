@@ -765,7 +765,9 @@ class _EditReplyPageState extends State<EditReplyPage> {
                               \n \t$interpunct topu? - amount still to send (top-up or repeat fee)
                               \n \t$interpunct date? - date today
                               \n \t$interpunct time? - time now
-                              \n \t$interpunct dayw? - day of the week \n
+                              \n \t$interpunct dayw? - day of the week
+                              \n \t$interpunct refc? - customer's rewards code (BS4821)
+                              \n \t$interpunct pnts? - customer's rewards points \n
                               \n For example: "Hello fnam? lnam?, there's no offer for Ksh amnt?.
                             ''',
                           ),
