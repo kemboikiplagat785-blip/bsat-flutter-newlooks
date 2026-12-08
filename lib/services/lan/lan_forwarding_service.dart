@@ -16,6 +16,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:bsat/utils/logger.dart';
 import 'package:flutter/foundation.dart';
 
 import 'lan_device_identity.dart';
@@ -153,6 +154,24 @@ class LanForwardingService extends ChangeNotifier
 
   /// Minimum time between verifications of the same announced address.
   final Duration discoveryVerifyCooldown;
+
+  /// How long a send waits for a paired phone to answer "where are you?"
+  /// when it is not at the address on record.
+  final Duration locateTimeout;
+
+  /// Sends in progress waiting for the phone with this fingerprint to
+  /// announce itself.
+  final Map<String, List<Completer<LanAnnouncement>>> _locating = {};
+
+  /// When each phone (by fingerprint) was last heard on this network.
+  final Map<String, DateTime> _lastHeard = {};
+
+  /// Whether a VPN is on on this phone (for [diagnoseUnreachable]).
+  final Future<bool> Function() vpnActive;
+
+  /// How recently a phone must have been heard to count as on this network.
+  static const Duration heardRecently = Duration(minutes: 2);
+  DateTime? _lastQueryAnswer;
   final Map<String, DateTime> _verifyAttempts = {};
   final Set<String> _verifying = {};
   bool _locksHeld = false;
@@ -206,7 +225,10 @@ class LanForwardingService extends ChangeNotifier
     this.discovery,
     this.networkLocks,
     this.discoveryVerifyCooldown = const Duration(seconds: 20),
-  })  : listenAddresses = listenAddresses ?? _privateAddresses,
+    this.locateTimeout = const Duration(seconds: 3),
+    Future<bool> Function()? vpnActive,
+  })  : vpnActive = vpnActive ?? isVpnActive,
+        listenAddresses = listenAddresses ?? _privateAddresses,
         clock = clock ?? DateTime.now,
         invitations = InvitationHost(clock: clock) {
     if (identity != null) {
@@ -232,7 +254,12 @@ class LanForwardingService extends ChangeNotifier
     events.add('${clock().toIso8601String()} $text');
     if (events.length > 200) events.removeAt(0);
     debugPrint('LAN FORWARDING: $text');
+    // Also in the app log file users send in: without it a LAN problem
+    // cannot be told apart from an Internet one there.
+    _fileLog.info(text);
   }
+
+  static final BsatLogger _fileLog = BsatLogger(tag: 'LAN');
 
   // ---------------------------------------------------------------- identity
 
@@ -412,6 +439,24 @@ class LanForwardingService extends ChangeNotifier
   /// probe; only then is it saved. The probe also tells the announcer this
   /// phone's current address, so both records are fixed by one exchange.
   void _onAnnouncement(LanAnnouncement announcement) {
+    final own = _identity;
+    if (announcement.query) {
+      if (own != null && announcement.fingerprint == own.fingerprint) {
+        _answerQuery(announcement.address);
+      }
+      return;
+    }
+    if (announcement.fingerprint == own?.fingerprint) return;
+    _lastHeard[announcement.fingerprint] = clock();
+    final waiting = _locating.remove(announcement.fingerprint);
+    if (waiting != null && !announcement.inviting) {
+      // A send is looking for this phone: it connects there itself (the
+      // handshake authenticates it), so no separate verification.
+      for (final completer in waiting) {
+        if (!completer.isCompleted) completer.complete(announcement);
+      }
+      return;
+    }
     if (announcement.inviting &&
         announcement.fingerprint != _identity?.fingerprint) {
       _invitesHeard[announcement.fingerprint] = (
@@ -421,6 +466,59 @@ class LanForwardingService extends ChangeNotifier
       );
     }
     unawaited(_verifyAnnouncement(announcement));
+  }
+
+  /// A paired phone cannot find this one: announce now, to everyone and to
+  /// it. At most once a second, whoever asks.
+  void _answerQuery(InternetAddress asker) {
+    final finder = discovery;
+    final own = _identity;
+    final port = _listenPort;
+    if (finder == null || own == null || port == null || _servers.isEmpty) {
+      return;
+    }
+    final now = clock();
+    final last = _lastQueryAnswer;
+    if (last != null && now.difference(last) < const Duration(seconds: 1)) {
+      return;
+    }
+    _lastQueryAnswer = now;
+    finder.announce(
+      fingerprint: own.fingerprint,
+      listenPort: port,
+      ownAddresses: boundAddresses,
+      alsoTo: asker,
+    );
+  }
+
+  /// Asks the network where [peer] is, for up to [locateTimeout]. Null when
+  /// it does not answer, or discovery is not running.
+  Future<LanAnnouncement?> _locate(LanPeer peer) async {
+    final finder = discovery;
+    final port = _listenPort;
+    if (finder == null || port == null || _servers.isEmpty) return null;
+    final completer = Completer<LanAnnouncement>();
+    _locating.putIfAbsent(peer.fingerprint, () => []).add(completer);
+    void ask() => finder.query(
+          fingerprint: peer.fingerprint,
+          listenPort: port,
+          ownAddresses: boundAddresses,
+        );
+    ask();
+    // Broadcasts can be lost: ask again every second while waiting.
+    final again = Timer.periodic(const Duration(seconds: 1), (_) => ask());
+    try {
+      return await completer.future.timeout(locateTimeout);
+    } on TimeoutException {
+      return null;
+    } finally {
+      again.cancel();
+      final waiting = _locating[peer.fingerprint];
+      waiting?.remove(completer);
+      if (waiting != null && waiting.isEmpty) {
+        _locating.remove(peer.fingerprint);
+      }
+    }
   }
 
   /// Announces the invitation until it is no longer active.
@@ -697,8 +795,33 @@ class LanForwardingService extends ChangeNotifier
 
   // ---------------------------------------------------------------- outbound
 
+  /// Opens a session with [deviceName] at its address on record. When it is
+  /// not there (or none is on record), asks the network where it is and
+  /// connects there once: a paired phone whose address changed is reached
+  /// at once instead of after its next announcement.
   Future<({SecureSession? session, LanPeer? peer, LanExchangeResult? failure})>
       _open(String deviceName) async {
+    final opened = await _openAtRecord(deviceName);
+    final own = _identity;
+    final peer = opened.peer;
+    if (opened.failure?.outcome != LanExchangeOutcome.unreachable ||
+        peer == null ||
+        own == null) {
+      return opened;
+    }
+    final found = await _locate(peer);
+    if (found == null) {
+      _log('${peer.deviceName} not at ${peer.lastAddress ?? 'no address'} '
+          'and did not answer on this network');
+      return opened;
+    }
+    _log('${peer.deviceName} answered from ${found.address.address}:'
+        '${found.port}; connecting there');
+    return _connect(own, peer, found.address, found.port);
+  }
+
+  Future<({SecureSession? session, LanPeer? peer, LanExchangeResult? failure})>
+      _openAtRecord(String deviceName) async {
     final own = _identity;
     if (own == null) {
       return (
@@ -948,6 +1071,31 @@ class LanForwardingService extends ChangeNotifier
     }
   }
 
+  /// Why [deviceName] could not be reached, for the user. Call it after a
+  /// probe or send to it failed as unreachable.
+  Future<LanUnreachableHint> diagnoseUnreachable(String deviceName) async {
+    final hint = await _diagnose(deviceName);
+    _log('$deviceName unreachable: ${hint.name}');
+    return hint;
+  }
+
+  Future<LanUnreachableHint> _diagnose(String deviceName) async {
+    if (await vpnActive()) return LanUnreachableHint.vpnActive;
+    // The listener binds only this phone's private LAN addresses.
+    final own = boundAddresses;
+    if (own.isEmpty) return LanUnreachableHint.noLocalNetwork;
+    final peer = (await peers.lookupDevice(deviceName)).peer;
+    final last = InternetAddress.tryParse(peer?.lastAddress ?? '');
+    final heardAt = peer == null ? null : _lastHeard[peer.fingerprint];
+    final heard =
+        heardAt != null && clock().difference(heardAt) < heardRecently;
+    if (heard) return LanUnreachableHint.heardButNoAnswer;
+    if (last != null && !own.any((a) => sameLanSubnet(a, last))) {
+      return LanUnreachableHint.otherNetwork;
+    }
+    return LanUnreachableHint.notHeard;
+  }
+
   @override
   Future<LanReachability> probe(String deviceName) async {
     final result = await _probe(deviceName).timeout(
@@ -1178,10 +1326,13 @@ class LanForwardingService extends ChangeNotifier
     final candidates = heard().take(3).toList();
     if (candidates.isEmpty) {
       _log('Short code: no inviting phone heard');
-      pairingError = 'No phone showing a pairing code was found. Keep the '
+      pairingError = await _withVpnWarning(
+          'No phone showing a pairing code was found. Keep the '
           'code on the screen of the other phone, check both phones are on '
-          'the same Wi-Fi or hotspot (VPN off), and try again. If it still '
-          'fails, scan the QR or type the long code.';
+          'the same Wi-Fi or hotspot (VPN off), and try again. A guest Wi-Fi, '
+          'or a router with "AP/client isolation", stops phones from finding '
+          "each other: use the main Wi-Fi or one phone's hotspot. If it still "
+          'fails, scan the QR or type the long code.');
       notifyListeners();
       return;
     }
@@ -1204,6 +1355,12 @@ class LanForwardingService extends ChangeNotifier
       if (!wrongPhone) break;
     }
     notifyListeners();
+  }
+
+  /// [message], led by a warning when a VPN is on on this phone.
+  Future<String> _withVpnWarning(String message) async {
+    if (!await vpnActive()) return message;
+    return 'A VPN is on on this phone: turn it off for pairing. $message';
   }
 
   /// Connects to [invitation] and starts the confirmation step; on failure
@@ -1256,7 +1413,7 @@ class LanForwardingService extends ChangeNotifier
       connection?.close();
       _log('Pairing connection failed (${error.runtimeType}) after '
           '${started.elapsedMilliseconds} ms');
-      pairingError = describeConnectError(error);
+      pairingError = await _withVpnWarning(describeConnectError(error));
       return null;
     }
   }

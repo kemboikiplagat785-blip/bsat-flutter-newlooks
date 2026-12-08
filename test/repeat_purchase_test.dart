@@ -3,6 +3,7 @@
 // fee holds a second same-day purchase of that offer as Second Attempt until
 // the customer adds the fee, or until midnight. Synthetic data only.
 import 'package:bsat/controllers/transaction_controller.dart';
+import 'package:bsat/models/transaction_message.dart';
 import 'package:bsat/services/payments.dart';
 import 'package:bsat/services/sms_sevice.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
@@ -548,6 +549,135 @@ void main() {
       expect(repeatFeeFor({'repeatFee': null}, '*180*5#'), 0);
       expect(repeatFeeFor({'repeatFee': 0}, '*180*5#'), 0);
       expect(repeatFeeFor(null, '*180*5#'), 0);
+    });
+  });
+
+  group('one payment, one row', () {
+    // Safaricom's answer to the sale of a repeat purchase.
+    const noCommission = 'You have successfully recommended Sh20=250MB,24hr '
+        'to 0712345678. You will not earn commission for this recommendation '
+        'as the number has already been recommended today.';
+    final holdReply = repeatPurchaseHoldReply(amount: 20, fee: 1);
+
+    Future<int> insertRow(Map<String, Object?> values) async =>
+        (await h.db).insert('transactions', {
+          'transactionId': 'SJK1REPT20',
+          'amount': 20,
+          'number': _number,
+          'source': 'JOHN DOE',
+          'canRetry': 0,
+          'simSubId': 0,
+          'smsDate': '1/1/26',
+          'smsTime': '10:00 AM',
+          'ussdDialed': '',
+          'ussdReply': '',
+          'targetOfferId': offer20,
+          'timeStamp': DateTime.now().millisecondsSinceEpoch,
+          ...values,
+        });
+
+    // The held row after the race: it took the confirmation of its sale.
+    Future<int> heldThatTookTheConfirmation() => insertRow({
+          'initialMessage': _paid('SJK1REPT20', 20),
+          'status': TransactionStatuses.pataTwice,
+          'ussdReply': '$noCommission\n•\n$holdReply',
+          'repeatFeePaid': 1,
+          'awaitingTopUp': 1,
+        });
+
+    // The redo that sold it.
+    Future<int> sale({String status = TransactionStatuses.pataTwice}) =>
+        insertRow({
+          'initialMessage': markRepeatFeePaid(_paid('SJK1REPT20', 20), fee: 1),
+          'status': status,
+          'ussdReply': 'You have successfully recommended',
+          'ussdDialed': '*180*5*2*0712345678*2*1#',
+        });
+
+    Future<List<Map<String, Object?>>> rows() async => (await h.db).query(
+        'transactions',
+        where: 'transactionId = ?',
+        whereArgs: ['SJK1REPT20']);
+
+    test("Safaricom's confirmation never lands on the held row", () async {
+      await seedSale();
+      await pay('SJK1REPT20', 20);
+      final held = await rowFor('SJK1REPT20');
+      // The redo selling it, still waiting for Safaricom.
+      await sale(status: TransactionStatuses.successfulPending);
+
+      await h.capture(() => controller.updateWithMessage(
+            TransactionMessage(
+              body: noCommission,
+              date: DateTime.now().millisecondsSinceEpoch,
+            ),
+            notifyReplies: false,
+          ));
+
+      final after = (await h.db).query('transactions',
+          where: 'id = ?', whereArgs: [held['id']]);
+      final heldAfter = (await after).single;
+      expect(heldAfter['status'], TransactionStatuses.secondAttempt);
+      expect(heldAfter['ussdReply'], held['ussdReply']);
+    });
+
+    test('a held row that took the confirmation is still replaced by its sale',
+        () async {
+      final heldId = await heldThatTookTheConfirmation();
+      final saleId = await sale(status: TransactionStatuses.successfulPending);
+
+      await controller.purgeAndMerge(saleId, heldId);
+
+      final left = await rows();
+      expect(left, hasLength(1));
+      expect(left.single['id'], heldId);
+      expect(left.single['status'], TransactionStatuses.pataTwice,
+          reason: "the confirmation it took is the sale's");
+      final reply = left.single['ussdReply'].toString();
+      expect(reply, contains('You will not earn commission'));
+      expect(reply, isNot(contains('Not dialed')));
+    });
+
+    test('two rows left by earlier versions are merged into one', () async {
+      final heldId = await heldThatTookTheConfirmation();
+      await sale();
+
+      expect(await controller.mergeSplitRepeatPurchases(), 1);
+
+      final left = await rows();
+      expect(left, hasLength(1));
+      expect(left.single['id'], heldId);
+      expect(left.single['status'], TransactionStatuses.pataTwice);
+      expect(left.single['repeatFeePaid'], 1);
+      expect(left.single['awaitingTopUp'], 0);
+      expect(left.single['repeatFeeAmount'], 1);
+      expect(await controller.mergeSplitRepeatPurchases(), 0,
+          reason: 'nothing left to merge');
+    });
+
+    test('a held repeat purchase still waiting is left alone', () async {
+      await insertRow({
+        'initialMessage': _paid('SJK1REPT20', 20),
+        'status': TransactionStatuses.secondAttempt,
+        'ussdReply': holdReply,
+        'awaitingTopUp': 1,
+      });
+
+      expect(await controller.mergeSplitRepeatPurchases(), 0);
+      expect(await rows(), hasLength(1));
+    });
+
+    test('the sale keeps only real replies', () {
+      expect(
+        soldRepeatPurchaseReply('Sold', '$noCommission\n•\n$holdReply'),
+        'Sold\n•\n$noCommission',
+      );
+      expect(isUndialedRepeatHold(holdReply), isTrue);
+      expect(
+        isUndialedRepeatHold(
+            'Repeat purchase sold at midnight: forwarding to Phone B'),
+        isFalse,
+      );
     });
   });
 }

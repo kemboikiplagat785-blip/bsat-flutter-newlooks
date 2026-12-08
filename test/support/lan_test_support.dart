@@ -84,6 +84,7 @@ class LanTestPhone {
     Duration replyTimeout = const Duration(seconds: 5),
     int preferredPort = 0,
     LanDiscovery? discovery,
+    Future<bool> Function()? vpnActive,
   }) async {
     final store = sqlite ?? SQLiteService(databaseOverride: await openPhoneDatabase());
     final peers = LanPeerStore(store);
@@ -103,6 +104,8 @@ class LanTestPhone {
       replyProcessor: replyProcessor,
       discovery: discovery,
       discoveryVerifyCooldown: Duration.zero,
+      // Never the test machine's own VPN.
+      vpnActive: vpnActive ?? () async => false,
     );
     return LanTestPhone._(name, id, store, peers, service, directory);
   }

@@ -3,6 +3,8 @@
 import 'dart:io';
 
 import 'package:bsat/services/lan/lan_discovery.dart';
+import 'package:bsat/services/lan/lan_forwarding_service.dart';
+import 'package:bsat/services/lan/lan_net_util.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -38,6 +40,20 @@ void main() {
         isNull,
       );
       expect(decodeLanAnnouncement(List.filled(400, 32), lan), isNull);
+    });
+
+    test('a query round-trips and is told apart from an announcement', () {
+      final decoded = decodeLanAnnouncement(
+          encodeLanAnnouncement(fingerprint, 47331, query: true), lan);
+      expect(decoded, isNotNull);
+      expect(decoded!.query, isTrue);
+      expect(decoded.inviting, isFalse);
+      expect(decoded.fingerprint, fingerprint);
+      expect(
+        decodeLanAnnouncement(encodeLanAnnouncement(fingerprint, 47331), lan)!
+            .query,
+        isFalse,
+      );
     });
 
     test('broadcast targets include limited and /24 directed broadcast', () {
@@ -147,6 +163,86 @@ void main() {
       final after = await b.peers.byFingerprint(aFingerprint);
       expect(after!.lastPort, before!.lastPort);
       expect(after.lastAddress, before.lastAddress);
+    });
+
+    test('a phone not at its recorded address is asked for and reached',
+        () async {
+      final aFingerprint = a.service.identity!.fingerprint;
+      // A moved (as after a network change); it has not announced since.
+      await b.sqlite.recordLanPeerConnection(
+        aFingerprint,
+        address: '127.0.0.1',
+        port: 1,
+        connectedAt: 0,
+      );
+
+      expect(await b.service.probe('Phone A'), LanReachability.reachable);
+      expect(
+        (await b.peers.byFingerprint(aFingerprint))!.lastPort,
+        a.service.listenPort,
+        reason: 'the address it answered from is saved',
+      );
+    });
+
+    test('a phone that does not answer stays unreachable, and says why',
+        () async {
+      // The periodic refresh: A announces itself, then BSAT stops on A.
+      await a.service.startListening();
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await a.service.stopListening();
+
+      expect(await b.service.probe('Phone A'), LanReachability.unreachable);
+      // A was heard on this network a moment ago.
+      expect(await b.service.diagnoseUnreachable('Phone A'),
+          LanUnreachableHint.heardButNoAnswer);
+    });
+  });
+
+  group('why a paired phone is unreachable', () {
+    late LanTestPhone a;
+    late LanTestPhone b;
+    var vpn = false;
+
+    setUp(() async {
+      vpn = false;
+      // No discovery: neither phone ever hears the other.
+      a = await LanTestPhone.create('Phone A');
+      b = await LanTestPhone.create('Phone B', vpnActive: () async => vpn);
+      await pairPhones(a, b);
+    });
+
+    tearDown(() async {
+      await a.dispose();
+      await b.dispose();
+    });
+
+    Future<void> recordA(String address) async =>
+        b.sqlite.recordLanPeerConnection(
+          a.service.identity!.fingerprint,
+          address: address,
+          port: 1,
+          connectedAt: 0,
+        );
+
+    test('same network, never heard: closed, or the Wi-Fi isolates phones',
+        () async {
+      await recordA('127.0.0.9');
+      final hint = await b.service.diagnoseUnreachable('Phone A');
+      expect(hint, LanUnreachableHint.notHeard);
+      expect(describeLanUnreachable(hint, 'Phone A'), contains('isolation'));
+    });
+
+    test('last seen on another network', () async {
+      await recordA('10.20.30.40');
+      expect(await b.service.diagnoseUnreachable('Phone A'),
+          LanUnreachableHint.otherNetwork);
+    });
+
+    test('a VPN on this phone is named first', () async {
+      vpn = true;
+      await recordA('10.20.30.40');
+      expect(await b.service.diagnoseUnreachable('Phone A'),
+          LanUnreachableHint.vpnActive);
     });
   });
 }

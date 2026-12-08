@@ -29,6 +29,11 @@ const String _announceType = 'bsat-lan-announce';
 /// Sent while a pairing invitation is shown, so a phone that types the short
 /// code finds the inviter. Older versions ignore it.
 const String _inviteType = 'bsat-lan-invite';
+
+/// "Where is the phone with this fingerprint?": sent when a paired phone is
+/// not at the address on record. That phone answers with an announcement.
+/// Older versions ignore it (and are found at their next announcement).
+const String _queryType = 'bsat-lan-query';
 const int _announceVersion = 1;
 
 /// Upper bound for a valid announcement datagram.
@@ -42,17 +47,28 @@ class LanAnnouncement {
   /// This phone is showing a pairing invitation.
   final bool inviting;
 
+  /// A query for the phone whose fingerprint is [fingerprint], sent by the
+  /// phone at [address] (listening on [port]).
+  final bool query;
+
   const LanAnnouncement(this.fingerprint, this.port, this.address,
-      {this.inviting = false});
+      {this.inviting = false, this.query = false});
 }
 
 /// Encodes an announcement. Contains only the public-key fingerprint and the
 /// listening port: no device name, no ID, nothing secret (an [inviting] one
 /// does not carry the pairing code either).
+///
+/// A [query] names the fingerprint of the phone looked for instead, and this
+/// phone's own listening port.
 List<int> encodeLanAnnouncement(String fingerprint, int port,
-        {bool inviting = false}) =>
+        {bool inviting = false, bool query = false}) =>
     utf8.encode(jsonEncode({
-      't': inviting ? _inviteType : _announceType,
+      't': query
+          ? _queryType
+          : inviting
+              ? _inviteType
+              : _announceType,
       'v': _announceVersion,
       'fp': fingerprint,
       'port': port,
@@ -67,7 +83,9 @@ LanAnnouncement? decodeLanAnnouncement(List<int> bytes, InternetAddress from) {
     final decoded = jsonDecode(utf8.decode(bytes));
     if (decoded is! Map) return null;
     final type = decoded['t'];
-    if ((type != _announceType && type != _inviteType) ||
+    if ((type != _announceType &&
+            type != _inviteType &&
+            type != _queryType) ||
         decoded['v'] != _announceVersion) {
       return null;
     }
@@ -79,7 +97,7 @@ LanAnnouncement? decodeLanAnnouncement(List<int> bytes, InternetAddress from) {
     }
     if (port is! int || port <= 0 || port > 65535) return null;
     return LanAnnouncement(fingerprint, port, from,
-        inviting: type == _inviteType);
+        inviting: type == _inviteType, query: type == _queryType);
   } catch (_) {
     return null;
   }
@@ -168,19 +186,39 @@ class LanDiscovery {
     if (identical(_socket, socket)) _socket = null;
   }
 
-  /// Sends one announcement to every target. Errors (no route on one
-  /// interface, broadcast refused) are ignored per target.
+  /// Sends one announcement to every target, and to [alsoTo] (the phone
+  /// that asked for it: a router that drops broadcasts may still pass it).
+  /// Errors (no route on one interface, broadcast refused) are ignored per
+  /// target.
   void announce({
     required String fingerprint,
     required int listenPort,
     required List<InternetAddress> ownAddresses,
     bool inviting = false,
+    InternetAddress? alsoTo,
   }) {
+    _send(
+      encodeLanAnnouncement(fingerprint, listenPort, inviting: inviting),
+      [...targets(ownAddresses), if (alsoTo != null) alsoTo],
+    );
+  }
+
+  /// Asks the phone with [fingerprint] to announce itself.
+  void query({
+    required String fingerprint,
+    required int listenPort,
+    required List<InternetAddress> ownAddresses,
+  }) {
+    _send(
+      encodeLanAnnouncement(fingerprint, listenPort, query: true),
+      targets(ownAddresses),
+    );
+  }
+
+  void _send(List<int> payload, List<InternetAddress> to) {
     final socket = _socket;
     if (socket == null) return;
-    final payload =
-        encodeLanAnnouncement(fingerprint, listenPort, inviting: inviting);
-    for (final target in targets(ownAddresses)) {
+    for (final target in to) {
       try {
         socket.send(payload, target, announcePort);
       } catch (_) {}

@@ -34,6 +34,7 @@ import '../services/forwarding_health_notice.dart';
 import '../services/client_service.dart';
 import '../services/shared_preferences_service.dart';
 import '../utils/forwarding_job_id.dart';
+import '../utils/logger.dart';
 import '../utils/forwarding_delivery_retry.dart';
 import '../utils/top_up.dart';
 import '../utils/repeat_purchase.dart';
@@ -79,6 +80,25 @@ class ForwardingAttemptResult {
 /// and emits replies/side effects (auto-save contacts, send confirmations).
 class TransactionController {
   static Timer? _forwardingConfirmationTimer;
+
+  /// A tick of [_forwardingConfirmationTimer] is still running: the next one
+  /// is skipped rather than overlapping it and sending the same work twice.
+  static bool _forwardingTickRunning = false;
+
+  /// [mergeSplitRepeatPurchases] has run in this isolate.
+  static bool _splitRepeatPurchasesMerged = false;
+
+  static final BsatLogger _forwardingLog = BsatLogger(tag: 'Forwarding');
+
+  /// A final confirmation is given up once its job is this old: Phone A has
+  /// long stopped waiting for it, or the phone is gone, renamed or unpaired.
+  static const Duration forwardingConfirmationMaxAge = Duration(hours: 48);
+
+  /// After the backend refuses a confirmation for good (404 Phone A unknown
+  /// online, 403 the phones not paired online), the Internet is not tried
+  /// again for it for this long.
+  static const Duration forwardingConfirmationOnlineRejectedPause =
+      Duration(minutes: 30);
   static final Set<String> _activeTopUpTransactionCodes = <String>{};
   static final Set<int> _activePausedOfferResumes = <int>{};
   static final Set<int> _activePausedForwardingResumes = <int>{};
@@ -153,12 +173,22 @@ class TransactionController {
       _forwardingConfirmationTimer ??= Timer.periodic(
         const Duration(seconds: 15),
         (_) async {
-          await _retryPendingForwardingConfirmations();
-          await checkForwardingHealth();
-          await _retryPendingForwardingDeliveries();
-          await _retryPendingPataMoreNotices();
-          await resolveInactiveLineFailures();
-          await resolveSafaricomRetryFailures();
+          if (_forwardingTickRunning) return;
+          _forwardingTickRunning = true;
+          try {
+            if (!_splitRepeatPurchasesMerged) {
+              _splitRepeatPurchasesMerged = true;
+              await mergeSplitRepeatPurchases();
+            }
+            await _retryPendingForwardingConfirmations();
+            await checkForwardingHealth();
+            await _retryPendingForwardingDeliveries();
+            await _retryPendingPataMoreNotices();
+            await resolveInactiveLineFailures();
+            await resolveSafaricomRetryFailures();
+          } finally {
+            _forwardingTickRunning = false;
+          }
         },
       );
       _retryPendingForwardingDeliveries();
@@ -316,6 +346,10 @@ class TransactionController {
       '$jobId:${DateTime.now().microsecondsSinceEpoch}:'
       '${Random.secure().nextInt(1 << 32)}';
 
+  @visibleForTesting
+  Future<void> retryPendingForwardingConfirmations() =>
+      _retryPendingForwardingConfirmations();
+
   Future<void> _retryPendingForwardingConfirmations() async {
     final due = await _sqliteService
         .dueForwardingConfirmations(DateTime.now().millisecondsSinceEpoch);
@@ -330,11 +364,35 @@ class TransactionController {
         continue;
       }
 
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final createdAt = forwardingJobCreatedAt(forwardingJobId);
+      if (createdAt != null &&
+          now - createdAt > forwardingConfirmationMaxAge.inMilliseconds) {
+        await _sqliteService.abandonForwardingConfirmation(
+            forwardingJobId, now);
+        _forwardingLog.warn(
+          'Confirmation given up: job older than '
+          '${forwardingConfirmationMaxAge.inHours}h',
+          {
+            'jobId': forwardingJobId,
+            'to': recipientDeviceName,
+            'attempts': attempt,
+          },
+        );
+        continue;
+      }
+
+      // Another isolate's worker may be sending it right now.
+      if (!await _sqliteService.claimForwardingConfirmation(
+          forwardingJobId, now)) {
+        continue;
+      }
+
       await _deliverForwardingConfirmation(
         forwardingJobId: forwardingJobId,
         recipientDeviceName: recipientDeviceName,
         transactionId: transactionId,
-        // Each retry waits longer, up to 5 minutes.
+        // Each retry waits longer, up to a minute.
         attempt: attempt + 1,
         resultStatus: row['resultStatus']?.toString() ??
             TransactionStatuses.doneConfirmed,
@@ -412,6 +470,7 @@ class TransactionController {
 
     // The confirmation goes back over the transport the job arrived on.
     final replyTransport = await _replyTransportForInboundJob(forwardingJobId);
+    Duration? retryAfter;
     try {
       if (replyTransport == null) {
         throw StateError('no usable reply transport for this job');
@@ -434,21 +493,55 @@ class TransactionController {
           'recipientDeviceName': recipientDeviceName,
         },
       });
+      final viaLan = identical(replyTransport, _lanForwardingTransport);
       var result = await replyTransport.submit(submission);
+      if (!result.accepted) {
+        _forwardingLog.warn('Confirmation not delivered', {
+          'jobId': forwardingJobId,
+          'to': recipientDeviceName,
+          'attempt': attempt,
+          'transport': viaLan ? 'lan' : 'online',
+          if (viaLan) 'lanOutcome': result.details['lanOutcome'],
+          if (viaLan && result.details['lanReason'] != null)
+            'lanReason': result.details['lanReason'],
+          if (!viaLan) 'statusCode': result.statusCode,
+        });
+      }
+      var onlineRejected = !viaLan && _isOnlineRejection(result);
       // The job came over LAN and Phone A cannot be reached there (Wi-Fi
       // asleep or changed): from the second try, the result also goes over
       // the Internet, so Phone A is not left Forwarded (Pending) until the
       // LAN comes back. Phone A applies a result once, however it arrives.
+      // Not while the backend has just refused it for good: phones paired
+      // only over LAN are not known to it, and asking again only repeats
+      // the refusal.
       if (!result.accepted &&
           attempt >= 2 &&
-          identical(replyTransport, _lanForwardingTransport)) {
+          viaLan &&
+          !await _onlineRecentlyRejected(forwardingJobId)) {
         debugPrint('FORWARDED_SMS CONFIRMATION: LAN failed for '
             'jobId=$forwardingJobId; trying the Internet');
         try {
           result = await _forwardingTransport.submit(submission);
+          onlineRejected = _isOnlineRejection(result);
+          if (!result.accepted) {
+            _forwardingLog.warn('Confirmation Internet fallback failed', {
+              'jobId': forwardingJobId,
+              'to': recipientDeviceName,
+              'statusCode': result.statusCode,
+            });
+          }
         } catch (e) {
           debugPrint('FORWARDED_SMS CONFIRMATION: Internet failed too: $e');
         }
+      }
+      if (onlineRejected) {
+        await _sqliteService.markForwardingConfirmationOnlineRejected(
+          forwardingJobId,
+          DateTime.now().millisecondsSinceEpoch,
+        );
+        // Sent only over the Internet: wait as long as the refusal holds.
+        if (!viaLan) retryAfter = forwardingConfirmationOnlineRejectedPause;
       }
 
       debugPrint(
@@ -472,9 +565,23 @@ class TransactionController {
       forwardingJobId,
       attempt: attempt,
       nextAttemptAt: DateTime.now()
-          .add(Duration(seconds: delaySeconds))
+          .add(retryAfter ?? Duration(seconds: delaySeconds))
           .millisecondsSinceEpoch,
     );
+  }
+
+  /// The backend's answer for a recipient it will not deliver to whatever
+  /// the retry: 404 Phone A not registered online, 403 not paired online.
+  static bool _isOnlineRejection(ForwardingSubmissionResult result) =>
+      !result.accepted &&
+      (result.statusCode == 404 || result.statusCode == 403);
+
+  Future<bool> _onlineRecentlyRejected(String forwardingJobId) async {
+    final row = await _sqliteService.getForwardingConfirmation(forwardingJobId);
+    final at = int.tryParse(row?['onlineRejectedAt']?.toString() ?? '');
+    return at != null &&
+        DateTime.now().millisecondsSinceEpoch - at <
+            forwardingConfirmationOnlineRejectedPause.inMilliseconds;
   }
 
 // ADD THIS NEW PUBLIC METHOD HERE
@@ -4941,6 +5048,58 @@ class TransactionController {
     return heldId;
   }
 
+  /// One payment shown as two Pata Twice rows: the held repeat purchase took
+  /// the Safaricom confirmation of the redo that sold it (earlier versions),
+  /// so the redo could not be merged into it. The sale is merged back into
+  /// the held row now, as it would have been. Returns how many were merged.
+  Future<int> mergeSplitRepeatPurchases() async {
+    var merged = 0;
+    try {
+      final pairs = await _sqliteService.splitRepeatPurchasePairs();
+      final done = <int>{};
+      for (final pair in pairs) {
+        final heldId = int.tryParse(pair['heldId']?.toString() ?? '');
+        final saleId = int.tryParse(pair['saleId']?.toString() ?? '');
+        if (heldId == null || saleId == null) continue;
+        if (done.contains(heldId) || done.contains(saleId)) continue;
+        done..add(heldId)..add(saleId);
+        final saleMessage = pair['saleMessage']?.toString();
+        final saleJobId = pair['saleJobId']?.toString() ?? '';
+        final heldSender = pair['heldSender']?.toString().trim() ?? '';
+        await purgeAndMerge(saleId, heldId);
+        if ((await _sqliteService.queryOne('transactions', saleId))
+            .isNotEmpty) {
+          continue; // Not merged.
+        }
+        final fee = repeatFeeOfMessage(saleMessage);
+        await _sqliteService.updateStuff(
+          {
+            'repeatFeePaid': 1,
+            'awaitingTopUp': 0,
+            'requiredTopUp': null,
+            'targetAmount': null,
+            if ((fee ?? 0) > 0) 'repeatFeeAmount': fee,
+            // Phone B: the sale's result belongs to the job Phone A waits on.
+            if (heldSender.isNotEmpty && saleJobId.isNotEmpty)
+              'forwardingJobId': saleJobId,
+          },
+          'id = ?',
+          [heldId],
+          'transactions',
+        );
+        merged++;
+      }
+      if (merged > 0) {
+        await settlePaidRepeatPurchases();
+        debugPrint('REPEAT PURCHASE: merged $merged split Pata Twice '
+            'payment(s) back into one row each');
+      }
+    } catch (e) {
+      debugPrint('REPEAT PURCHASE: merging split rows failed: $e');
+    }
+    return merged;
+  }
+
   /// A paid repeat purchase dialed here is Pata Twice once it is sold
   /// (Successful, Confirmed or Advanced), never Successful (Confirmed). One
   /// forwarded to a paired phone stays Forwarded (Successful) here: Pata
@@ -9251,7 +9410,7 @@ class TransactionController {
       if (targetStatus == TransactionStatuses.pataTwice)
         TransactionStatuses.pataTwice,
     ];
-    final eligibleTransactions = await _sqliteService.queryCustom(
+    final eligibleRows = await _sqliteService.queryCustom(
       'transactions',
       'status IN (${List.filled(eligibleStatuses.length, '?').join(', ')}) '
           'AND (timeStamp BETWEEN ? AND ? OR retryStartedAt BETWEEN ? AND ?)',
@@ -9283,6 +9442,15 @@ class TransactionController {
         'targetOfferId',
       ],
     );
+    // A held repeat purchase is never dialed, so no Safaricom message is
+    // its own: the one that matches it (same payment, number and amount)
+    // belongs to the redo selling it, which may be dialing right now.
+    final eligibleTransactions = [
+      for (final row in eligibleRows)
+        if (!(row['status'] == TransactionStatuses.secondAttempt &&
+            isUndialedRepeatHold(row['ussdReply']?.toString())))
+          row,
+    ];
 
     var candidates = acknowledgedWithoutRecipient
         ? advancedTransactionsForAcknowledgement(

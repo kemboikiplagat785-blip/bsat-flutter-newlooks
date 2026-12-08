@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:bsat/models/code_signature.dart';
 import 'package:bsat/models/transaction.dart';
 import 'package:bsat/utils/constants.dart';
+import 'package:bsat/utils/repeat_purchase.dart';
 import 'package:bsat/utils/logger.dart';
 import 'package:bsat/utils/forwarding_identifiers.dart';
 import 'package:bsat/utils/forwarding_delivery_retry.dart';
@@ -421,7 +422,10 @@ class SQLiteService {
         nextAttemptAt INTEGER NOT NULL DEFAULT 0,
         resultStatus TEXT NOT NULL DEFAULT 'transaction-confirmed',
         requiredTopUp INTEGER,
-        targetAmount INTEGER
+        targetAmount INTEGER,
+        claimedUntil INTEGER,
+        onlineRejectedAt INTEGER,
+        abandonedAt INTEGER
       )
     ''');
     await db.execute('''
@@ -600,6 +604,9 @@ class SQLiteService {
       'resultStatus': "TEXT NOT NULL DEFAULT 'transaction-confirmed'",
       'requiredTopUp': 'INTEGER',
       'targetAmount': 'INTEGER',
+      'claimedUntil': 'INTEGER',
+      'onlineRejectedAt': 'INTEGER',
+      'abandonedAt': 'INTEGER',
     }.entries) {
       try {
         await db.query('forwardingConfirmations',
@@ -2462,6 +2469,10 @@ class SQLiteService {
         'resultStatus': resultStatus,
         'requiredTopUp': requiredTopUp,
         'targetAmount': targetAmount,
+        // The caller sends it now: no retry worker may send it meanwhile.
+        'claimedUntil': DateTime.now()
+            .add(forwardingConfirmationClaimLease)
+            .millisecondsSinceEpoch,
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
@@ -2487,11 +2498,22 @@ class SQLiteService {
         'resultStatus': resultStatus,
         'requiredTopUp': requiredTopUp,
         'targetAmount': targetAmount,
+        // The caller sends it now: no retry worker may send it meanwhile.
+        'claimedUntil': DateTime.now()
+            .add(forwardingConfirmationClaimLease)
+            .millisecondsSinceEpoch,
       },
       conflictAlgorithm: ConflictAlgorithm.ignore,
     );
     return insertedId != -1;
   }
+
+  /// How long a sender owns a queued confirmation it is sending. Every
+  /// isolate (app, background service, FCM and SMS handlers) runs the retry
+  /// worker on the same table; the claim keeps them from sending the same
+  /// confirmation at once. A sender that dies leaves it to the next worker
+  /// after this lease.
+  static const Duration forwardingConfirmationClaimLease = Duration(minutes: 3);
 
   Future<List<Map<String, dynamic>>> dueForwardingConfirmations(
     int now,
@@ -2499,11 +2521,33 @@ class SQLiteService {
     final db = await database;
     return db.query(
       'forwardingConfirmations',
-      where: 'nextAttemptAt <= ?',
-      whereArgs: [now],
+      where: 'nextAttemptAt <= ? AND abandonedAt IS NULL '
+          'AND COALESCE(claimedUntil, 0) <= ?',
+      whereArgs: [now, now],
     );
   }
 
+  /// Claims a due confirmation for one send. False when it is no longer due,
+  /// was given up, or another worker holds it.
+  Future<bool> claimForwardingConfirmation(
+    String forwardingJobId,
+    int now,
+  ) async {
+    final db = await database;
+    final updated = await db.update(
+      'forwardingConfirmations',
+      {
+        'claimedUntil':
+            now + forwardingConfirmationClaimLease.inMilliseconds,
+      },
+      where: 'forwardingJobId = ? AND nextAttemptAt <= ? '
+          'AND abandonedAt IS NULL AND COALESCE(claimedUntil, 0) <= ?',
+      whereArgs: [forwardingJobId, now, now],
+    );
+    return updated == 1;
+  }
+
+  /// Records the send and releases the claim.
   Future<void> scheduleForwardingConfirmationRetry(
     String forwardingJobId, {
     required int attempt,
@@ -2512,7 +2556,41 @@ class SQLiteService {
     final db = await database;
     await db.update(
       'forwardingConfirmations',
-      {'attempt': attempt, 'nextAttemptAt': nextAttemptAt},
+      {
+        'attempt': attempt,
+        'nextAttemptAt': nextAttemptAt,
+        'claimedUntil': null,
+      },
+      where: 'forwardingJobId = ?',
+      whereArgs: [forwardingJobId],
+    );
+  }
+
+  /// The backend refused the confirmation for good (Phone A unknown online,
+  /// or the phones not paired online): mostly phones paired only over LAN.
+  Future<void> markForwardingConfirmationOnlineRejected(
+    String forwardingJobId,
+    int at,
+  ) async {
+    final db = await database;
+    await db.update(
+      'forwardingConfirmations',
+      {'onlineRejectedAt': at},
+      where: 'forwardingJobId = ?',
+      whereArgs: [forwardingJobId],
+    );
+  }
+
+  /// Stops sending a confirmation. The row stays, so the forwarding health
+  /// check does not queue the same result again.
+  Future<void> abandonForwardingConfirmation(
+    String forwardingJobId,
+    int at,
+  ) async {
+    final db = await database;
+    await db.update(
+      'forwardingConfirmations',
+      {'abandonedAt': at, 'claimedUntil': null},
       where: 'forwardingJobId = ?',
       whereArgs: [forwardingJobId],
     );
@@ -3349,7 +3427,7 @@ class SQLiteService {
     return db.transaction((txn) async {
       final rows = await txn.query(
         'transactions',
-        columns: ['status', 'retryState'],
+        columns: ['status', 'retryState', 'ussdReply'],
         where: 'id = ?',
         whereArgs: [replacedTransactionId],
         limit: 1,
@@ -3357,10 +3435,17 @@ class SQLiteService {
       if (rows.isEmpty) return false;
       final status = rows.first['status']?.toString();
       final retryState = rows.first['retryState']?.toString();
-      if (status == TransactionStatuses.successfulPending ||
-          isFinalSaleStatus(status) ||
-          retryState == 'claimed' ||
-          retryState == 'dispatching') {
+      final replacedReply = rows.first['ussdReply']?.toString();
+      // A held repeat purchase was never dialed: a success on it can only be
+      // the Safaricom confirmation of the redo that sells it, which reached
+      // it while the redo was dialing. The redo still replaces it, so one
+      // payment stays one row.
+      final heldRepeat = isUndialedRepeatHold(replacedReply);
+      if (retryState == 'claimed' ||
+          retryState == 'dispatching' ||
+          (!heldRepeat &&
+              (status == TransactionStatuses.successfulPending ||
+                  isFinalSaleStatus(status)))) {
         return false;
       }
       // [replacement] was read before this transaction; a Safaricom SMS
@@ -3382,6 +3467,18 @@ class SQLiteService {
         row['ussdReply'] = current.first['ussdReply'];
         row['canRetry'] = 0;
       }
+      if (heldRepeat) {
+        // The confirmation the held row took belongs to this sale.
+        if (isFinalSaleStatus(status) &&
+            !isFinalSaleStatus(row['status']?.toString())) {
+          row['status'] = status;
+          row['canRetry'] = 0;
+        }
+        row['ussdReply'] = soldRepeatPurchaseReply(
+          row['ussdReply']?.toString(),
+          replacedReply,
+        );
+      }
       await txn.delete(
         'transactions',
         where: 'id IN (?, ?)',
@@ -3390,6 +3487,41 @@ class SQLiteService {
       await txn.insert('transactions', row);
       return true;
     });
+  }
+
+  /// Repeat purchases that earlier versions left as two rows: the held row
+  /// (never dialed) that took the Safaricom confirmation of its sale, and
+  /// the sale itself (its payment marked "Repeat fee paid"). One payment,
+  /// so they are merged back into the held row.
+  Future<List<Map<String, dynamic>>> splitRepeatPurchasePairs() async {
+    final db = await database;
+    return db.rawQuery('''
+      SELECT h.id AS heldId, s.id AS saleId,
+             s.forwardingJobId AS saleJobId, s.initialMessage AS saleMessage,
+             h.forwardingSenderDeviceName AS heldSender
+      FROM transactions h
+      JOIN transactions s
+        ON s.transactionId = h.transactionId AND s.id > h.id
+      WHERE COALESCE(h.transactionId, '') != ''
+        AND h.ussdReply LIKE ? AND h.ussdReply LIKE ?
+        AND h.status IN (?, ?, ?)
+        AND s.initialMessage LIKE ?
+        AND s.status IN (?, ?, ?, ?, ?)
+        AND COALESCE(s.retryState, 'ready') NOT IN ('claimed', 'dispatching')
+      ORDER BY h.id
+    ''', [
+      '%$repeatPurchaseHoldMark%',
+      '%Not dialed. Awaiting KSh%',
+      TransactionStatuses.successfulPending,
+      TransactionStatuses.doneConfirmed,
+      TransactionStatuses.pataTwice,
+      '$repeatFeePaidPrefix%',
+      TransactionStatuses.done,
+      TransactionStatuses.successfulPending,
+      TransactionStatuses.doneConfirmed,
+      TransactionStatuses.pataTwice,
+      TransactionStatuses.advancedUssd,
+    ]);
   }
 
   /// After a redo of [originalId] (same M-PESA payment, new row [redoId]) when

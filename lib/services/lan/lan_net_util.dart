@@ -172,9 +172,84 @@ String describeConnectError(Object error) {
           'Wi-Fi off, or client isolation).';
     }
     if (message.contains('timed out') || code == 110 || code == 10060) {
-      return 'Receiver unreachable: connection timed out.';
+      return 'Receiver unreachable: connection timed out. BSAT may be closed '
+          'on the other phone, or this Wi-Fi blocks phones from talking to '
+          'each other (guest network or client isolation).';
     }
     return 'Socket error: ${error.osError?.message ?? error.message}';
   }
   return 'Connection failed: $error';
 }
+
+/// VPN tunnel interface prefixes. A VPN on this phone (especially with
+/// "block connections without VPN") can stop it reaching phones on the same
+/// Wi-Fi.
+const List<String> _vpnInterfacePrefixes = ['tun', 'tap', 'ipsec', 'wg', 'ppp'];
+
+/// True when an interface of this phone looks like an active VPN tunnel.
+Future<bool> isVpnActive() async {
+  try {
+    final interfaces = await NetworkInterface.list(includeLoopback: false);
+    return interfaces.any((interface) =>
+        interface.addresses.isNotEmpty &&
+        _vpnInterfacePrefixes.any(interface.name.toLowerCase().startsWith));
+  } catch (_) {
+    return false;
+  }
+}
+
+/// True when [a] and [b] are IPv4 addresses in the same /24, the subnet of
+/// home routers and Android hotspots.
+bool sameLanSubnet(InternetAddress a, InternetAddress b) {
+  if (a.type != InternetAddressType.IPv4 ||
+      b.type != InternetAddressType.IPv4) {
+    return false;
+  }
+  final x = a.rawAddress;
+  final y = b.rawAddress;
+  return x[0] == y[0] && x[1] == y[1] && x[2] == y[2];
+}
+
+/// Why a paired phone could not be reached, as far as this phone can tell.
+enum LanUnreachableHint {
+  /// A VPN is on on this phone.
+  vpnActive,
+
+  /// This phone is on no Wi-Fi, hotspot or wired network.
+  noLocalNetwork,
+
+  /// The phone was last seen on a different network than this one.
+  otherNetwork,
+
+  /// Same network, but nothing heard from it lately: BSAT closed or killed
+  /// there, or the Wi-Fi keeps phones from talking to each other.
+  notHeard,
+
+  /// Heard on this network lately, yet it did not accept the connection.
+  heardButNoAnswer,
+}
+
+/// What to tell the user about [hint] for the paired phone [deviceName].
+String describeLanUnreachable(LanUnreachableHint hint, String deviceName) =>
+    switch (hint) {
+      LanUnreachableHint.vpnActive =>
+        'A VPN is on on this phone. It can stop BSAT reaching phones on the '
+            'same Wi-Fi: turn it off, or allow local network access in the '
+            'VPN app.',
+      LanUnreachableHint.noLocalNetwork =>
+        'This phone is not on Wi-Fi or a hotspot. Join the same Wi-Fi or '
+            'hotspot as $deviceName.',
+      LanUnreachableHint.otherNetwork =>
+        '$deviceName was last seen on a different network. Put both phones '
+            'on the same Wi-Fi or hotspot.',
+      LanUnreachableHint.notHeard =>
+        'Nothing heard from $deviceName on this Wi-Fi. Check BSAT is open on '
+            '$deviceName. If it is, this Wi-Fi may block phones from talking '
+            'to each other (guest network, or "AP/client isolation" on the '
+            "router): use the router's main Wi-Fi, turn isolation off, or "
+            "use one phone's hotspot.",
+      LanUnreachableHint.heardButNoAnswer =>
+        '$deviceName is on this Wi-Fi but did not accept the connection. '
+            'Open BSAT on $deviceName, check its battery saving is off for '
+            'BSAT, then check again.',
+    };

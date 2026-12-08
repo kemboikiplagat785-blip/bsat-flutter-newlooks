@@ -29,11 +29,36 @@ final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // BsatLogger.captureLogs();
-
-  // WhatsApp Web runs in this isolate only; the background service sends
-  // its WhatsApp replies through it (one session per account).
+  // As early as before: the background service's WhatsApp replies need it.
   whatsappService.registerAsOwner();
+  await _startServices();
+  _startUi();
+}
+
+/// Started by Android without BSAT's screen (phone restarted, the process
+/// restarted after Android killed it, or an SMS or FCM message started it)
+/// while this phone has a LAN pairing; see MainEngine.kt. Runs the services,
+/// LAN forwarding included, so paired phones reach this one without BSAT
+/// being opened. The screens start when BSAT's screen attaches.
+@pragma('vm:entry-point')
+Future<void> lanHeadlessMain() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  const engine = MethodChannel('com.bsat.app/main_engine');
+  engine.setMethodCallHandler((call) async {
+    if (call.method == 'startUi') _startUi();
+  });
+  await _startServices();
+  try {
+    if (await engine.invokeMethod<bool>('headlessReady') ?? false) _startUi();
+  } on MissingPluginException {
+    // Not started by MainEngine (no native side): nothing waits for the UI.
+  }
+}
+
+/// Everything BSAT runs in this isolate apart from its screens.
+Future<void> _startServices() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // BsatLogger.captureLogs();
 
   // BsatLogger.runZonedWithLogs(() async {
   await BsatLogger.initFileLogging();
@@ -60,9 +85,6 @@ Future<void> main() async {
   // for the network.
   startLanForwardingInMainIsolate();
 
-  // Initialize Firebase Messaging (Don't await to prevent blocking startup)
-  FirebaseMessagingService().initNotifications();
-
   // Firebase crashlytics is already partly integrated via captureLogs, but we can keep these
   // or let logger.dart handle it if we want to forward it there instead.
   // We'll leave them as is for now.
@@ -77,6 +99,22 @@ Future<void> main() async {
     FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
     return true;
   };
+}
+
+bool _uiStarted = false;
+
+/// BSAT's screens, and what needs them: started once, with the screen.
+void _startUi() {
+  if (_uiStarted) return;
+  _uiStarted = true;
+
+  // WhatsApp Web runs in this isolate only; the background service sends
+  // its WhatsApp replies through it (one session per account).
+  whatsappService.registerAsOwner();
+
+  // Initialize Firebase Messaging (Don't await to prevent blocking startup).
+  // It asks for the notification permission, which needs the screen.
+  FirebaseMessagingService().initNotifications();
 
   runApp(
     ChangeNotifierProvider(

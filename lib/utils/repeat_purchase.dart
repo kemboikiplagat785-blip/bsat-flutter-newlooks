@@ -51,6 +51,36 @@ String markRepeatFeePaid(String body, {int? fee}) =>
 /// The reply stored on a held repeat purchase.
 String repeatPurchaseHoldReply({required int amount, required int fee}) =>
     '$repeatPurchaseHoldMark: this customer already bought the KSh $amount '
-    'offer today, and Safaricom pays commission only on the first. Not '
-    'dialed. Awaiting KSh $fee (KSh ${amount + fee} in all), or sold at '
+    'offer today, and Safaricom pays commission only on the first. '
+    '$_notDialedMark $fee (KSh ${amount + fee} in all), or sold at '
     'midnight.';
+
+const _notDialedMark = 'Not dialed. Awaiting KSh';
+
+/// Whether [ussdReply] carries the reply of a held repeat purchase: a row
+/// that was never dialed. Unlike [isRepeatPurchaseHold] it does not match the
+/// notes of a held purchase being sold ("Repeat purchase sold at
+/// midnight...").
+bool isUndialedRepeatHold(String? ussdReply) {
+  final reply = ussdReply ?? '';
+  return reply.contains(repeatPurchaseHoldMark) &&
+      reply.contains(_notDialedMark);
+}
+
+/// The reply of a held repeat purchase's sale: [saleReply] (the redo's),
+/// with what the held row gathered ([heldReply]: a Safaricom confirmation
+/// that reached it while the redo was dialing) kept, and the held row's own
+/// "Not dialed. Awaiting..." note left out, since it is sold now.
+String soldRepeatPurchaseReply(String? saleReply, String? heldReply) {
+  const separator = '\n•\n';
+  final entries = <String>[
+    for (final entry in (saleReply ?? '').split(separator))
+      if (entry.trim().isNotEmpty) entry,
+  ];
+  for (final entry in (heldReply ?? '').split(separator)) {
+    if (entry.trim().isEmpty || isUndialedRepeatHold(entry)) continue;
+    if (entries.any((kept) => kept.contains(entry.trim()))) continue;
+    entries.add(entry);
+  }
+  return entries.join(separator);
+}

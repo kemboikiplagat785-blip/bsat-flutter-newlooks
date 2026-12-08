@@ -1,7 +1,19 @@
 package com.bsat.app
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import androidx.core.content.ContextCompat
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
@@ -15,32 +27,111 @@ import io.flutter.plugin.common.MethodChannel
  *   the Wi-Fi packet filter, which many phones apply with the screen off.
  *
  * Both are non-reference-counted, so repeated acquire/release calls are safe.
+ *
+ * Also on this channel:
+ * - `setAutoStart`: whether this phone has a LAN pairing, saved so the main
+ *   engine starts without the screen after a restart (see [MainEngine]).
+ * - `networkChanged` (to Dart): a Wi-Fi, wired or hotspot network came, went
+ *   or changed its addresses, so the listener rebinds and this phone
+ *   announces itself at once instead of at the next 30-second refresh.
  */
 object LanNetworkLocks {
     const val CHANNEL = "com.bsat.app/lan_network"
     private const val TAG = "bsat:lan"
+    private const val LOG_TAG = "BsatLanNetwork"
+    private const val PREFS = "bsat_lan"
+    private const val KEY_AUTO_START = "auto_start"
+
+    /** Hidden in the SDK, sent by every Android version with a hotspot. */
+    private const val WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
+
+    /** Several callbacks arrive for one change: Dart hears it once. */
+    private const val CHANGE_DEBOUNCE_MS = 1500L
 
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var channel: MethodChannel? = null
+    private var monitoring = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val notifyChange = Runnable { channel?.invokeMethod("networkChanged", null) }
 
     fun register(messenger: BinaryMessenger, context: Context) {
         val appContext = context.applicationContext
-        MethodChannel(messenger, CHANNEL).setMethodCallHandler { call, result ->
-            try {
-                when (call.method) {
-                    "acquire" -> {
-                        acquire(appContext)
-                        result.success(null)
+        channel = MethodChannel(messenger, CHANNEL).also {
+            it.setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "acquire" -> {
+                            acquire(appContext)
+                            result.success(null)
+                        }
+                        "release" -> {
+                            release()
+                            result.success(null)
+                        }
+                        "setAutoStart" -> {
+                            setAutoStart(appContext, call.arguments == true)
+                            result.success(null)
+                        }
+                        else -> result.notImplemented()
                     }
-                    "release" -> {
-                        release()
-                        result.success(null)
-                    }
-                    else -> result.notImplemented()
+                } catch (e: Exception) {
+                    result.error("lan_locks", e.message, null)
                 }
-            } catch (e: Exception) {
-                result.error("lan_locks", e.message, null)
             }
+        }
+        startMonitoring(appContext)
+    }
+
+    fun autoStartWanted(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_START, false)
+
+    private fun setAutoStart(context: Context, wanted: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_START, wanted).apply()
+    }
+
+    private fun onNetworkChange() {
+        mainHandler.removeCallbacks(notifyChange)
+        mainHandler.postDelayed(notifyChange, CHANGE_DEBOUNCE_MS)
+    }
+
+    /** Watches Wi-Fi, wired and hotspot networks for the process's life. */
+    @Synchronized
+    private fun startMonitoring(context: Context) {
+        if (monitoring) return
+        monitoring = true
+        try {
+            val connectivity =
+                context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                // A router or hotspot without internet still carries LAN.
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            connectivity.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = onNetworkChange()
+                override fun onLost(network: Network) = onNetworkChange()
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+                    onNetworkChange()
+            })
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, "Network callback unavailable: ${e.javaClass.simpleName}")
+        }
+        try {
+            // This phone's own hotspot is not a network it joins: watch it apart.
+            ContextCompat.registerReceiver(
+                context,
+                object : BroadcastReceiver() {
+                    override fun onReceive(context: Context?, intent: Intent?) = onNetworkChange()
+                },
+                IntentFilter(WIFI_AP_STATE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, "Hotspot receiver unavailable: ${e.javaClass.simpleName}")
         }
     }
 

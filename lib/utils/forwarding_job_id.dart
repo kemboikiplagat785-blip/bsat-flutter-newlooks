@@ -24,3 +24,12 @@ class ForwardingJobId {
     return 'fwd_${randomPart}_$timestamp';
   }
 }
+
+/// When Phone A created [forwardingJobId] (`fwd_<code>_<epoch ms>`), or null
+/// for an id in any other form.
+int? forwardingJobCreatedAt(String forwardingJobId) {
+  final match = RegExp(r'^fwd_[A-Za-z0-9]*_(\d{13})$').firstMatch(
+    forwardingJobId,
+  );
+  return match == null ? null : int.tryParse(match.group(1)!);
+}

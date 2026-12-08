@@ -6,6 +6,7 @@ import 'package:bsat/controllers/transaction_controller.dart';
 import 'package:bsat/services/lan/lan_forwarding_rules.dart';
 import 'package:bsat/services/lan/lan_forwarding_service.dart';
 import 'package:bsat/services/lan/lan_local_identity.dart';
+import 'package:bsat/services/lan/lan_net_util.dart';
 import 'package:bsat/services/lan/lan_peer_store.dart';
 import 'package:bsat/services/lan_forwarding_transport.dart';
 import 'package:bsat/services/sqlite_service.dart';
@@ -54,6 +55,10 @@ class LanManagementDependencies {
   /// Asks Android to let BSAT run without battery optimisation.
   final Future<void> Function() requestBatteryUnrestricted;
 
+  /// Why a paired phone that did not answer cannot be reached, for the
+  /// user; null when nothing more can be said.
+  final Future<String?> Function(String deviceName) explainUnreachable;
+
   const LanManagementDependencies({
     required this.peers,
     required this.rules,
@@ -68,7 +73,19 @@ class LanManagementDependencies {
     this.resumePausedJobs = _noPausedJobs,
     this.batteryUnrestricted = _batteryUnknown,
     this.requestBatteryUnrestricted = _noBatteryRequest,
+    this.explainUnreachable = _noExplanation,
   });
+
+  static Future<String?> _noExplanation(String deviceName) async => null;
+
+  static Future<String?> _explainLanUnreachable(String deviceName) async {
+    final service = LanForwardingService.instance;
+    if (service == null) return null;
+    return describeLanUnreachable(
+      await service.diagnoseUnreachable(deviceName),
+      deviceName,
+    );
+  }
 
   static Future<void> _noPausedJobs(String deviceName) async {}
   static Future<bool?> _batteryUnknown() async => null;
@@ -116,6 +133,7 @@ class LanManagementDependencies {
       requestBatteryUnrestricted: () async {
         await Permission.ignoreBatteryOptimizations.requestSafely();
       },
+      explainUnreachable: _explainLanUnreachable,
     );
   }
 
@@ -166,6 +184,9 @@ class _LanManagementScreenState extends State<LanManagementScreen> {
 
   /// Latest authenticated probe per device name; absent while checking.
   final Map<String, LanReachability> _reachability = {};
+
+  /// Why each unreachable phone cannot be reached, when known.
+  final Map<String, String> _unreachableHints = {};
 
   /// Whether Android lets BSAT run without battery optimisation; null when
   /// unknown (not Android).
@@ -264,8 +285,14 @@ class _LanManagementScreenState extends State<LanManagementScreen> {
     for (final peer in _peers.where((peer) => peer.isTrusted)) {
       final name = peer.deviceName;
       _reachability.remove(name);
-      _deps.probe(name).then((result) {
+      _unreachableHints.remove(name);
+      _deps.probe(name).then((result) async {
         if (mounted) setState(() => _reachability[name] = result);
+        if (result != LanReachability.unreachable) return;
+        final hint = await _deps.explainUnreachable(name);
+        if (hint != null && mounted) {
+          setState(() => _unreachableHints[name] = hint);
+        }
       });
     }
     if (mounted) setState(() {});
@@ -740,11 +767,20 @@ class _LanManagementScreenState extends State<LanManagementScreen> {
           Icons.error_outline_rounded,
           Colors.redAccent,
           'LAN is not running on this phone · reopen the app'),
-      _ => _statusRow(
-          Icons.wifi_off_rounded,
-          Colors.orange,
-          'Paired · not reachable now (other network, or BSAT closed on '
-          '$name). Jobs wait for retry; they are never sent online.'),
+      _ => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _statusRow(
+                Icons.wifi_off_rounded,
+                Colors.orange,
+                'Paired · not reachable now (other network, or BSAT closed on '
+                '$name). Jobs wait for retry; they are never sent online.'),
+            if (_unreachableHints[name] case final hint?) ...[
+              const SizedBox(height: 4),
+              _statusRow(Icons.info_outline_rounded, Colors.grey, hint),
+            ],
+          ],
+        ),
     };
   }
 

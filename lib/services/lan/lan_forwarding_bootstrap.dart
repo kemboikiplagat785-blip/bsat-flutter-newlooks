@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:bsat/services/firebase_messaging_service.dart';
 import 'package:bsat/services/lan_forwarding_transport.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
+import 'package:bsat/utils/logger.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/widgets.dart';
 
@@ -50,13 +51,13 @@ Future<void> handleLanForwardingReply(LanForwardingData reply, LanPeer peer) =>
 /// available, LAN stays unavailable and nothing else changes.
 ///
 /// The listener runs only while this isolate runs and only after a pairing
-/// exists. It is refreshed when the app resumes and every 30 seconds, so a
-/// network change rebinds it. On Android this isolate's engine is cached
-/// process-wide (see MainActivity), so it keeps running when the app is in
-/// the background or its screen is closed; the foreground background service
-/// keeps the process alive. If Android still kills the process, LAN jobs fail
-/// their delivery attempt and stay on the existing retry schedules until BSAT
-/// is opened again.
+/// exists. It is refreshed at once when Android reports a network change,
+/// when the app resumes, and every 30 seconds. On Android this isolate's
+/// engine is cached process-wide (see MainEngine), so it keeps running when
+/// the app is in the background or its screen is closed; the foreground
+/// background service keeps the process alive. When Android restarts the
+/// process (or the phone restarts), the engine is started again without the
+/// screen while a pairing exists, so LAN comes back without opening BSAT.
 Future<void> startLanForwardingInMainIsolate() async {
   if (LanForwardingService.instance != null) return;
   final LanForwardingService service;
@@ -83,17 +84,48 @@ Future<void> startLanForwardingInMainIsolate() async {
   await refreshLanForwarding();
   WidgetsBinding.instance.addObserver(_LanLifecycleObserver());
   Timer.periodic(const Duration(seconds: 30), (_) => refreshLanForwarding());
+  onLanNetworkChanged(() async {
+    _log.info('Network changed: rebinding and announcing');
+    await refreshLanForwarding();
+  });
 }
+
+final BsatLogger _log = BsatLogger(tag: 'LAN');
 
 /// Loads the identity and (re)binds the listener when a pairing exists, and
 /// announces this phone so paired phones find it after an address change.
 /// With no pairing left (and none in progress) the listener, discovery and
 /// network locks are released.
-Future<void> refreshLanForwarding() async {
+///
+/// One refresh runs at a time; one asked for meanwhile runs right after it,
+/// so a network change during a refresh is never missed.
+Future<void> refreshLanForwarding() {
+  if (_refreshing != null) {
+    _refreshAgain = true;
+    return _refreshing!;
+  }
+  return _refreshing = () async {
+    try {
+      do {
+        _refreshAgain = false;
+        await _refreshOnce();
+      } while (_refreshAgain);
+    } finally {
+      _refreshing = null;
+    }
+  }();
+}
+
+Future<void>? _refreshing;
+bool _refreshAgain = false;
+
+Future<void> _refreshOnce() async {
   final service = LanForwardingService.instance;
   if (service == null) return;
   try {
-    if (await service.peers.isEmpty) {
+    final paired = !await service.peers.isEmpty;
+    await setLanAutoStart(paired);
+    if (!paired) {
       if (service.isListening && !service.isPairingActive) {
         await service.stopListening(reason: 'no pairings');
       }

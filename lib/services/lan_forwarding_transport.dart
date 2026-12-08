@@ -6,6 +6,7 @@ import 'package:bsat/services/forwarding_transport.dart';
 import 'package:bsat/services/lan/lan_forwarding_service.dart';
 import 'package:bsat/services/lan/lan_messages.dart';
 import 'package:bsat/services/sqlite_service.dart';
+import 'package:bsat/utils/logger.dart';
 
 /// Forwarding over an authenticated LAN session to a paired device.
 ///
@@ -68,8 +69,18 @@ class LanForwardingTransport implements ForwardingTransport {
         completed && await _isDeliveryAcknowledged(jobId),
       _ => completed,
     };
+    if (!accepted) {
+      _log.warn('${kind.name} not delivered over LAN', {
+        'jobId': jobId,
+        'to': recipient,
+        'outcome': result.outcome.name,
+        if (result.reason != null) 'reason': result.reason,
+      });
+    }
     return _result(accepted, result.outcome.name, reason: result.reason);
   }
+
+  static final BsatLogger _log = BsatLogger(tag: 'LAN');
 
   static ForwardingSubmissionResult _result(
     bool accepted,

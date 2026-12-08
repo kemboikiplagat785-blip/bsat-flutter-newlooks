@@ -24,7 +24,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         /** Process-wide main engine; it owns the LAN forwarding listener. */
-        private const val MAIN_ENGINE_ID = "bsat_main_engine"
+        private const val MAIN_ENGINE_ID = MainEngine.ID
     }
 
     /**
@@ -33,21 +33,14 @@ class MainActivity : FlutterActivity() {
      * this activity. Closing the screen, pressing Back or swiping BSAT out of
      * Recents destroys only the activity; the foreground background service
      * keeps the process alive, so paired phones stay connected over LAN.
-     * Reopening BSAT re-attaches to the same running engine.
+     * Reopening BSAT re-attaches to the same running engine. The engine may
+     * also have been started without the screen (see [MainEngine]).
      */
-    override fun provideFlutterEngine(context: Context): FlutterEngine {
-        val cache = FlutterEngineCache.getInstance()
-        cache.get(MAIN_ENGINE_ID)?.let { return it }
-        val engine = FlutterEngine(context.applicationContext)
-        // Engine-scoped channels: registered once, not on every re-attach.
-        val messenger = engine.dartExecutor.binaryMessenger
-        LanIdentityKeyWrapper.register(messenger, applicationContext)
-        LanNetworkLocks.register(messenger, applicationContext)
-        CpuWakeLock.register(messenger, applicationContext)
-        cache.put(MAIN_ENGINE_ID, engine)
-        // The activity delegate runs the Dart entrypoint on first attach only.
-        return engine
-    }
+    override fun provideFlutterEngine(context: Context): FlutterEngine =
+        // The activity delegate runs `main()` only on an engine that is not
+        // running Dart yet; a headless engine is told to start its UI in
+        // configureFlutterEngine.
+        MainEngine.getOrCreate(context)
 
     override fun shouldDestroyEngineWithHost(): Boolean = false
 
@@ -95,6 +88,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MainEngine.uiAttached()
 
         // open_filex drops its "open_file" channel whenever the activity
         // detaches (closing the screen, or just rotating it) and only builds

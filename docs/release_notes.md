@@ -4,6 +4,31 @@ Changes since the new-look app (4.2.23+12), newest first.
 
 ---
 
+## 4.2.63+12 (8 Dec 2026)
+
+Install this version on every phone that forwards over LAN: paired phones now answer each other when one is looked for.
+
+### Fixed
+- **A Pata Twice sale showed twice in History.** When a customer paid the repeat fee, the sale could appear as two Pata Twice transactions, as if the customer had bought twice. It is one payment and now shows as one transaction. Pairs left by earlier versions are merged into one when you update.
+- **Results to paired phones were resent without end.** A result Phone A never received was sent again every minute, for weeks, even to phones that were renamed or no longer paired. Now:
+  - results older than 2 days are no longer sent
+  - a phone the server does not know, or that is not paired online, is tried every 30 minutes instead of every minute
+  - the same result is never sent twice at once
+
+### Improved
+- **LAN keeps working after the phone restarts.** BSAT starts LAN in the background after a restart, or when Android stops and restarts the app, without you opening BSAT.
+- **LAN recovers within seconds after a Wi-Fi change.** When the router restarts, Wi-Fi reconnects or a hotspot turns on, BSAT updates its LAN connection at once instead of after up to a minute.
+- **A paired phone that changed its address is found at once.** BSAT asks the network where that phone is and sends there.
+- **LAN management tells you why a phone cannot be reached:**
+  - a VPN is on
+  - this phone is not on Wi-Fi or a hotspot
+  - the other phone is on a different network
+  - the Wi-Fi may block phones from talking to each other (guest network or "AP/client isolation")
+  - Pairing errors also warn about VPNs and guest Wi-Fi.
+- **LAN problems appear in the logs you send us,** so we can see what went wrong.
+
+---
+
 ## 4.2.62+12 (7 Dec 2026)
 
 Install this version on both paired phones: Phone B now checks forwarded payments for repeat purchases.
