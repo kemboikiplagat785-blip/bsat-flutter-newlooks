@@ -51,7 +51,8 @@ class _SettingsPageState extends State<SettingsPage> {
   bool autoScheduleFailed = false;
   bool smsBuyForAnother = false;
   bool downloadOffers = true;
-  int stalePendingRetryMinutes = 0;
+  bool stalePendingRetry = false;
+  int stalePendingRetryMinutes = kStalePendingRetryDefaultMinutes;
   bool bingwaAutoRetry = false;
 
   @override
@@ -83,8 +84,10 @@ class _SettingsPageState extends State<SettingsPage> {
         await sharedPreferencesService.getAutoScheduleFailed() ?? false;
     downloadOffers = await sharedPreferencesService.getDownloadOffers() ?? true;
     smsBuyForAnother = await SmsBuyForAnother.isEnabled();
+    stalePendingRetry =
+        await sharedPreferencesService.getStalePendingRetryEnabled();
     stalePendingRetryMinutes =
-        await sharedPreferencesService.getStalePendingRetryMinutes() ?? 0;
+        await sharedPreferencesService.getStalePendingRetryMinutes();
     bingwaAutoRetry =
         await sharedPreferencesService.getBingwaAutoRetryEnabled();
     _bingwaRetryController.text =
@@ -172,8 +175,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
             _buildToggleTile(
               label: 'Forward Masked Messages',
-              hint:
-                  'Forward masked messages the same way as unmasked messages',
+              hint: 'Forward masked messages the same way as unmasked messages',
               value: forwardMaskedMessages,
               onChanged: (val) async {
                 setState(() => forwardMaskedMessages = val);
@@ -279,36 +281,59 @@ class _SettingsPageState extends State<SettingsPage> {
               label: 'Auto-retry long pending transactions',
               hint:
                   'Retry transactions left in Successful(Pending) with no reply from Safaricom. A retry can buy again if Safaricom completed the first request.',
-              value: stalePendingRetryMinutes > 0,
+              value: stalePendingRetry,
               onChanged: (val) async {
-                final minutes =
-                    val ? kStalePendingRetryMinuteOptions.first : 0;
-                setState(() => stalePendingRetryMinutes = minutes);
+                setState(() => stalePendingRetry = val);
+                await sharedPreferencesService.setStalePendingRetryEnabled(val);
                 await sharedPreferencesService
-                    .setStalePendingRetryMinutes(minutes);
+                    .setStalePendingRetryMinutes(stalePendingRetryMinutes);
               },
             ),
-            if (stalePendingRetryMinutes > 0)
-              ListTile(
-                title: const Text('Retry after',
-                    style:
-                        TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
-                trailing: DropdownButton<int>(
-                  value: stalePendingRetryMinutes,
-                  underline: const SizedBox.shrink(),
-                  items: [
-                    for (final minutes in kStalePendingRetryMinuteOptions)
-                      DropdownMenuItem(
-                        value: minutes,
-                        child: Text('$minutes minutes'),
+            if (stalePendingRetry)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text('Retry after',
+                              style: TextStyle(
+                                  fontSize: 16, fontWeight: FontWeight.w500)),
+                        ),
+                        Text(
+                          stalePendingRetryMinutes == 0
+                              ? 'At once'
+                              : '$stalePendingRetryMinutes min',
+                          style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: kPrimaryColor),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: stalePendingRetryMinutes.toDouble(),
+                      min: 0,
+                      max: kStalePendingRetryMaxMinutes.toDouble(),
+                      divisions: kStalePendingRetryMaxMinutes,
+                      label: '$stalePendingRetryMinutes min',
+                      onChanged: (v) =>
+                          setState(() => stalePendingRetryMinutes = v.round()),
+                      onChangeEnd: (v) => sharedPreferencesService
+                          .setStalePendingRetryMinutes(v.round()),
+                    ),
+                    if (stalePendingRetryMinutes < 5)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 8),
+                        child: Text(
+                          'Safaricom often replies within a few minutes. A '
+                          'very short time can buy the same bundle twice.',
+                          style: TextStyle(fontSize: 12, color: kWarningColor),
+                        ),
                       ),
                   ],
-                  onChanged: (minutes) async {
-                    if (minutes == null) return;
-                    setState(() => stalePendingRetryMinutes = minutes);
-                    await sharedPreferencesService
-                        .setStalePendingRetryMinutes(minutes);
-                  },
                 ),
               ),
             const Divider(),
@@ -660,8 +685,8 @@ class _SettingsPageState extends State<SettingsPage> {
             itemCount: themes.length,
             separatorBuilder: (_, __) => const SizedBox(width: 14),
             itemBuilder: (context, index) {
-              final selected = identical(
-                  themeProvider.currentTheme, themes[index]['theme']);
+              final selected =
+                  identical(themeProvider.currentTheme, themes[index]['theme']);
               return GestureDetector(
                 onTap: themes[index]['action'],
                 child: Column(
@@ -687,9 +712,8 @@ class _SettingsPageState extends State<SettingsPage> {
                         child: selected
                             ? Icon(Icons.check_rounded,
                                 size: 18,
-                                color: index == 0
-                                    ? Colors.black87
-                                    : Colors.white)
+                                color:
+                                    index == 0 ? Colors.black87 : Colors.white)
                             : null,
                       ),
                     ),
@@ -697,9 +721,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     Text(themes[index]['name'],
                         style: TextStyle(
                             fontSize: 11,
-                            fontWeight: selected
-                                ? FontWeight.w700
-                                : FontWeight.w500)),
+                            fontWeight:
+                                selected ? FontWeight.w700 : FontWeight.w500)),
                   ],
                 ),
               );

@@ -14,7 +14,39 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:sqflite/sqflite.dart';
 
-/// Today's WhatsApp bot numbers, for its screen.
+/// The periods the bot screens show numbers for.
+enum BotPeriod {
+  yesterday('Yesterday'),
+  today('Today'),
+  week('This week'),
+  month('This month');
+
+  const BotPeriod(this.label);
+  final String label;
+
+  /// [from, to) in ms for this period around [now]; weeks start on Monday.
+  (int, int) range(DateTime now) {
+    final today = DateTime(now.year, now.month, now.day);
+    final (from, to) = switch (this) {
+      BotPeriod.yesterday => (
+          today.subtract(const Duration(days: 1)),
+          today,
+        ),
+      BotPeriod.today => (today, today.add(const Duration(days: 1))),
+      BotPeriod.week => (
+          today.subtract(Duration(days: today.weekday - 1)),
+          today.add(const Duration(days: 1)),
+        ),
+      BotPeriod.month => (
+          DateTime(now.year, now.month),
+          today.add(const Duration(days: 1)),
+        ),
+    };
+    return (from.millisecondsSinceEpoch, to.millisecondsSinceEpoch);
+  }
+}
+
+/// A bot's numbers for one period, for its screen.
 class WhatsappBotStats {
   const WhatsappBotStats({
     this.sessions = 0,
@@ -77,17 +109,24 @@ class WhatsappBotStore {
         note TEXT,
         finishedAt INTEGER,
         pushId TEXT,
-        pushState TEXT
+        pushState TEXT,
+        menuPage INTEGER
       )
     ''');
-    // Tables made by 4.2.64 before the M-Pesa push; checked once per run.
+    // Tables made by earlier versions; checked once per run.
     if (!_pushColumnsChecked) {
       _pushColumnsChecked = true;
       final columns = await db.rawQuery('PRAGMA table_info($sessions)');
       final names = {for (final c in columns) c['name']};
-      for (final column in ['pushId', 'pushState']) {
-        if (!names.contains(column)) {
-          await db.execute('ALTER TABLE $sessions ADD COLUMN $column TEXT');
+      const added = {
+        'pushId': 'TEXT',
+        'pushState': 'TEXT',
+        'menuPage': 'INTEGER',
+      };
+      for (final column in added.entries) {
+        if (!names.contains(column.key)) {
+          await db.execute('ALTER TABLE $sessions '
+              'ADD COLUMN ${column.key} ${column.value}');
         }
       }
     }
@@ -207,20 +246,25 @@ class WhatsappBotStore {
         whereArgs: list);
   }
 
-  Future<WhatsappBotStats> stats({DateTime? now, bool sms = false}) async {
-    final t = now ?? DateTime.now();
-    final midnight = DateTime(t.year, t.month, t.day).millisecondsSinceEpoch;
+  /// The WhatsApp bot's numbers (with [sms], the SMS bot's) for [period].
+  Future<WhatsappBotStats> stats({
+    DateTime? now,
+    bool sms = false,
+    BotPeriod period = BotPeriod.today,
+  }) async {
+    final (from, to) = period.range(now ?? DateTime.now());
     final rows = await (await db()).rawQuery('''
       SELECT
-        SUM(CASE WHEN startedAt >= ? THEN 1 ELSE 0 END) AS sessions,
+        SUM(CASE WHEN startedAt >= ? AND startedAt < ? THEN 1 ELSE 0 END)
+            AS sessions,
         SUM(CASE WHEN step = 'completed' AND COALESCE(finishedAt, 0) >= ?
-            THEN 1 ELSE 0 END) AS completed,
+            AND COALESCE(finishedAt, 0) < ? THEN 1 ELSE 0 END) AS completed,
         SUM(CASE WHEN step = 'failed' AND COALESCE(finishedAt, 0) >= ?
-            THEN 1 ELSE 0 END) AS failed,
-        SUM(CASE WHEN COALESCE(paidAt, 0) >= ? THEN COALESCE(amountPaid, 0)
-            ELSE 0 END) AS received
+            AND COALESCE(finishedAt, 0) < ? THEN 1 ELSE 0 END) AS failed,
+        SUM(CASE WHEN COALESCE(paidAt, 0) >= ? AND COALESCE(paidAt, 0) < ?
+            THEN COALESCE(amountPaid, 0) ELSE 0 END) AS received
       FROM $sessions WHERE ${channelWhere(sms)}
-    ''', [midnight, midnight, midnight, midnight]);
+    ''', [from, to, from, to, from, to, from, to]);
     int n(String k) => int.tryParse(rows.first[k]?.toString() ?? '') ?? 0;
     return WhatsappBotStats(
       sessions: n('sessions'),

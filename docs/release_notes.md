@@ -4,6 +4,18 @@ Changes since the new-look app (4.2.23+12), newest first.
 
 ---
 
+## 4.2.66+12 (9 Dec 2026)
+
+### Improved
+- **SMS Bot menus come in pages.** A long menu was cut short by SMS, so customers didn't see all your offers. Now each page fits in one SMS:
+  - The customer replies **00** for more offers. After the last page, 00 goes back to the first.
+  - Offer numbers carry on across pages, so a customer can pick any number from any page.
+  - The WhatsApp Bot still sends the whole menu in one message.
+- **Bot numbers for more days.** The WhatsApp Bot and SMS Bot screens show **Yesterday, Today, This week** and **This month**, in a new card: money received, success rate, sessions, completed and failed.
+- **Choose your own time for auto-retrying long pending transactions.** In Settings, after you turn the retry on, pick any time from 0 to 30 minutes on a slider. Before, the choices were 20, 30 or 40 minutes. If you had 40 minutes, it is now 30. Below 5 minutes, the screen warns you that a short time can buy the same bundle twice.
+
+---
+
 ## 4.2.65+12 (8 Dec 2026)
 
 Three new ways to sell and keep customers: customer rewards, a WhatsApp sales bot and an SMS sales bot. All three are off until you turn them on.

@@ -18,6 +18,7 @@ class SettingsTransfer {
     'postfix_contact_name',
     'retry_minutes',
     'stale_pending_retry_minutes',
+    'stale_pending_retry_enabled',
     'auto_delete_after_number_of_days',
     'can_auto_switch',
     'use_signature',

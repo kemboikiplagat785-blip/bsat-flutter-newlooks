@@ -34,6 +34,7 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
   bool _offersExpanded = false;
   Map<String, dynamic> _status = const {};
   WhatsappBotStats _stats = const WhatsappBotStats();
+  BotPeriod _period = BotPeriod.today;
   bool _saving = false;
 
   final _triggers = TextEditingController();
@@ -88,7 +89,7 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
     final settings = await WhatsappBotSettings.load(sms: _sms);
     final rows = await _store.allOffers();
     final offers = rows.map(WhatsappBotStore.offerOf).toList();
-    final stats = await _store.stats(sms: _sms);
+    final stats = await _store.stats(sms: _sms, period: _period);
     if (!mounted) return;
     setState(() {
       _settings = settings;
@@ -123,7 +124,7 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
     final status = _sms
         ? const <String, dynamic>{}
         : await WhatsappBotService.listenerStatus();
-    final stats = await _store.stats(sms: _sms);
+    final stats = await _store.stats(sms: _sms, period: _period);
     if (!mounted) return;
     setState(() {
       _status = status;
@@ -444,41 +445,168 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
     ];
   }
 
+  Future<void> _pickPeriod(BotPeriod period) async {
+    setState(() => _period = period);
+    final stats = await _store.stats(sms: _sms, period: period);
+    if (!mounted || _period != period) return;
+    setState(() => _stats = stats);
+  }
+
+  /// The bot's numbers for the chosen period: money received and success
+  /// rate up top, then sessions, completed and failed.
   Widget _statsCard() {
+    final theme = Theme.of(context);
     final rate = _stats.successRate;
-    Widget stat(String label, String value) => Expanded(
-          child: Column(
-            children: [
-              Text(value,
-                  style: const TextStyle(
-                      fontSize: 17, fontWeight: FontWeight.w800)),
-              const SizedBox(height: 2),
-              Text(label,
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodySmall),
-            ],
-          ),
-        );
-    return _card(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Today', style: Theme.of(context).textTheme.labelLarge),
-            const SizedBox(height: 8),
-            Row(children: [
-              stat('Sessions', '${_stats.sessions}'),
-              stat('Completed', '${_stats.completed}'),
-              stat('Failed', '${_stats.failed}'),
-              stat('Success', rate == null ? '–' : '${(rate * 100).round()}%'),
-              stat('Received', 'Ksh${_stats.receivedToday}'),
-            ]),
+    final accent = _sms ? kPrimaryColor : const Color(0xFF25D366);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 4),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            accent.withValues(alpha: 0.22),
+            theme.cardColor,
           ],
         ),
+        border: Border.all(color: accent.withValues(alpha: 0.35)),
+      ),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final p in BotPeriod.values)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      label: Text(p.label),
+                      selected: _period == p,
+                      showCheckmark: false,
+                      selectedColor: accent,
+                      labelStyle: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: _period == p ? Colors.white : null,
+                      ),
+                      onSelected: (_) => _pickPeriod(p),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Money received',
+                        style: theme.textTheme.bodySmall
+                            ?.copyWith(fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 2),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Ksh ${_thousands(_stats.receivedToday)}',
+                        style: const TextStyle(
+                            fontSize: 28, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              SizedBox(
+                width: 64,
+                height: 64,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    SizedBox.expand(
+                      child: CircularProgressIndicator(
+                        value: rate ?? 0,
+                        strokeWidth: 6,
+                        backgroundColor: accent.withValues(alpha: 0.15),
+                        color: accent,
+                      ),
+                    ),
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          rate == null ? '–' : '${(rate * 100).round()}%',
+                          style: const TextStyle(
+                              fontSize: 15, fontWeight: FontWeight.w800),
+                        ),
+                        Text('success',
+                            style: theme.textTheme.bodySmall
+                                ?.copyWith(fontSize: 9)),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              _statTile(Icons.forum_rounded, 'Sessions', _stats.sessions,
+                  kWarningColor),
+              const SizedBox(width: 8),
+              _statTile(Icons.check_circle_rounded, 'Completed',
+                  _stats.completed, kPrimaryColor),
+              const SizedBox(width: 8),
+              _statTile(
+                  Icons.cancel_rounded, 'Failed', _stats.failed, kErrorColor),
+            ],
+          ),
+        ],
       ),
     );
   }
+
+  Widget _statTile(IconData icon, String label, int value, Color color) =>
+      Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            children: [
+              Icon(icon, size: 18, color: color),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('$value',
+                        style: const TextStyle(
+                            fontSize: 17, fontWeight: FontWeight.w800)),
+                    Text(label,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodySmall
+                            ?.copyWith(fontSize: 11)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
+  static String _thousands(int n) => n
+      .toString()
+      .replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
 
   Widget _offersCard() {
     if (_offers.isEmpty) {

@@ -659,7 +659,7 @@ const _sections = <_HelpSection>[
         'Retries',
         '• Auto-retry failed / error transactions after a number of minutes.\n'
             '• Auto-retry long pending transactions (successful pending with '
-            'no reply) after 20, 30 or 40 minutes. Note: a retry can buy '
+            'no reply) after the minutes you choose, 0 to 30. Note: a retry can buy '
             'again if Safaricom did complete the first request.\n'
             '• Auto-schedule failed recommendations.',
       ),
@@ -780,8 +780,8 @@ class _HowToUsePageState extends State<HowToUsePage> {
           children: [
             header(context, 'How to use BSAT'),
             Padding(
-              padding: const EdgeInsets.fromLTRB(
-                  kPagePadding, 0, kPagePadding, 12),
+              padding:
+                  const EdgeInsets.fromLTRB(kPagePadding, 0, kPagePadding, 12),
               child: TextField(
                 onChanged: (value) => setState(() => _query = value),
                 decoration: InputDecoration(

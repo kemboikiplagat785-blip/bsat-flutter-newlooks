@@ -51,6 +51,75 @@ void main() {
           now: t0.add(after));
 
   group('SMS conversation', () {
+    test('a long menu comes in pages that each fit one SMS; 00 for more', () {
+      final many = [
+        for (var i = 1; i <= 14; i++)
+          BotOffer(id: i, name: '${i}GB - 24HRS Bingwa', price: 50 + i),
+      ];
+      final e = WhatsappBotEngine(settings, many, sms: true);
+      final pages = e.menuPages();
+      expect(pages.length, greaterThan(1));
+      expect(pages.expand((p) => p).toList(),
+          List.generate(many.length, (i) => i));
+
+      BotTurn send(BotSession? s, String text) => e.onMessage(
+          latest: s,
+          chatKey: chatKey,
+          phone: '0722333444',
+          text: text,
+          now: t0);
+
+      var turn = send(null, 'BUY');
+      expect(turn.replies.single, startsWith('Welcome! Select an offer:\n1. '));
+      expect(turn.replies.single, endsWith('00. More offers'));
+      final seen = <String>[];
+      for (var page = 0; page < pages.length; page++) {
+        final text = turn.replies.single;
+        expect(text.length, lessThanOrEqualTo(WhatsappBotEngine.smsLength));
+        seen.add(text);
+        turn = send(turn.session, '00');
+      }
+      expect(seen.last, endsWith('00. Back to the first offers'));
+      expect(seen[1], startsWith('More offers:\n'));
+      // After the last page, back to the first.
+      expect(turn.replies.single, seen.first);
+
+      // On page 2: a wrong answer repeats page 2; any number can be picked.
+      turn = send(turn.session, '00');
+      expect(send(turn.session, 'abc').replies.single, seen[1]);
+      final picked = send(turn.session, '${many.length}');
+      expect(picked.session!.offerId, many.length);
+      expect(picked.session!.step, BotStep.target);
+    });
+
+    test('WhatsApp keeps the whole menu in one message', () {
+      final many = [
+        for (var i = 1; i <= 14; i++)
+          BotOffer(id: i, name: '${i}GB - 24HRS Bingwa', price: 50 + i),
+      ];
+      final e = WhatsappBotEngine(settings, many);
+      expect(e.menuPages(), hasLength(1));
+      final menu = e
+          .onMessage(latest: null, chatKey: 'c', text: 'BUY', now: t0)
+          .replies
+          .single;
+      expect(menu, contains('14. 14GB'));
+      expect(menu, isNot(contains('00.')));
+    });
+
+    test('the numbers for yesterday, today, this week and this month', () {
+      final wed = DateTime(2026, 12, 9, 15); // a Wednesday
+      int ms(DateTime d) => d.millisecondsSinceEpoch;
+      expect(BotPeriod.yesterday.range(wed),
+          (ms(DateTime(2026, 12, 8)), ms(DateTime(2026, 12, 9))));
+      expect(BotPeriod.today.range(wed),
+          (ms(DateTime(2026, 12, 9)), ms(DateTime(2026, 12, 10))));
+      expect(BotPeriod.week.range(wed),
+          (ms(DateTime(2026, 12, 7)), ms(DateTime(2026, 12, 10))));
+      expect(BotPeriod.month.range(wed),
+          (ms(DateTime(2026, 12, 1)), ms(DateTime(2026, 12, 10))));
+    });
+
     test('0 buys for the sender, who pays: four replies to the payment', () {
       final menu = say(null, 'BUY');
       expect(menu.replies.single, startsWith('Welcome! Select an offer:'));
@@ -175,6 +244,14 @@ void main() {
       expect(sent, hasLength(5));
       expect(sent.last, contains('for 0722333444'));
       expect((await store.stats(now: now, sms: true)).completed, 1);
+      expect(
+          (await store.stats(now: now, sms: true, period: BotPeriod.yesterday))
+              .completed,
+          0);
+      final month =
+          await store.stats(now: now, sms: true, period: BotPeriod.month);
+      expect(month.completed, 1);
+      expect(month.receivedToday, 99);
       expect((await store.stats(now: now)).sessions, 0,
           reason: 'WhatsApp numbers leave SMS sessions out');
     });

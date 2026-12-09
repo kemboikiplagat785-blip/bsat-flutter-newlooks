@@ -486,24 +486,51 @@ class SharedPreferencesService {
 
   /// Minutes a transaction may stay in Successful(Pending) before it is
   /// retried automatically; 0 is off.
+  /// Whether a transaction left in Successful(Pending) is retried by
+  /// itself after [getStalePendingRetryMinutes].
+  Future<bool> setStalePendingRetryEnabled(bool enabled) async {
+    SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    try {
+      await prefs.setBool("stale_pending_retry_enabled", enabled);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> getStalePendingRetryEnabled() async {
+    SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    return prefs.getBool("stale_pending_retry_enabled") ??
+        // Earlier versions kept one value: minutes, 0 for off.
+        (prefs.getInt("stale_pending_retry_minutes") ?? 0) > 0;
+  }
+
+  /// Minutes without a Safaricom reply before that retry: 0 to
+  /// [kStalePendingRetryMaxMinutes].
   Future<bool> setStalePendingRetryMinutes(int minutes) async {
     SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     try {
-      await prefs.setInt("stale_pending_retry_minutes", minutes);
+      await prefs.setInt("stale_pending_retry_minutes",
+          minutes.clamp(0, kStalePendingRetryMaxMinutes));
       return true;
-    } catch (e) {
-      if (kDebugMode) {
-        // //print(e.toString());
-      }
+    } catch (_) {
+      return false;
     }
-    return false;
   }
 
-  Future<int?> getStalePendingRetryMinutes() async {
+  Future<int> getStalePendingRetryMinutes() async {
     SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.reload();
-    return prefs.getInt("stale_pending_retry_minutes");
+    final saved = prefs.getInt("stale_pending_retry_minutes");
+    // Earlier versions saved 0 for off.
+    if (saved == null ||
+        saved <= 0 && prefs.getBool("stale_pending_retry_enabled") == null) {
+      return kStalePendingRetryDefaultMinutes;
+    }
+    return saved.clamp(0, kStalePendingRetryMaxMinutes);
   }
 
   /// Whether a failed Bingwa (*180*) sale (Error or Timed out) is retried by

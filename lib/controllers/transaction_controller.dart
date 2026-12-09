@@ -7547,9 +7547,11 @@ class TransactionController {
   /// from Successful(Pending) to Error for the automatic retry. One last dialed
   /// over a day ago is left alone.
   Future<void> _moveStalePendingTransactionsToRetry() async {
+    if (!await _sharedPreferencesService.getStalePendingRetryEnabled()) {
+      return;
+    }
     final minutes =
-        await _sharedPreferencesService.getStalePendingRetryMinutes() ?? 0;
-    if (minutes <= 0) return;
+        await _sharedPreferencesService.getStalePendingRetryMinutes();
 
     final now = DateTime.now();
     final staleBefore =

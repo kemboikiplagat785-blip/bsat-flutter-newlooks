@@ -81,6 +81,7 @@ class BotSession {
     this.finishedAt,
     this.pushId,
     this.pushState,
+    this.menuPage,
   });
 
   final int? id;
@@ -123,6 +124,9 @@ class BotSession {
   final String? pushId;
   final String? pushState;
 
+  /// SMS bot: the menu page the customer last got (0 the first).
+  final int? menuPage;
+
   static const smsPrefix = 'sms:';
 
   /// The SMS bot's chat key for [phone] (07...).
@@ -150,6 +154,7 @@ class BotSession {
     int? finishedAt,
     String? pushId,
     String? pushState,
+    int? menuPage,
   }) =>
       BotSession(
         id: id ?? this.id,
@@ -174,6 +179,7 @@ class BotSession {
         finishedAt: finishedAt ?? this.finishedAt,
         pushId: pushId ?? this.pushId,
         pushState: pushState ?? this.pushState,
+        menuPage: menuPage ?? this.menuPage,
       );
 
   Map<String, Object?> toMap() => {
@@ -199,6 +205,7 @@ class BotSession {
         'finishedAt': finishedAt,
         'pushId': pushId,
         'pushState': pushState,
+        'menuPage': menuPage,
       };
 
   factory BotSession.fromMap(Map<String, Object?> m) {
@@ -228,6 +235,7 @@ class BotSession {
       finishedAt: i('finishedAt'),
       pushId: s('pushId'),
       pushState: s('pushState'),
+      menuPage: i('menuPage'),
     );
   }
 }
@@ -275,11 +283,52 @@ class WhatsappBotEngine {
 
   String get _restartHint => 'Send ${settings.firstTrigger} to start again.';
 
-  String _menu() => [
-        'Welcome! Select an offer:',
-        for (var i = 0; i < offers.length; i++)
-          '${i + 1}. ${offers[i].name} - ${ksh(offers[i].price)}',
-      ].join('\n');
+  /// One SMS holds this many characters; a longer one arrives in parts.
+  static const smsLength = 160;
+
+  /// What the customer sends for the next page of the SMS menu.
+  static const nextPage = '00';
+
+  static const _firstHeader = 'Welcome! Select an offer:';
+  static const _nextHeader = 'More offers:';
+  static const _moreLine = '$nextPage. More offers';
+  static const _backLine = '$nextPage. Back to the first offers';
+
+  String _offerLine(int i) =>
+      '${i + 1}. ${offers[i].name} - ${ksh(offers[i].price)}';
+
+  /// The SMS menu's pages: offer indexes, as many as fit in one SMS with the
+  /// page's header and its "00" line. Numbers run on across pages, so any
+  /// number can be picked from any page. WhatsApp's menu is one page.
+  List<List<int>> menuPages() {
+    if (!sms) return [List.generate(offers.length, (i) => i)];
+    final pages = <List<int>>[];
+    var page = <int>[];
+    var length = _firstHeader.length;
+    for (var i = 0; i < offers.length; i++) {
+      final line = 1 + _offerLine(i).length;
+      // Room for the longer of the two "00" lines.
+      if (page.isNotEmpty && length + line + 1 + _backLine.length > smsLength) {
+        pages.add(page);
+        page = [];
+        length = _nextHeader.length;
+      }
+      page.add(i);
+      length += line;
+    }
+    pages.add(page);
+    return pages;
+  }
+
+  String _menu([int page = 0]) {
+    final pages = menuPages();
+    final p = page.clamp(0, pages.length - 1);
+    return [
+      p == 0 ? _firstHeader : _nextHeader,
+      for (final i in pages[p]) _offerLine(i),
+      if (pages.length > 1) p == pages.length - 1 ? _backLine : _moreLine,
+    ].join('\n');
+  }
 
   static String ksh(int? price) => 'Ksh${price ?? 0}';
 
@@ -343,6 +392,7 @@ class WhatsappBotEngine {
           step: BotStep.menu,
           startedAt: ms,
           lastActivityAt: ms,
+          menuPage: 0,
         ),
         replies: [_menu()],
       );
@@ -366,9 +416,15 @@ class WhatsappBotEngine {
     s = s.copyWith(lastActivityAt: ms);
     switch (s.step) {
       case BotStep.menu:
+        final page = s.menuPage ?? 0;
+        if (sms && t == nextPage) {
+          final next = (page + 1) % menuPages().length;
+          return BotTurn(
+              session: s.copyWith(menuPage: next), replies: [_menu(next)]);
+        }
         final choice = int.tryParse(t);
         if (choice == null || choice < 1 || choice > offers.length) {
-          return BotTurn(session: s, replies: [_menu()]);
+          return BotTurn(session: s, replies: [_menu(page)]);
         }
         final offer = offers[choice - 1];
         if (sms) {

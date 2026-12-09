@@ -320,9 +320,12 @@ List<Map<String, dynamic>> kInitialCodes = [
   {'code': '*180*5*2*n*4*1#', 'amount': 49},
 ];
 
-/// Choices, in minutes, for auto-retrying a transaction left in
-/// Successful(Pending).
-const kStalePendingRetryMinuteOptions = [20, 30, 40];
+/// Auto-retry of a transaction left in Successful(Pending): the user picks
+/// the minutes, 0 to this.
+const kStalePendingRetryMaxMinutes = 30;
+
+/// The minutes first offered when that auto-retry is turned on.
+const kStalePendingRetryDefaultMinutes = 20;
 
 /// The delay, in minutes, the user can type before a failed Bingwa (*180*)
 /// sale (Error or Timed out) is retried by itself: 0 to this.
