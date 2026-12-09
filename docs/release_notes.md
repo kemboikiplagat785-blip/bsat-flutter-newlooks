@@ -4,6 +4,13 @@ Changes since the new-look app (4.2.23+12), newest first.
 
 ---
 
+## 4.2.67+12 (9 Dec 2026)
+
+### Improved
+- **BSAT Admin sees which version each phone runs.** BSAT now sends the app version and the phone's BSAT name to the server when it is online, so the app version dashboard can show who still needs to update. Nothing changes on your screens.
+
+---
+
 ## 4.2.66+12 (9 Dec 2026)
 
 ### Improved

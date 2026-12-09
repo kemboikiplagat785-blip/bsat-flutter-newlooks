@@ -747,30 +747,25 @@ module.exports = (db, JWT_SECRET) => {
         "min_supported_version": "4.2.30",
         // Set to the version of the APK served by /api/general/download-app
         // on every release: the app's "Check for updates" compares to it.
-        "latest_version": "4.2.62",
+        "latest_version": "4.2.67",
         // "What's new" for latest_version, one line per change, in the words
         // agents use. Shown on the app's update screen and announced on Home.
         // Change it together with latest_version; [] shows no list.
         "release_notes": [
-          "Pata Twice: when Safaricom pays no commission because the customer was already recommended today, the sale goes to its own Pata Twice category",
-          "Repeat purchase fee: a customer buying the same *180* bundle again today waits in Second Attempt until they add the fee, then the bundle is sold as Pata Twice. With no fee set, it is sold straight away as Pata Twice",
-          "Repeat purchases forwarded to Phone B also wait for the fee: Phone B holds it, Phone A asks the customer, and Phone B sells it once the fee is paid",
-          "Offers that share one *180* code (e.g. 55, 58 and 60) count as the same bundle for the repeat fee",
-          "Phone A shows Forwarded (Successful) when Phone B sells a Pata Twice. Results from Phone B also reach Phone A sooner",
-          "A notification tells you when paired phones are out of step, e.g. a payment still Forwarded (Pending) after 15 minutes",
-          "Business Insights: Pata Twice for the day, week, month or year you pick, per bundle price, with the repeat fees collected. Repeat fees count as profit",
-          "History: Pata Twice has sub categories by amount, like Pata More",
-          "Settings: choose your own Bingwa auto-retry time, from 0 to 30 minutes",
-          "Settings > Custom Statuses: Pata More and Pata Twice can be chosen for a custom code",
-          "The screen stays on while BSAT is open, and BSAT keeps working with the screen off",
-          "Check transactions: the full number from My clients replaces the masked one in the message",
-          "Check transactions: a payment combined with another (19 + 4 sold as 23) shows yellow, not red, and is never retried",
-          "Nothing is hidden behind the phone's navigation keys any more",
-          "The + button slides away while you scroll down a long list",
-          "Select all and delete in Blacklist, Custom Statuses, Clients and Forwarding rules",
-          "Pull down to refresh on Home, History, Check transactions, Clients, Offers, Replies, Tasks and Paired devices",
-          "Fixed: a transaction could disappear when retried while BSAT was paused",
-          "Fixed: a repeat fee paid by M-PESA could leave the bundle unsold"
+          "Customer rewards (Data > Customer rewards): customers earn points for every purchase and for bringing friends with their own code (like BS4821), and get a free bundle when they have enough",
+          "Customers text POINTS to see their points and REDEEM for the free bundle. You choose the points and the free bundle from your offers",
+          "Replies can show the customer's rewards code (refc?) and points (pnts?). Edit Reply has ready-made replies that use them",
+          "WhatsApp Bot (Tools > WhatsApp Bot): customers buy offers by chatting with your WhatsApp. They pick an offer, the number and the payer, pay, and get the result",
+          "SMS Bot (Tools > SMS Bot): the same by SMS. The customer texts BUY, picks an offer, replies 0 for their own number, and pays",
+          "SMS Bot menus come in pages that each fit one SMS: the customer replies 00 for more offers",
+          "Both bots can send the customer an M-Pesa PIN prompt when your M-Pesa Till is set up in My Link. If it is not, they send your till instructions",
+          "Bot menus show every offer you tick, even offers turned off on that phone",
+          "WhatsApp and SMS Bot numbers for yesterday, today, this week and this month: money received, success rate, sessions, completed and failed",
+          "Settings: choose your own time, from 0 to 30 minutes, to auto-retry transactions left in Successful (Pending)",
+          "LAN keeps working after the phone restarts, and recovers within seconds after a Wi-Fi change",
+          "LAN management tells you why a paired phone cannot be reached (VPN, no Wi-Fi, other network, Wi-Fi that blocks phones)",
+          "Fixed: a Pata Twice sale could show twice in History for one payment",
+          "Fixed: results to paired phones were resent every minute without end. They now stop after 2 days"
         ],
         // Kill switch. Versions below min_supported_version:
         //  - before this date: warning with countdown, can skip;

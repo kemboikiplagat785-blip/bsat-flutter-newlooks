@@ -865,6 +865,25 @@ class AuthService {
     }
   }
 
+  static String? _appVersion;
+
+  /// This app's version and this phone's BSAT name. Never throws: a request
+  /// without these headers still works.
+  Future<Map<String, String>> _clientHeaders() async {
+    try {
+      _appVersion ??= await getAppVersion();
+      final name = await _prefs.getDeviceName();
+      return {
+        if (_appVersion!.isNotEmpty) 'X-App-Version': _appVersion!,
+        // Encoded: header values must be plain ASCII, names may not be.
+        if (name != null && name.isNotEmpty)
+          'X-Device-Name': Uri.encodeComponent(name),
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
+
   // Make authenticated requests
   Future<http.Response> authenticatedRequest({
     required String endpoint,
@@ -879,6 +898,8 @@ class AuthService {
     final headers = {
       'Content-Type': 'application/json',
       if (token != null) 'Authorization': 'Bearer $token',
+      // Lets BSAT Admin show which version each phone runs (server: admin/versions.js).
+      ...await _clientHeaders(),
     };
 
     final uri = Uri.parse('$baseUrl$endpoint');
