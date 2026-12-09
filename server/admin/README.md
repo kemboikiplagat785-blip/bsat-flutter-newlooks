@@ -9,7 +9,7 @@ The app's code lives in `C:\Users\lenovo\Projects\bsat_admin`.
 | Area | What you can do |
 |---|---|
 | Dashboard | Income today / this month, new owners, phones, active plans, free owners, 30-day income chart; Airtime sales, stock, orders waiting; RemoteClone income, plans, phones online, sessions; warning when a log is big or the disk is nearly full |
-| BSAT owners | Search, see every phone with its plans and tokens, see payments; **give a plan or tokens** to a phone for free; take back a gift not yet applied; **free owner** switch; send a message to one phone or to all phones |
+| BSAT owners | Search, see every phone with its plans and tokens, see payments; **give a plan or tokens** to a phone for free; take back a gift not yet applied; **free owner** switch; send a message to one phone or to all phones; **delete phones for good** (one, or select several) |
 | BSAT payments | All M-Pesa payments, filter by kind and status, search by phone, receipt or email |
 | Airtime | All orders, filter by status; link to the Airtime admin page (rates, stock, Sambaza, refunds stay there) |
 | RemoteClone | Search accounts, see plan, phones (online, battery, version), payments, sessions; **add free days** |
@@ -26,6 +26,14 @@ Gifts are left out of the earnings split and the daily report, because both now 
 **Free owner:** every phone of the owner gets the chosen 30-day plan now, and again 3 days before it
 ends (checked every hour). There is no new gift while one is still waiting on the phone. Turning it off
 stops new gifts; plans already on the phones run until they end.
+
+### Alerts (`alerts.js`)
+
+Every 2 minutes the server checks: airtime stock low, airtime orders waiting too long, a big log, low disk,
+failed BSAT payments. Each alert is pushed to **BSAT on the admins' own phones** (phones registered under an
+email in `ADMIN_EMAILS`) and saved in `admin_alerts`. Thresholds are set in the app (bell icon) and kept in
+`admin_settings`. Same alert again: stock/log/disk every 6 hours, waiting orders at once for new ones and every
+hour while they still wait.
 
 ### Logs
 
@@ -62,6 +70,13 @@ To add others or change a path: `ADMIN_LOG_FILES=key=/home/USER/path/file.log,ke
    ```js
    app.use('/api/admin', require('./admin')(db));
    ```
+   For **app versions** (which BSAT version each phone runs), also add this line **before** the
+   `// Use routes` block (right after `const offersRoutes = ...` lines is fine):
+   ```js
+   app.use(require('./admin/versions')(db, JWT_SECRET));
+   ```
+   It reads the `X-App-Version` / `X-Device-Name` headers BSAT 4.2.67+ sends and saves them on the phone
+   (`devices.app_version`, `devices.last_seen_millis`, added automatically). Older BSAT versions show "not reported".
 6. **Web dashboard**: upload the contents of `bsat_admin/build/web` into `bsat-server/public/admin/`
    (the folder `public` is already served). Open `https://api.bsat.co.ke/admin/`.
 7. **Restart** the Node app (cPanel → *Setup Node.js App* → *Restart*).
@@ -79,9 +94,18 @@ To add others or change a path: `ADMIN_LOG_FILES=key=/home/USER/path/file.log,ke
 ## Endpoints (all under `/api/admin`, all need `Authorization: Bearer <admin token>` except login)
 
 `POST /login` · `GET /me` · `GET /dashboard` ·
+`GET /details/:key?period=` (the page behind each dashboard figure, in `details.js`; keys: `bsat_income`, `bsat_plans`,
+`bsat_owners`, `bsat_phones`, `bsat_shop`, `bsat_free`, `airtime_sales`, `airtime_stock`, `airtime_waiting`, `rc_income`,
+`rc_plans`, `rc_users`, `rc_online`, `rc_sessions`; periods: `today`, `yesterday`, `7d`, `month`, `lastmonth`, `30d`, `90d`, `year`) ·
 `GET /bsat/plans` · `GET /bsat/users?q=&page=&filter=free` · `GET /bsat/users/:id` ·
 `POST /bsat/devices/:id/gift {planId, days} | {tokens}` · `POST /bsat/gifts/:publicId/cancel` ·
 `POST /bsat/users/:id/free {enabled, planId, note}` · `POST /bsat/devices/:id/push {title, body}` ·
+`POST /bsat/users/:id/devices/delete {ids: [deviceId, ...]}` (deletes phones for good, with their pairings and reported plans; payments stay) ·
+`POST /bsat/users/:id/password {password}` · `POST /bsat/users/:id/email {email}` · `POST /bsat/devices/:id/move {email}` ·
+`POST /bsat/users/:id/gift-all {planId, days | tokens, loggedInOnly}` · `POST /bsat/users/:id/push {title, body}` ·
+`POST /bsat/push-owners {userIds, title, body}` · `GET /bsat/followups?kind=ending|stopped&days=` ·
+`GET /bsat/cleanup?days=` · `POST /bsat/cleanup {days, ids}` ·
+`GET /alerts` · `POST /alerts/settings` · `POST /alerts/check` · `POST /alerts/test` ·
 `POST /bsat/broadcast {title, body}` · `GET /bsat/payments?purpose=&status=&q=&page=` ·
 `GET /airtime/orders?status=&q=&page=` · `GET /airtime/stock-log` ·
 `GET /remoteclone/users?q=&page=` · `GET /remoteclone/users/:id` · `POST /remoteclone/users/:id/extend {days}` ·

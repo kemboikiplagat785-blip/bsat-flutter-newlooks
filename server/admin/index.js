@@ -69,6 +69,10 @@ module.exports = (db) => {
           created_at_millis BIGINT NOT NULL,
           FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         )`);
+        // Filled by admin/versions.js (BSAT 4.2.67+).
+        await db.query(`ALTER TABLE devices
+          ADD COLUMN IF NOT EXISTS app_version VARCHAR(20) NULL,
+          ADD COLUMN IF NOT EXISTS last_seen_millis BIGINT NULL`);
       })().catch((e) => { ready = null; throw e; });
     }
     return ready;
@@ -173,6 +177,9 @@ module.exports = (db) => {
       for (const p of plans) byTier[p.tier] = (byTier[p.tier] || 0) + 1;
     }
     const free = await one('SELECT COUNT(*) AS n FROM admin_free_owners');
+    const [versions] = await db.query(`SELECT app_version AS v, COUNT(*) AS n FROM devices
+      WHERE app_version IS NOT NULL GROUP BY app_version`).catch(() => [[]]);
+    const newest = versions.map((x) => x.v).sort(compareVersions).pop() || null;
     const [daily] = await db.query(`SELECT FLOOR((created_at_millis + 10800000) / 86400000) AS d, COALESCE(SUM(amount),0) AS amount
       FROM mpesa_payments WHERE status = 'paid' AND amount > 0 AND purpose IN ('subscription','tokens','sms')
         AND created_at_millis >= ? GROUP BY d ORDER BY d`, [today - 29 * DAY]);
@@ -182,6 +189,11 @@ module.exports = (db) => {
       shopSales: { today: numify(await shop(today)), month: numify(await shop(month)) },
       activePlans: { devices: activeDevices, byTier },
       freeOwners: Number(free.n),
+      versions: {
+        newest,
+        onNewest: Number(versions.find((x) => x.v === newest)?.n || 0),
+        reported: versions.reduce((a, x) => a + Number(x.n), 0),
+      },
       dailyIncome: daily.map((r) => ({ day: new Date(Number(r.d) * DAY).toISOString().slice(0, 10), amount: Number(r.amount) })),
     };
   }
@@ -242,6 +254,11 @@ module.exports = (db) => {
     ]);
     res.json({ success: true, bsat, airtime, remoteclone, server });
   }));
+
+  // The page behind each dashboard figure (admin/details.js).
+  router.get('/details/:key', wrap(require('./details')({
+    db, airtimeDb, rcDb, plans: SUBSCRIPTION_PLANS, toDb, fail, compareVersions,
+  })));
 
   // -------------------------------------------------------------------- BSAT
   router.get('/bsat/plans', (req, res) => res.json({ success: true, plans: SUBSCRIPTION_PLANS, tokenPacks: TOKEN_PACKS }));
@@ -392,6 +409,226 @@ module.exports = (db) => {
     if (!ok) throw fail(400, 'This phone cannot get notifications (no FCM token or Firebase not ready)');
     await audit(req, 'push', 'bsat', `device ${device.id} (${device.device_name})`, { title, body });
     res.json({ success: true });
+  }));
+
+  // Deletes phones of one owner for good. Unlinking in the BSAT app only removes pairings
+  // (device_pairs), so unlinked phones stay in `devices` and keep counting. This removes the
+  // phone, its pairings and its reported plans. Payments stay (money history); a phone that is
+  // still in use simply registers again next time it logs in.
+  const idList = (v, max = 1000) => {
+    const ids = [...new Set((Array.isArray(v) ? v : []).map((x) => int(x, 0)).filter((x) => x > 0))];
+    if (!ids.length) throw fail(400, 'Choose at least one phone');
+    if (ids.length > max) throw fail(400, `At most ${max} at a time`);
+    return ids;
+  };
+
+  /**
+   * Deletes phones with their pairings and reported plans, in one transaction.
+   * [where] limits which of [ids] may go (e.g. 'user_id = ?'); if any id fails it, nothing is deleted.
+   */
+  async function deleteDevices(ids, where, params) {
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [phones] = await conn.query(
+        `SELECT d.id, d.device_name, d.user_id, u.email FROM devices d LEFT JOIN users u ON u.id = d.user_id
+         WHERE d.id IN (?) AND ${where} FOR UPDATE`, [ids, ...params]);
+      if (phones.length !== ids.length) throw fail(400, 'Some of these phones changed since the list was loaded. Refresh and try again.');
+      await conn.query('DELETE FROM device_pairs WHERE requester_device_id IN (?) OR recipient_device_id IN (?)', [ids, ids]);
+      await conn.query('DELETE FROM device_entitlements WHERE device_id IN (?)', [ids]).catch((e) => {
+        if (e.code !== 'ER_NO_SUCH_TABLE') throw e;
+      });
+      await conn.query('DELETE FROM devices WHERE id IN (?)', [ids]);
+      await conn.commit();
+      return phones;
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
+    }
+  }
+
+  router.post('/bsat/users/:id/devices/delete', wrap(async (req, res) => {
+    const userId = int(req.params.id, 0);
+    const ids = idList(req.body?.ids);
+    const [users] = await db.query('SELECT id, email FROM users WHERE id = ?', [userId]);
+    if (!users.length) throw fail(404, 'User not found');
+    const phones = await deleteDevices(ids, 'd.user_id = ?', [userId]);
+    await audit(req, 'device_delete', 'bsat', `${users[0].email}: ${phones.length} phone(s)`,
+      { userId, phones: phones.map((p) => ({ id: p.id, name: p.device_name })) });
+    res.json({ success: true, deleted: phones.length });
+  }));
+
+  // ------------------------------------------------------------- owner tools
+  async function userById(id) {
+    const [rows] = await db.query('SELECT id, email, name FROM users WHERE id = ?', [int(id, 0)]);
+    if (!rows.length) throw fail(404, 'User not found');
+    return rows[0];
+  }
+
+  router.post('/bsat/users/:id/password', wrap(async (req, res) => {
+    const user = await userById(req.params.id);
+    const password = String(req.body?.password || '');
+    if (password.length < 6) throw fail(400, 'The password needs at least 6 characters');
+    await db.query('UPDATE users SET password = ? WHERE id = ?', [await bcrypt.hash(password, 10), user.id]);
+    await audit(req, 'password_reset', 'bsat', user.email, null); // never the password itself
+    res.json({ success: true });
+  }));
+
+  router.post('/bsat/users/:id/email', wrap(async (req, res) => {
+    const user = await userById(req.params.id);
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw fail(400, 'That is not an email address');
+    const [taken] = await db.query('SELECT id FROM users WHERE email = ? AND id <> ?', [email, user.id]);
+    if (taken.length) throw fail(400, 'Another owner already uses that email');
+    await db.query('UPDATE users SET email = ? WHERE id = ?', [email, user.id]);
+    await audit(req, 'email_change', 'bsat', user.email, { from: user.email, to: email });
+    res.json({ success: true });
+  }));
+
+  // Moves a phone (with its reported plans) to another owner, found by email.
+  router.post('/bsat/devices/:id/move', wrap(async (req, res) => {
+    const device = await deviceById(req.params.id);
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const [to] = await db.query('SELECT id, email FROM users WHERE email = ?', [email]);
+    if (!to.length) throw fail(404, 'No BSAT owner has that email');
+    if (to[0].id === device.user_id) throw fail(400, 'The phone already belongs to that owner');
+    const [from] = await db.query('SELECT email FROM users WHERE id = ?', [device.user_id]);
+    await db.query('UPDATE devices SET user_id = ? WHERE id = ?', [to[0].id, device.id]);
+    await db.query('UPDATE device_entitlements SET user_id = ? WHERE device_id = ?', [to[0].id, device.id]).catch(() => {});
+    await audit(req, 'device_move', 'bsat', `device ${device.id} (${device.device_name})`, { from: from[0]?.email, to: to[0].email });
+    res.json({ success: true, toUserId: to[0].id });
+  }));
+
+  // The same plan or tokens to every phone of an owner (or only the logged-in ones).
+  router.post('/bsat/users/:id/gift-all', wrap(async (req, res) => {
+    const user = await userById(req.params.id);
+    const b = req.body || {};
+    const [devices] = await db.query(
+      `SELECT * FROM devices WHERE user_id = ? ${b.loggedInOnly ? "AND status = 'loggedIn'" : ''}`, [user.id]);
+    if (!devices.length) throw fail(400, 'This owner has no phones to give to');
+    const gifts = [];
+    for (const d of devices) {
+      gifts.push(await giftToDevice(d, {
+        planId: b.planId != null ? int(b.planId, -1) : null, days: b.days,
+        packId: b.packId != null ? int(b.packId, -1) : null, tokens: b.tokens, note: b.note,
+      }));
+    }
+    await audit(req, 'gift_all', 'bsat', user.email, { phones: devices.length, ...gifts[0], publicId: undefined });
+    res.json({ success: true, phones: devices.length, pushed: gifts.filter((g) => g.pushed).length });
+  }));
+
+  // A message to every phone of one or more owners.
+  async function pushOwners(userIds, title, body) {
+    const [rows] = await db.query(
+      "SELECT DISTINCT fcm_token FROM devices WHERE user_id IN (?) AND fcm_token IS NOT NULL AND fcm_token <> ''", [userIds]);
+    let sent = 0;
+    for (const r of rows) if (await push(r.fcm_token, { type: 'admin_message' }, { title, body })) sent++;
+    return { phones: rows.length, sent };
+  }
+  const message = (b) => {
+    const title = String(b?.title || '').slice(0, 100);
+    const body = String(b?.body || '').slice(0, 500);
+    if (!title || !body) throw fail(400, 'Title and message are needed');
+    return { title, body };
+  };
+
+  router.post('/bsat/users/:id/push', wrap(async (req, res) => {
+    const user = await userById(req.params.id);
+    const m = message(req.body);
+    const r = await pushOwners([user.id], m.title, m.body);
+    if (!r.sent) throw fail(400, 'None of this owner\'s phones can get notifications');
+    await audit(req, 'push_owner', 'bsat', user.email, { ...m, ...r });
+    res.json({ success: true, ...r });
+  }));
+
+  router.post('/bsat/push-owners', wrap(async (req, res) => {
+    const ids = idList(req.body?.userIds, 5000);
+    const m = message(req.body);
+    const r = await pushOwners(ids, m.title, m.body);
+    await audit(req, 'push_owners', 'bsat', `${ids.length} owners`, { ...m, ...r });
+    res.json({ success: true, owners: ids.length, ...r });
+  }));
+
+  // -------------------------------------------------------------- follow-up
+  // ending: owners with a phone whose plan ends within ?days (default 3).
+  // stopped: owners who paid before but not in the last ?days (default 30), up to 180 days back.
+  router.get('/bsat/followups', wrap(async (req, res) => {
+    const kind = req.query.kind === 'stopped' ? 'stopped' : 'ending';
+    const now = Date.now();
+    const owners = [];
+    if (kind === 'ending') {
+      const days = Math.min(30, Math.max(1, int(req.query.days, 3)));
+      const [ents] = await db.query(
+        `SELECT e.plans, d.device_name, d.user_id, u.email, u.name FROM device_entitlements e
+         JOIN devices d ON d.id = e.device_id JOIN users u ON u.id = d.user_id WHERE e.moved_out_transfer_id IS NULL`);
+      const by = new Map();
+      for (const e of ents) {
+        const active = parsePlans(e.plans).filter((p) => Number(p.till) > now);
+        if (!active.length) continue;
+        const ends = Math.max(...active.map((p) => Number(p.till))); // the phone is covered until its last plan ends
+        if (ends - now > days * DAY) continue;
+        const o = by.get(e.user_id) || { userId: e.user_id, email: e.email, name: e.name, phones: [], ends };
+        o.phones.push(`${e.device_name} (${active.map((p) => p.tier).join(' + ')})`);
+        o.ends = Math.min(o.ends, ends);
+        by.set(e.user_id, o);
+      }
+      owners.push(...[...by.values()].sort((a, b) => a.ends - b.ends));
+    } else {
+      const days = Math.min(365, Math.max(7, int(req.query.days, 30)));
+      const [rows] = await db.query(
+        `SELECT p.user_id AS userId, u.email, u.name, MAX(p.created_at_millis) AS lastPaid, SUM(p.amount) AS total, COUNT(*) AS payments,
+           (SELECT COUNT(*) FROM devices d WHERE d.user_id = p.user_id) AS phoneCount
+         FROM mpesa_payments p JOIN users u ON u.id = p.user_id
+         WHERE p.status = 'paid' AND p.amount > 0 AND p.purpose IN ('subscription','tokens') AND p.created_at_millis > ?
+           AND p.user_id NOT IN (SELECT user_id FROM admin_free_owners)
+         GROUP BY p.user_id, u.email, u.name HAVING lastPaid < ? ORDER BY total DESC LIMIT 500`,
+        [now - 180 * DAY, now - days * DAY]);
+      owners.push(...rows.map(numify));
+    }
+    res.json({ success: true, kind, owners });
+  }));
+
+  // ---------------------------------------------------------------- cleanup
+  // Phones logged out and not seen for ?days (default 90). last_seen_millis is filled by
+  // admin/versions.js from BSAT 4.2.67 on; before that, the date the phone was added counts.
+  const CLEANUP_WHERE = `d.status = 'loggedOut' AND COALESCE(d.last_seen_millis, d.created_at_millis) < ?`;
+  router.get('/bsat/cleanup', wrap(async (req, res) => {
+    const days = Math.min(3650, Math.max(30, int(req.query.days, 90)));
+    const cutoff = Date.now() - days * DAY;
+    const [rows] = await db.query(
+      `SELECT d.id, d.device_name, d.model, d.user_id, d.created_at_millis, d.last_seen_millis, d.app_version, u.email
+       FROM devices d LEFT JOIN users u ON u.id = d.user_id WHERE ${CLEANUP_WHERE} ORDER BY d.id LIMIT 2000`, [cutoff]
+    ).catch(() => db.query( // before versions.js added last_seen_millis
+      `SELECT d.id, d.device_name, d.model, d.user_id, d.created_at_millis, u.email FROM devices d
+       LEFT JOIN users u ON u.id = d.user_id WHERE d.status = 'loggedOut' AND d.created_at_millis < ? ORDER BY d.id LIMIT 2000`, [cutoff]));
+    res.json({ success: true, days, phones: rows.map(numify) });
+  }));
+
+  router.post('/bsat/cleanup', wrap(async (req, res) => {
+    const days = Math.min(3650, Math.max(30, int(req.body?.days, 90)));
+    const ids = idList(req.body?.ids, 2000);
+    const phones = await deleteDevices(ids, CLEANUP_WHERE, [Date.now() - days * DAY]);
+    await audit(req, 'cleanup', 'bsat', `${phones.length} phone(s) logged out over ${days} days`,
+      { phones: phones.map((p) => ({ id: p.id, name: p.device_name, owner: p.email })) });
+    res.json({ success: true, deleted: phones.length });
+  }));
+
+  // ----------------------------------------------------------------- alerts
+  const alerts = require('./alerts')({ db, airtimeDb, adminEmails, push, logs, APP_ROOT, fs });
+  if (configured) alerts.start();
+  router.get('/alerts', wrap(async (req, res) => res.json({ success: true, ...(await alerts.list(Math.max(0, int(req.query.page, 0)))) })));
+  router.post('/alerts/settings', wrap(async (req, res) => {
+    const s = await alerts.saveSettings(req.body || {});
+    await audit(req, 'alert_settings', 'admin', null, s);
+    res.json({ success: true, settings: s });
+  }));
+  router.post('/alerts/check', wrap(async (req, res) => res.json({ success: true, raised: await alerts.checkNow() })));
+  router.post('/alerts/test', wrap(async (req, res) => {
+    const phones = await alerts.test();
+    if (!phones) throw fail(400, 'No admin phone can get notifications. Log in to BSAT on your phone with an admin email.');
+    res.json({ success: true, phones });
   }));
 
   router.post('/bsat/broadcast', wrap(async (req, res) => {
@@ -642,6 +879,16 @@ module.exports = (db) => {
 };
 
 // ------------------------------------------------------------------ helpers
+/** "4.2.9" < "4.2.10". */
+function compareVersions(a, b) {
+  const pa = String(a).split(/[.+-]/).map((x) => parseInt(x, 10) || 0);
+  const pb = String(b).split(/[.+-]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
+
 function parsePlans(v) {
   if (!v) return [];
   if (Array.isArray(v)) return v;
