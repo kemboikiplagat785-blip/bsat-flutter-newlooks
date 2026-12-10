@@ -31,6 +31,7 @@ class AuthService {
     required String password,
     required String name,
     required String linkExtension,
+    String referralCode = '',
   }) async {
     try {
       //print everything
@@ -63,6 +64,7 @@ class AuthService {
           'password': password,
           'name': name,
           'linkExtension': linkExtension,
+          if (referralCode.trim().isNotEmpty) 'referralCode': referralCode.trim(),
         }),
       );
 

@@ -74,7 +74,20 @@ module.exports = (db, transporter, JWT_SECRET) => {
 
       const newUser = await getUser(email);
       const token = jwt.sign({ id: newUser.id, email: newUser.email }, JWT_SECRET);
-      res.json({ success: true, token: token, user: publicUser(newUser) });
+      // An agent code from the agent who invited them (optional). A wrong code never stops
+      // the sign-up: the app shows the message and the code can be added later.
+      let referral = null;
+      const referralCode = String(req.body.referralCode || '').trim();
+      if (referralCode) {
+        try {
+          await require('../referrals')(db).apply(newUser.id, referralCode, { atSignup: true });
+          referral = { success: true };
+        } catch (e) {
+          if (!e.status) console.error('Error saving referral code:', e.message);
+          referral = { success: false, message: e.status ? e.message : 'The agent code could not be saved. Add it later in Online management.' };
+        }
+      }
+      res.json({ success: true, token: token, user: publicUser(newUser), referral });
     } catch (err) {
       console.error('Error registering user:', err);
       res.status(500).json({ error: 'Could not create the account. Try again.' });

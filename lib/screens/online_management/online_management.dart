@@ -2,6 +2,7 @@ import 'package:bsat/components/device_card.dart';
 import 'package:bsat/components/dialogs/loading_dialog.dart';
 import 'package:bsat/components/header.dart';
 import 'package:bsat/components/profile_card.dart';
+import 'package:bsat/screens/online_management/invite_agents.dart';
 import 'package:bsat/screens/online_management/paired_devices.dart';
 import 'package:bsat/screens/online_management/login.dart';
 import 'package:bsat/screens/online_management/my_online_presence.dart';
@@ -340,6 +341,20 @@ class _OnlineManagementScreenState extends State<OnlineManagementScreen> {
                 Navigator.of(context).push(
                   CupertinoPageRoute(
                     builder: (context) => MyWebsitePage(),
+                  ),
+                );
+              },
+            ),
+            buttonDescriptive(
+              context,
+              title: 'Share your agent code and earn tokens for every agent '
+                  'who joins BSAT',
+              subtitle: 'Invite agents',
+              icon: Icon(CupertinoIcons.person_add_solid, color: kWarningColor),
+              onTap: () {
+                Navigator.of(context).push(
+                  CupertinoPageRoute(
+                    builder: (context) => const InviteAgentsPage(),
                   ),
                 );
               },

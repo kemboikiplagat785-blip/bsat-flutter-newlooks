@@ -747,17 +747,14 @@ module.exports = (db, JWT_SECRET) => {
         "min_supported_version": "4.2.30",
         // Set to the version of the APK served by /api/general/download-app
         // on every release: the app's "Check for updates" compares to it.
-        "latest_version": "4.2.68",
+        "latest_version": "4.2.69",
         // "What's new" for latest_version, one line per change, in the words
         // agents use. Shown on the app's update screen and announced on Home.
         // Change it together with latest_version; [] shows no list.
         "release_notes": [
-          "Customer rewards are shared between phones paired over LAN: a customer has one balance and one code whichever phone they buy from. Turn rewards on with the same settings on each phone",
-          "Rewards screen: each customer's points history, Add points and Take away, and a Sync button",
-          "How to use BSAT now explains every feature, including rewards, the WhatsApp and SMS Bots, Bulk SMS and Pause BSAT",
-          "Fixed: some payments in Check transactions stayed red and were never retried. Retrying them now processes them",
-          "Fixed: on some Wi-Fi routers LAN refreshed its connection every few seconds and filled the logs",
-          "Results a paired phone never receives are sent every 10 minutes after the first 15 minutes, instead of every minute"
+          "Invite other agents: share your code from Online management > Invite agents. When an agent you invited pays for their first plan, you get 250 tokens and they get 100",
+          "New agents can enter the code of the agent who invited them when signing up",
+          "How to use BSAT explains invites"
         ],
         // Kill switch. Versions below min_supported_version:
         //  - before this date: warning with countdown, can skip;

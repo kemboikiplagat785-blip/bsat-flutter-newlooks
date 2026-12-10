@@ -869,6 +869,9 @@ module.exports = (db) => {
     setTimeout(() => process.exit(0), 1000);
   }));
 
+  // ------------------------------------------------------- agent referrals
+  require('../referrals')(db).adminRoutes(router, { wrap, audit, fail, int });
+
   router.get('/audit', wrap(async (req, res) => {
     const [rows] = await db.query('SELECT * FROM admin_audit ORDER BY id DESC LIMIT 200 OFFSET ?', [Math.max(0, int(req.query.page, 0)) * 200]);
     res.json({ success: true, entries: rows.map(numify) });

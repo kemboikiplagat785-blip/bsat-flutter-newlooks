@@ -4,6 +4,18 @@ Changes since the new-look app (4.2.23+12), newest first.
 
 ---
 
+## 4.2.69+12 (10 Dec 2026)
+
+### New
+- **Invite other agents and earn tokens.** Every agent has an invite code under *Online management > Invite agents*. Share it by WhatsApp or SMS. When an agent you invited pays for their first plan, you get 250 tokens and they get 100 welcome tokens. The page shows how many agents joined, how many are waiting to pay and the tokens you earned.
+- **Agent code at signup.** A new agent can type the code of the agent who invited them when creating an account, or later on the Invite agents page within 7 days.
+- **BSAT Admin runs the invite rewards:** the token amounts, a limit per agent every 30 days, automatic awards or approval of each one, and a list of every invite with Approve and Reject.
+- **How to use BSAT** explains invites.
+
+The server must be updated for invites to work (see `server/referrals/README.md`).
+
+---
+
 ## 4.2.68+12 (10 Dec 2026)
 
 Install this version on every phone that shares rewards or forwards over LAN.

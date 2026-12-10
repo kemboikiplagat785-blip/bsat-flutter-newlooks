@@ -26,6 +26,7 @@ class _SignupPageState extends State<SignupPage> {
   String confirmPassword = '';
   String error = '';
   String linkUrl = '';
+  String referralCode = '';
   bool showPassword = false;
 
   // final _supabaseAuth = SupabaseAuth(Supabase.instance.client);
@@ -140,6 +141,24 @@ class _SignupPageState extends State<SignupPage> {
                           isPassword: true,
                           autofillHints: const [AutofillHints.newPassword],
                           textInputAction: TextInputAction.done,
+                        ),
+                        const SizedBox(height: kPagePadding),
+                        // Optional: from the agent who invited them.
+                        TextFormField(
+                          textCapitalization: TextCapitalization.characters,
+                          textInputAction: TextInputAction.done,
+                          onChanged: (value) => referralCode = value,
+                          decoration: InputDecoration(
+                            labelText: 'Agent code (optional)',
+                            helperText:
+                                'Invited by an agent? Their code gives you free '
+                                'tokens when your first plan is paid.',
+                            helperMaxLines: 2,
+                            border: OutlineInputBorder(
+                              borderRadius:
+                                  BorderRadius.circular(kBorderRadius),
+                            ),
+                          ),
                         ),
                         const SizedBox(height: kPagePadding * 2),
                         SizedBox(
@@ -270,6 +289,7 @@ class _SignupPageState extends State<SignupPage> {
           password: password,
           name: name,
           linkExtension: linkUrl,
+          referralCode: referralCode,
         );
         // Offer saving credentials to Google / platform autofill providers.
         TextInput.finishAutofillContext(shouldSave: true);
@@ -277,6 +297,16 @@ class _SignupPageState extends State<SignupPage> {
         Navigator.of(context).pop(); // Close loading dialog
         if (result['success']) {
           //print('Signup successful');
+          final referral = (result['data'] is Map)
+              ? (result['data'] as Map)['referral']
+              : null;
+          if (referral is Map && referral['success'] == false) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text('${referral['message'] ?? 'The agent code was '
+                  'not saved.'} You can add it later in Online management '
+                  '→ Invite agents.'),
+            ));
+          }
 
           Navigator.of(context).pushReplacement(
             CupertinoPageRoute(

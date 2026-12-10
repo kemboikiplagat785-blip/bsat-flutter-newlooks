@@ -25,6 +25,8 @@ module.exports = (db, JWT_SECRET, options = {}) => {
   // onPaidForDevice({ deviceId /* devices.id */, payment }) => Promise
   const onPaidForDevice = options.onPaidForDevice || (async () => {});
   let sms = null; // bulk SMS module (set at the bottom), credits paid SMS top-ups
+  // Agent referrals: a new agent's first paid plan earns the inviting agent tokens.
+  const referrals = require('../referrals')(db);
 
   // ---------------------------------------------------------------- helpers
   function auth(req, res, next) {
@@ -217,6 +219,9 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     }
     if (updated.purpose === 'sms' && updated.status === 'paid' && row.status !== 'paid' && sms) {
       sms.creditTopup(updated).catch((e) => console.error('[mpesa] SMS top-up credit failed', e.message));
+    }
+    if (updated.purpose === 'subscription' && updated.status === 'paid' && row.status !== 'paid') {
+      referrals.onPlanPaid(updated).catch((e) => console.error('[mpesa] referral award failed', e.message));
     }
     if (updated.for_device_id != null && updated.status === 'paid' && row.status !== 'paid') {
       onPaidForDevice({ deviceId: updated.for_device_id, payment: publicView(updated) })
@@ -775,6 +780,9 @@ module.exports = (db, JWT_SECRET, options = {}) => {
 
   // E-mails yesterday's Till income (00:00-23:59 Kenyan time) every morning.
   require('./daily_report')(db, router);
+
+  // Agent invites in the BSAT app: GET /referrals/me, POST /referrals/apply.
+  referrals.appRoutes(router, auth);
 
   // Moving a phone's plans and tokens to a new phone of the same account (transfer.js).
   require('./transfer')(db, router, { auth, onSubscriptionMoved: options.onSubscriptionMoved });

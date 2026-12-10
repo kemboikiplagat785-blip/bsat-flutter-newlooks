@@ -805,6 +805,16 @@ const _sections = <_HelpSection>[
             'from portal.$kBaseAppUrl.',
       ),
       _HelpTopic(
+        'Invite agents, earn tokens',
+        'Online management → Invite agents shows your agent code. Share it by '
+            'WhatsApp or SMS with other agents. An agent who types it when '
+            'signing up for BSAT Online (or within 7 days on that page) and '
+            'then pays for their first plan earns you free tokens, and gets a '
+            'welcome bonus too. The tokens arrive on your phone by themselves; '
+            'open Subscription if they do not. Your own accounts and phones do '
+            'not count.',
+      ),
+      _HelpTopic(
         'Buy for another number by SMS',
         'In Settings: customers text the number the bundle is for, with no '
             'data needed.',
