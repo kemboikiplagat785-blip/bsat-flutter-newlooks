@@ -13,6 +13,7 @@ import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import java.net.Inet4Address
 import androidx.core.content.ContextCompat
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
@@ -54,6 +55,9 @@ object LanNetworkLocks {
     private var monitoring = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val notifyChange = Runnable { channel?.invokeMethod("networkChanged", null) }
+
+    /** Each watched network's IPv4 addresses, as last reported. */
+    private val ipv4ByNetwork = HashMap<Network, Set<String>>()
 
     fun register(messenger: BinaryMessenger, context: Context) {
         val appContext = context.applicationContext
@@ -113,9 +117,24 @@ object LanNetworkLocks {
                 .build()
             connectivity.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) = onNetworkChange()
-                override fun onLost(network: Network) = onNetworkChange()
-                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+                override fun onLost(network: Network) {
+                    synchronized(ipv4ByNetwork) { ipv4ByNetwork.remove(network) }
                     onNetworkChange()
+                }
+                // Many routers change a network's link properties every few
+                // seconds (IPv6 addresses and their lifetimes, DNS, routes).
+                // The listener binds IPv4 addresses only: only their change
+                // is worth a rebind.
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    val ipv4 = linkProperties.linkAddresses
+                        .mapNotNull { it.address as? Inet4Address }
+                        .map { it.hostAddress ?: "" }
+                        .toSet()
+                    val changed = synchronized(ipv4ByNetwork) {
+                        ipv4ByNetwork.put(network, ipv4) != ipv4
+                    }
+                    if (changed) onNetworkChange()
+                }
             })
         } catch (e: Exception) {
             Log.e(LOG_TAG, "Network callback unavailable: ${e.javaClass.simpleName}")

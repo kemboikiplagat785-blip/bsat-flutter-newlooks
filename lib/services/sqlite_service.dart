@@ -1757,6 +1757,65 @@ class SQLiteService {
     });
   }
 
+  /// A `processing` receipt claim older than this belongs to a run that
+  /// stopped (the app was killed, or it failed) before it saved a
+  /// transaction.
+  static const Duration incomingReceiptProcessingLease = Duration(minutes: 10);
+
+  /// Readies [receiptCode] for a retry from Check transactions, whose
+  /// message has no transaction and none deleted from History. The receipt
+  /// claim from its first run would otherwise make every retry return
+  /// without doing anything. Removes the claim when that run stopped (a
+  /// `processing` claim older than [incomingReceiptProcessingLease]) or saved
+  /// no transaction that still exists. Returns false while the claim must
+  /// stand: a run may still be processing the message, or its transaction
+  /// exists.
+  Future<bool> prepareIncomingReceiptRetry(
+    String receiptCode, {
+    DateTime? now,
+  }) async {
+    final code = receiptCode.trim().toUpperCase();
+    if (code.isEmpty) return true;
+    final db = await database;
+    final at = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    return db.transaction((txn) async {
+      final claims = await txn.query(
+        'incomingReceiptClaims',
+        where: 'receiptCode = ?',
+        whereArgs: [code],
+        limit: 1,
+      );
+      if (claims.isEmpty) return true;
+      final claim = claims.first;
+      if (claim['state'] == 'processing') {
+        final updatedAt = int.tryParse(claim['updatedAt']?.toString() ?? '');
+        if (updatedAt != null &&
+            at - updatedAt < incomingReceiptProcessingLease.inMilliseconds) {
+          return false;
+        }
+      } else {
+        final localId =
+            int.tryParse(claim['localTransactionId']?.toString() ?? '');
+        if (localId != null) {
+          final rows = await txn.query(
+            'transactions',
+            columns: ['id'],
+            where: 'id = ?',
+            whereArgs: [localId],
+            limit: 1,
+          );
+          if (rows.isNotEmpty) return false;
+        }
+      }
+      await txn.delete(
+        'incomingReceiptClaims',
+        where: 'receiptCode = ?',
+        whereArgs: [code],
+      );
+      return true;
+    });
+  }
+
   Future<void> completeIncomingMpesaReceipt(
     String receiptCode, {
     int? localTransactionId,

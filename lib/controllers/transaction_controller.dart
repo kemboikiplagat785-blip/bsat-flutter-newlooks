@@ -561,9 +561,13 @@ class TransactionController {
     }
 
     // Short gaps: Phone A shows Forwarded (Pending) until one gets through.
+    // Once the user has been told Phone A is not receipting it (Phone A does
+    // not know the job, or refuses it), every 10 minutes: each try is a LAN
+    // connection, and dozens of such jobs a minute flood both phones.
     const retrySeconds = [5, 10, 15, 30, 60];
-    final delaySeconds =
-        retrySeconds[(attempt - 1).clamp(0, retrySeconds.length - 1).toInt()];
+    final delaySeconds = attempt >= forwardingConfirmationAlertAttempts
+        ? 600
+        : retrySeconds[(attempt - 1).clamp(0, retrySeconds.length - 1).toInt()];
     await _sqliteService.scheduleForwardingConfirmationRetry(
       forwardingJobId,
       attempt: attempt,

@@ -93,6 +93,76 @@ void main() {
     }
   });
 
+  group('prepareIncomingReceiptRetry', () {
+    Future<void> cleanUp(String receipt) async {
+      final db = await sqlite.database;
+      await db.delete('incomingReceiptClaims',
+          where: 'receiptCode = ?', whereArgs: [receipt]);
+      await db.delete('transactions',
+          where: 'transactionId = ?', whereArgs: [receipt]);
+    }
+
+    test('a fresh processing claim stands', () async {
+      final receipt = 'FRESH${DateTime.now().microsecondsSinceEpoch}';
+      try {
+        await sqlite.claimIncomingMpesaReceipt(receipt);
+        expect(await sqlite.prepareIncomingReceiptRetry(receipt), isFalse);
+        final again = await sqlite.claimIncomingMpesaReceipt(receipt);
+        expect(again['claimed'], isFalse);
+      } finally {
+        await cleanUp(receipt);
+      }
+    });
+
+    test('a stale processing claim is released for the retry', () async {
+      final receipt = 'STALE${DateTime.now().microsecondsSinceEpoch}';
+      try {
+        await sqlite.claimIncomingMpesaReceipt(receipt);
+        final later = DateTime.now().add(
+            SQLiteService.incomingReceiptProcessingLease +
+                const Duration(minutes: 1));
+        expect(
+          await sqlite.prepareIncomingReceiptRetry(receipt, now: later),
+          isTrue,
+        );
+        final again = await sqlite.claimIncomingMpesaReceipt(receipt);
+        expect(again['claimed'], isTrue);
+      } finally {
+        await cleanUp(receipt);
+      }
+    });
+
+    test('a completed claim without a transaction is released', () async {
+      final receipt = 'EMPTY${DateTime.now().microsecondsSinceEpoch}';
+      try {
+        await sqlite.claimIncomingMpesaReceipt(receipt);
+        await sqlite.completeIncomingMpesaReceipt(receipt);
+        expect(await sqlite.prepareIncomingReceiptRetry(receipt), isTrue);
+        final again = await sqlite.claimIncomingMpesaReceipt(receipt);
+        expect(again['claimed'], isTrue);
+      } finally {
+        await cleanUp(receipt);
+      }
+    });
+
+    test('a completed claim whose transaction exists stands', () async {
+      final db = await sqlite.database;
+      final receipt = 'DONE${DateTime.now().microsecondsSinceEpoch}';
+      try {
+        await sqlite.claimIncomingMpesaReceipt(receipt);
+        final id = await db.insert(
+          'transactions',
+          {'transactionId': receipt, 'status': 'transaction-confirmed'},
+        );
+        await sqlite.completeIncomingMpesaReceipt(receipt,
+            localTransactionId: id);
+        expect(await sqlite.prepareIncomingReceiptRetry(receipt), isFalse);
+      } finally {
+        await cleanUp(receipt);
+      }
+    });
+  });
+
   test('concurrent deliveries of one job have one execution claim', () async {
     final db = await sqlite.database;
     final jobId = 'fwd-${DateTime.now().microsecondsSinceEpoch}';

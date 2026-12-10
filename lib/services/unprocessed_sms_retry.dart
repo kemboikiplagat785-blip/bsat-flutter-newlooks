@@ -452,6 +452,8 @@ class UnprocessedSmsRetry {
           DateTime.now().difference(autoAt) < autoRetryInFlight) {
         return false;
       }
+      // Its first run's receipt claim would make this retry do nothing.
+      if (!await _db.prepareIncomingReceiptRetry(item.code)) return false;
     }
     debugPrint('Retrying message: ${item.sms.address} | $body');
     await TransactionController().makeTransactionGivenSmsBody(
@@ -477,6 +479,11 @@ class UnprocessedSmsRetry {
       if (shouldStop?.call() ?? false) break;
       final at = item.autoRetryAt;
       if (at == null || at.isAfter(now)) continue;
+      // Processed meanwhile, or still being processed by its first run:
+      // checked before the one automatic retry is spent, so a message whose
+      // first run is still going is retried at a later check, not given up.
+      if (await _alreadyProcessed(item)) continue;
+      if (!await _db.prepareIncomingReceiptRetry(item.code)) continue;
       if (!await _db.claimSmsAutoRetry(item.key)) continue;
       // The setting may have been turned off while earlier items ran.
       if (!await autoRetryEnabled()) break;

@@ -103,7 +103,15 @@ class LanDataSets {
   /// This phone's settings (Settings page, App Alert Notifications, Custom
   /// Statuses...), to set up another phone the same way.
   static const settings = 'settings';
-  static const all = {replies, clients, settings};
+
+  /// Customer rewards (points, codes): kept the same on paired phones, so a
+  /// customer has one balance whichever phone they buy from.
+  static const rewards = 'rewards';
+  static const all = {replies, clients, settings, rewards};
+
+  /// The sets a person downloads by hand (LAN or Online). Rewards are only
+  /// kept in step over LAN, by the rewards sync.
+  static const manual = {replies, clients, settings};
 }
 
 const String lanOffersRequestType = 'lan_offers_request';
@@ -265,7 +273,8 @@ const Map<LanMessageKind, Set<String>> _optionalKeys = {
   LanMessageKind.pataMoreReceipt: _messageAckOptionalKeys,
   LanMessageKind.offersRequest: {},
   LanMessageKind.offersChunk: {},
-  LanMessageKind.dataRequest: {},
+  // since: where the last rewards download stopped (rewards only).
+  LanMessageKind.dataRequest: {'since'},
   LanMessageKind.dataChunk: {},
   LanMessageKind.adminAlert: {'adminPhone', 'title'},
   LanMessageKind.adminAlertReceipt: _messageAckOptionalKeys,

@@ -43,7 +43,7 @@ class OnlineDataTransfer {
 
   static bool isEnvelope(Object? decoded) =>
       decoded is Map &&
-      LanDataSets.all.contains(decoded['bsatDataset']) &&
+      LanDataSets.manual.contains(decoded['bsatDataset']) &&
       decoded['items'] is List;
 
   /// Asks [deviceName] for [dataset]. The data arrives later, in the
@@ -106,7 +106,7 @@ class OnlineDataTransfer {
     // Not trimmed: the backend matches device names exactly, and a name may
     // end in a space ("Need your help ").
     final requester = data['requesterDeviceName']?.toString() ?? '';
-    if (!LanDataSets.all.contains(dataset) || requester.trim().isEmpty) {
+    if (!LanDataSets.manual.contains(dataset) || requester.trim().isEmpty) {
       debugPrint('ONLINE DATA: ignored request (dataset=$dataset, '
           'requester="$requester")');
       return;

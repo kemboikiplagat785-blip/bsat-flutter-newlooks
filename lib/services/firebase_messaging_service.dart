@@ -34,6 +34,7 @@ import 'package:pub_semver/pub_semver.dart';
 
 import '../utils/constants.dart';
 import '../utils/forwarding_identifiers.dart';
+import '../utils/logger.dart';
 import 'forwarding_health_notice.dart';
 import 'payments.dart';
 import 'mpesa_service.dart';
@@ -1959,6 +1960,10 @@ Future<void> handleForwardedSmsAcknowledgement(
       'FORWARDED_SMS CONFIRMATION: '
       'No transaction found for forwardingJobId=$forwardingJobId',
     );
+    _confirmationLog.warn('Confirmation not receipted: job unknown here', {
+      'jobId': forwardingJobId,
+      'from': message.data['senderDeviceName']?.toString() ?? '',
+    });
 
     await _persistAckState(
       message,
@@ -2005,6 +2010,11 @@ Future<void> handleForwardedSmsAcknowledgement(
       'reasons=${rejections.map((reason) => reason.name).join(',')}, '
       'authenticatedSender=${authenticatedSenderDeviceName != null}',
     );
+    _confirmationLog.warn('Confirmation not receipted: rejected', {
+      'jobId': forwardingJobId,
+      'from': message.data['senderDeviceName']?.toString() ?? '',
+      'reasons': rejections.map((reason) => reason.name).join(','),
+    });
 
     await _persistAckState(
       message,
@@ -2228,6 +2238,8 @@ Future<void> handleForwardedSmsAcknowledgement(
   // Phone B retries the final confirmation until this receipt arrives.
   await _sendForwardingConfirmationReceipt(message, forwardingJobId, replySink);
 }
+
+final BsatLogger _confirmationLog = BsatLogger(tag: 'Forwarding');
 
 /// Tells the user once that a paired phone's result for a job this phone
 /// forwarded did not match it: the phones' names or pairing are wrong.

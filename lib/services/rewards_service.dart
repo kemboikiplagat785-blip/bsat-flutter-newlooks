@@ -16,8 +16,10 @@ import 'package:sqflite/sqflite.dart';
 /// commission gives its customer points too. With enough points a customer
 /// texts REDEEM and gets a free bundle, and POINTS to see their balance.
 ///
-/// The points live on the phone that receives the payments (the customers
-/// text it): rows a paired phone sold for this one count here, never there.
+/// A sale earns points on the phone that received the payment: rows a paired
+/// phone dialed for this one count here, never there. Phones paired over LAN
+/// then share their points and codes ([RewardsSync]), so a customer has one
+/// balance and one code whichever phone they buy from.
 class RewardsSettings {
   const RewardsSettings({
     this.enabled = false,
@@ -224,6 +226,10 @@ class RewardsService {
 
   // ------------------------------------------------------------------ tables
 
+  /// A rewardPoints row of 0 points: the customer was deleted at its
+  /// createdAt. It tells paired phones to delete them too.
+  static const deletedKind = 'deleted';
+
   static const pending = 'pending';
   static const credited = 'credited';
   static const rejected = 'rejected';
@@ -289,9 +295,24 @@ class RewardsService {
         kind TEXT NOT NULL,
         ref TEXT UNIQUE,
         note TEXT,
-        createdAt INTEGER NOT NULL
+        createdAt INTEGER NOT NULL,
+        uid TEXT,
+        fromDevice TEXT
       )
     ''');
+    // Added for sharing points with paired phones: uid names a row on every
+    // phone; fromDevice is the phone it came from (null: this one).
+    final columns = {
+      for (final c in await db.rawQuery('PRAGMA table_info(rewardPoints)'))
+        c['name'],
+    };
+    for (final column in ['uid', 'fromDevice']) {
+      if (!columns.contains(column)) {
+        await db.execute('ALTER TABLE rewardPoints ADD COLUMN $column TEXT');
+      }
+    }
+    await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_reward_points_uid '
+        'ON rewardPoints(uid)');
     await db.execute('''
       CREATE TABLE IF NOT EXISTS rewardRedemptions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -391,6 +412,7 @@ class RewardsService {
     required String kind,
     String? ref,
     String? note,
+    String? uid,
     DatabaseExecutor? db,
   }) async {
     if (points == 0) return false;
@@ -403,6 +425,7 @@ class RewardsService {
         'ref': ref,
         'note': note,
         'createdAt': _now,
+        'uid': uid,
       },
       conflictAlgorithm: ConflictAlgorithm.ignore,
     );
@@ -722,7 +745,7 @@ class RewardsService {
     final rows = await db.rawQuery(
       'SELECT number, SUM(points) AS balance, '
       'MAX(CASE WHEN points > 0 THEN createdAt END) AS lastEarned '
-      'FROM rewardPoints GROUP BY number '
+      "FROM rewardPoints WHERE kind != '$deletedKind' GROUP BY number "
       'HAVING balance > 0 AND lastEarned < ?',
       [cutoff],
     );
@@ -736,9 +759,13 @@ class RewardsService {
           whereArgs: [number, waiting, dialing],
           limit: 1);
       if (open.isNotEmpty) continue;
+      final key = 'expire:$number:${row['lastEarned']}';
       if (await addPoints(number, -balance,
           kind: 'expire',
-          ref: 'expire:$number:${row['lastEarned']}',
+          ref: key,
+          // The same on a paired phone that expires them too: shared, the
+          // two count once.
+          uid: key,
           note: 'No points earned in ${s.expiryDays} days',
           db: db)) {
         count++;
@@ -1005,7 +1032,7 @@ class RewardsService {
         (SELECT MAX(createdAt) FROM rewardPoints p
           WHERE p.number = n.number AND p.points > 0) AS lastEarned
       FROM (
-        SELECT number FROM rewardPoints
+        SELECT number FROM rewardPoints WHERE kind != '$deletedKind'
         UNION SELECT number FROM rewardCodes
         UNION SELECT referrer FROM referrals
       ) n
@@ -1041,8 +1068,8 @@ class RewardsService {
 
   Future<List<Map<String, Object?>>> activity({int? number}) async =>
       (await _db()).query('rewardPoints',
-          where: number == null ? null : 'number = ?',
-          whereArgs: number == null ? null : [number],
+          where: number == null ? 'kind != ?' : 'kind != ? AND number = ?',
+          whereArgs: number == null ? [deletedKind] : [deletedKind, number],
           orderBy: 'createdAt DESC, id DESC',
           limit: 500);
 
@@ -1057,20 +1084,34 @@ class RewardsService {
         whereArgs: list);
   }
 
-  /// Removes customers' codes, points and referrals (Rewards screen).
+  /// Removes customers' codes, points and referrals (Rewards screen), here
+  /// and, through a [deletedKind] row, on paired phones.
   Future<void> deleteCustomers(Iterable<int> numbers) async {
     final list = numbers.toList();
     if (list.isEmpty) return;
-    final marks = List.filled(list.length, '?').join(', ');
     final db = await _db();
     await db.transaction((txn) async {
-      await txn.delete('rewardPoints',
-          where: 'number IN ($marks)', whereArgs: list);
-      await txn.delete('rewardCodes',
-          where: 'number IN ($marks)', whereArgs: list);
-      await txn.delete('referrals',
-          where: 'referrer IN ($marks)', whereArgs: list);
+      for (final number in list) {
+        await deleteCustomerUpTo(txn, number, _now);
+        await txn.insert('rewardPoints', {
+          'number': number,
+          'points': 0,
+          'kind': deletedKind,
+          'createdAt': _now,
+        });
+      }
     });
+  }
+
+  /// Deletes what [number] had on this phone at [atMs] (or earlier).
+  static Future<void> deleteCustomerUpTo(
+      DatabaseExecutor db, int number, int atMs) async {
+    await db.delete('rewardPoints',
+        where: 'number = ? AND createdAt <= ?', whereArgs: [number, atMs]);
+    await db.delete('rewardCodes',
+        where: 'number = ? AND createdAt <= ?', whereArgs: [number, atMs]);
+    await db.delete('referrals',
+        where: 'referrer = ? AND createdAt <= ?', whereArgs: [number, atMs]);
   }
 
   /// Totals for the Rewards screen header.

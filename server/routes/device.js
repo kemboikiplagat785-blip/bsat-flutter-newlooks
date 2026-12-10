@@ -747,25 +747,17 @@ module.exports = (db, JWT_SECRET) => {
         "min_supported_version": "4.2.30",
         // Set to the version of the APK served by /api/general/download-app
         // on every release: the app's "Check for updates" compares to it.
-        "latest_version": "4.2.67",
+        "latest_version": "4.2.68",
         // "What's new" for latest_version, one line per change, in the words
         // agents use. Shown on the app's update screen and announced on Home.
         // Change it together with latest_version; [] shows no list.
         "release_notes": [
-          "Customer rewards (Data > Customer rewards): customers earn points for every purchase and for bringing friends with their own code (like BS4821), and get a free bundle when they have enough",
-          "Customers text POINTS to see their points and REDEEM for the free bundle. You choose the points and the free bundle from your offers",
-          "Replies can show the customer's rewards code (refc?) and points (pnts?). Edit Reply has ready-made replies that use them",
-          "WhatsApp Bot (Tools > WhatsApp Bot): customers buy offers by chatting with your WhatsApp. They pick an offer, the number and the payer, pay, and get the result",
-          "SMS Bot (Tools > SMS Bot): the same by SMS. The customer texts BUY, picks an offer, replies 0 for their own number, and pays",
-          "SMS Bot menus come in pages that each fit one SMS: the customer replies 00 for more offers",
-          "Both bots can send the customer an M-Pesa PIN prompt when your M-Pesa Till is set up in My Link. If it is not, they send your till instructions",
-          "Bot menus show every offer you tick, even offers turned off on that phone",
-          "WhatsApp and SMS Bot numbers for yesterday, today, this week and this month: money received, success rate, sessions, completed and failed",
-          "Settings: choose your own time, from 0 to 30 minutes, to auto-retry transactions left in Successful (Pending)",
-          "LAN keeps working after the phone restarts, and recovers within seconds after a Wi-Fi change",
-          "LAN management tells you why a paired phone cannot be reached (VPN, no Wi-Fi, other network, Wi-Fi that blocks phones)",
-          "Fixed: a Pata Twice sale could show twice in History for one payment",
-          "Fixed: results to paired phones were resent every minute without end. They now stop after 2 days"
+          "Customer rewards are shared between phones paired over LAN: a customer has one balance and one code whichever phone they buy from. Turn rewards on with the same settings on each phone",
+          "Rewards screen: each customer's points history, Add points and Take away, and a Sync button",
+          "How to use BSAT now explains every feature, including rewards, the WhatsApp and SMS Bots, Bulk SMS and Pause BSAT",
+          "Fixed: some payments in Check transactions stayed red and were never retried. Retrying them now processes them",
+          "Fixed: on some Wi-Fi routers LAN refreshed its connection every few seconds and filled the logs",
+          "Results a paired phone never receives are sent every 10 minutes after the first 15 minutes, instead of every minute"
         ],
         // Kill switch. Versions below min_supported_version:
         //  - before this date: warning with countdown, can skip;

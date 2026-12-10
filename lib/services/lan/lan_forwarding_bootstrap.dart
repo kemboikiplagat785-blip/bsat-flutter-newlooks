@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:bsat/services/firebase_messaging_service.dart';
 import 'package:bsat/services/lan_forwarding_transport.dart';
+import 'package:bsat/services/rewards_sync.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
 import 'package:bsat/utils/logger.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -84,6 +85,10 @@ Future<void> startLanForwardingInMainIsolate() async {
   await refreshLanForwarding();
   WidgetsBinding.instance.addObserver(_LanLifecycleObserver());
   Timer.periodic(const Duration(seconds: 30), (_) => refreshLanForwarding());
+  // Customer rewards: points and codes kept the same on paired phones. Does
+  // nothing while rewards are off or no phone is paired.
+  Timer.periodic(RewardsSync.interval, (_) => unawaited(RewardsSync.syncAll()));
+  Timer(const Duration(seconds: 20), () => unawaited(RewardsSync.syncAll()));
   onLanNetworkChanged(() async {
     _log.info('Network changed: rebinding and announcing');
     await refreshLanForwarding();

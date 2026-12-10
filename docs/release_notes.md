@@ -4,6 +4,22 @@ Changes since the new-look app (4.2.23+12), newest first.
 
 ---
 
+## 4.2.68+12 (10 Dec 2026)
+
+Install this version on every phone that shares rewards or forwards over LAN.
+
+### New
+- **Customer rewards are shared between phones paired over LAN.** Points and codes are kept the same on paired phones every few minutes, so a customer has one balance whichever phone they buy from, and a friend's code works on any of them. A sale earns points on the phone that received the payment only, so nothing is counted twice. Turn rewards on with the same settings on each phone.
+- **Rewards screen:** each customer's points history, *Add points* and *Take away*, a *Sync* button, and points held by customers in total.
+- **How to use BSAT covers every feature:** Customer rewards, WhatsApp and SMS Bots, Bulk SMS and WhatsApp, Pause BSAT, repeat purchase fees, Pata Twice, Check transactions colours and auto-retry, moving a subscription to a new phone, and more troubleshooting.
+
+### Fixed
+- **Some payments in Check transactions were never retried.** When the first run of a payment stopped before it was saved (the app was closed, or it failed), every retry after it, automatic or by hand, did nothing, and the payment stayed red. Retries now process it. Auto-retry also waits for a payment that is still being processed instead of giving up on it.
+- **LAN rebuilt its connection every few seconds on some Wi-Fi routers.** Routers that keep changing small network details made BSAT announce itself and fill the logs every 3 seconds. It now reacts only when the phone's network address really changes.
+- **Results Phone A never receipts are sent less often.** After about 15 minutes of tries (when you are told), Phone B tries every 10 minutes instead of every minute. Phone A now writes to its logs why it did not take a result (job unknown, or refused).
+
+---
+
 ## 4.2.67+12 (9 Dec 2026)
 
 ### Improved

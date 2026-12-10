@@ -139,6 +139,18 @@ const _sections = <_HelpSection>[
             'Check your offers, then tap the banner to resume.',
       ),
       _HelpTopic(
+        'Pause BSAT',
+        'Tap "Pause BSAT" on Home to stop selling on this phone for a while. '
+            'Until you tap "Resume BSAT":\n'
+            '• Nothing is dialed: new payments, retries, jobs from paired '
+            'phones and payments waiting to dial are kept in History as '
+            'Paused, and the customer gets your Paused reply.\n'
+            '• Auto-retry, scheduled tasks and alarms stop.\n'
+            '• A code you dial yourself from the Dialpad still goes.\n'
+            'When you resume, the Paused payments are dialed by themselves, '
+            'oldest first. Other phones are not affected.',
+      ),
+      _HelpTopic(
         'History and status pills',
         'The pills under History count today\'s transactions by status. Tap '
             'a pill to open History filtered to that status. "All >" opens the '
@@ -152,9 +164,10 @@ const _sections = <_HelpSection>[
       _HelpTopic(
         'Bottom tabs',
         '• Home: this dashboard.\n'
-            '• Data: History, Check transactions, Business insights, Inbox and '
-            'Clients.\n'
-            '• Tools: Offers, Scheduler, Dialpad, Replies and forwarding.\n'
+            '• Data: History, Check transactions, Business insights, Inbox, '
+            'My clients, Customer rewards, Blacklist and Sync client data.\n'
+            '• Tools: Offers, Scheduler, Dialpad, Replies, Bulk SMS, Bulk '
+            'WhatsApp, WhatsApp Bot, SMS Bot and forwarding.\n'
             '• Settings: Subscription, Online management, app Settings, Black '
             'Screen and About.',
       ),
@@ -212,6 +225,22 @@ const _sections = <_HelpSection>[
         'Retries the offer automatically when Safaricom returns an error.',
       ),
       _HelpTopic(
+        'Repeat purchase fee (Bingwa *180* offers)',
+        'Safaricom pays commission only on the first sale of a bundle to a '
+            'customer each day. Set "Repeat purchase fee (Ksh)" on the offer '
+            'to charge for a second one:\n'
+            '• A customer who already bought this bundle today is not sold it '
+            'at once. The payment waits as Second Attempt and they get your '
+            'Second Attempt reply asking for the fee (use topu? in the reply).\n'
+            '• When the fee arrives, the bundle is sold and the sale moves to '
+            'Pata Twice. If the fee never comes, it is sold at midnight.\n'
+            '• With no fee set, a repeat purchase is sold at once and goes to '
+            'Pata Twice.\n'
+            'Offers that dial the same *180* code (for example 55, 58 and 60) '
+            'count as the same bundle. An offer without its own fee uses the '
+            'fee of an offer with the same amount.',
+      ),
+      _HelpTopic(
         'Bonga points',
         'Pay for bundles with Bonga points. Set the points deducted per '
             'transaction, a USSD code to check the points balance, and an '
@@ -244,6 +273,16 @@ const _sections = <_HelpSection>[
             '• Successful (pending): the request was accepted but no '
             'confirmation SMS has arrived yet. BSAT can retry these after a '
             'while (see Settings).',
+      ),
+      _HelpTopic(
+        'Pata Twice',
+        'The bundle was sold to a customer who already got it today, so '
+            'Safaricom paid no commission ("…You will not earn commision for '
+            'this recommendation…"). A Pata Twice sale stays there: later '
+            'messages never move it to Successful; only you can, with "Change '
+            'category" in History. On a phone that forwarded the payment it '
+            'shows as Forwarded (Successful). History splits Pata Twice by '
+            'amount, and it has its own reply trigger.',
       ),
       _HelpTopic(
         'Problems',
@@ -303,8 +342,35 @@ const _sections = <_HelpSection>[
             'but not processed (for example while the phone was off). Choose '
             'the categories and tap "Retry all unprocessed", or retry one at '
             'a time. Payments already processed or being auto-retried are not '
-            'sent again. Transactions you deleted from History show as '
-            'deleted (purple) and are never retried.',
+            'sent again. Pull down to refresh.',
+      ),
+      _HelpTopic(
+        'What the colours mean',
+        '• Red: received but not processed. These can be retried.\n'
+            '• Green: processed and successful.\n'
+            '• Yellow: combined with another of the customer\'s payments into '
+            'one purchase (19 + 4 sold as 23). Not an error, never retried.\n'
+            '• Purple: you deleted its transaction from History. Never '
+            'retried, so it is not bought again.\n'
+            'When the number in the SMS is masked and a client in My clients '
+            'fits it, the full number is shown in the message, and copying the '
+            'message copies the full number.',
+      ),
+      _HelpTopic(
+        'Auto-retry of unprocessed payments',
+        'With the auto-retry switch on, a red payment is processed by itself '
+            'once it has been unprocessed for the time you choose ("Auto-retry '
+            'after … min", 5 to 300 minutes, 20 by default). It also runs in '
+            'the background with the screen closed. Each payment is '
+            'auto-retried once; one still red after that is left for you to '
+            'retry by hand, so nothing is resent in a loop.',
+      ),
+      _HelpTopic(
+        'Removing messages from the list',
+        'Long-press a message to select it (or use Select all), then delete. '
+            'Tap Undo on the message at the bottom to bring them back. Deleted '
+            'messages stay in your SMS inbox but are no longer shown or '
+            'auto-retried.',
       ),
     ],
   ),
@@ -326,7 +392,7 @@ const _sections = <_HelpSection>[
             'Safaricom system error, on second purchase attempt, on '
             'unavailable offer, blacklisted number, paused, offer changed, '
             'advanced, has Okoa, timed out, in queue, forwarded, forwarded '
-            '(pending / successful) and Pata More.',
+            '(pending / successful), Pata More and Pata Twice.',
       ),
       _HelpTopic(
         'Words that fill themselves in',
@@ -335,6 +401,10 @@ const _sections = <_HelpSection>[
             '• numb? customer\'s number\n'
             '• amnt? amount received\n'
             '• date? time? dayw? date, time and day of the week\n'
+            '• topu? the amount the customer still has to send (top-ups and '
+            'repeat purchase fees)\n'
+            '• refc? / pnts? the customer\'s rewards code and points (see '
+            '"Customer rewards")\n'
             'Example: "Thank you fnam?! Your Ksh amnt? bundle has been sent."',
       ),
       _HelpTopic(
@@ -346,8 +416,11 @@ const _sections = <_HelpSection>[
       _HelpTopic(
         'WhatsApp replies',
         'In Edit Reply tap the WhatsApp icon and scan the QR code from '
-            'WhatsApp → Linked Devices on your phone. Replies can then go '
-            'out on WhatsApp. "Disconnect" logs WhatsApp out of BSAT.',
+            'WhatsApp → Linked Devices on your phone. If you cannot scan (the '
+            'WhatsApp is on this same phone), tap "Link with phone number '
+            'instead" and enter the code it shows in WhatsApp. Replies can '
+            'then go out on WhatsApp. WhatsApp stays linked after you close '
+            'BSAT. "Disconnect" logs WhatsApp out of BSAT.',
       ),
       _HelpTopic(
         'Share / Download replies',
@@ -442,7 +515,142 @@ const _sections = <_HelpSection>[
       _HelpTopic(
         'Blacklist',
         'Data → Blacklisted clients. Numbers here are never served; they get '
-            'your "Blacklisted number" reply instead.',
+            'your "Blacklisted number" reply instead. Long-press a number to '
+            'select several (or all) and delete them.',
+      ),
+    ],
+  ),
+  _HelpSection(
+    title: 'Customer rewards',
+    icon: Icons.redeem_rounded,
+    color: kWarningColor,
+    summary: 'Points for buying and bringing friends, and free bundles.',
+    topics: [
+      _HelpTopic(
+        'Turning it on',
+        'Data → Customer rewards → Set up rewards. Choose the free bundle '
+            '(from your offers) and the points it costs, then turn rewards '
+            'on. It is off until you do.',
+      ),
+      _HelpTopic(
+        'How customers earn',
+        '• Each customer gets a short code, like BS4821.\n'
+            '• Points for every purchase Safaricom pays commission on (not '
+            'Pata Twice).\n'
+            '• A new customer who texts a friend\'s code earns that friend '
+            'points once their first purchase goes through, if it is at least '
+            'the smallest first purchase you set.\n'
+            '• "Friends per customer per day" stops one person using many '
+            'SIM cards.\n'
+            '• Points expire after the days you set without earning any (0: '
+            'never).',
+      ),
+      _HelpTopic(
+        'What customers text',
+        '• A friend\'s code (like BS4821), when they are new.\n'
+            '• POINTS: their balance and their own code.\n'
+            '• REDEEM: the free bundle, once they have enough points.\n'
+            'A free bundle the customer already bought today is sent after '
+            'midnight, so it earns commission. One that keeps failing gives '
+            'the points back.',
+      ),
+      _HelpTopic(
+        'In replies and insights',
+        'Use refc? (the customer\'s code) and pnts? (their points) in My '
+            'Replies; Edit Reply has ready-made rewards replies. "Share the '
+            'code in replies" adds the code to the Successful reply at most '
+            'once a week. Free bundles show in Business insights as a cost.',
+      ),
+      _HelpTopic(
+        'Several phones',
+        'Turn rewards on on every phone that receives payments, with the '
+            'same settings. Phones paired over LAN share points and codes '
+            'every few minutes, so a customer has one balance whichever phone '
+            'they buy from.',
+      ),
+    ],
+  ),
+  _HelpSection(
+    title: 'WhatsApp Bot and SMS Bot',
+    icon: CupertinoIcons.chat_bubble_2_fill,
+    color: kPrimaryColor,
+    summary: 'Customers pick and pay for an offer by chatting with you.',
+    topics: [
+      _HelpTopic(
+        'WhatsApp Bot',
+        'Tools → WhatsApp Bot. Customers buy by chatting with the WhatsApp '
+            'or WhatsApp Business on this phone. No linking is needed; allow '
+            'BSAT notification access when asked.\n'
+            '• The customer sends a trigger (like Hi or *444#).\n'
+            '• They pick an offer from your menu, enter the number to buy for '
+            'and the number paying, and confirm.\n'
+            '• BSAT matches their M-PESA payment, buys the offer and tells '
+            'them the result.',
+      ),
+      _HelpTopic(
+        'SMS Bot',
+        'Tools → SMS Bot. The same by SMS, with fewer messages because the '
+            'sender\'s number is known. The customer texts BUY, picks an '
+            'offer, replies 0 to buy for their own number (or sends another '
+            'number), and confirms. A long menu comes in pages: the customer '
+            'replies 00 for more offers. A daily limit of sessions per '
+            'customer keeps your SMS costs down.',
+      ),
+      _HelpTopic(
+        'Setting up a bot',
+        '• Tick the offers for the menu. Offers turned off on this phone can '
+            'be ticked too, as on a phone that forwards payments.\n'
+            '• Enter your Buy Goods till number, the minutes to pay and how '
+            'long a quiet session lasts.\n'
+            '• Edit the messages: payment instructions, final success and '
+            'final failure.\n'
+            '• Tap Save Settings.',
+      ),
+      _HelpTopic(
+        'M-Pesa PIN prompt',
+        'Turn on "M-Pesa push (PIN prompt)" so the customer gets a PIN '
+            'prompt after confirming. It needs your M-Pesa Till set up online '
+            '(Online management → My Link). If it is not set up, or the prompt '
+            'is cancelled, the customer gets your till instructions instead.',
+      ),
+      _HelpTopic(
+        'Bot numbers',
+        'Each bot screen shows Yesterday, Today, This week and This month: '
+            'money received, success rate, sessions, completed and failed, '
+            'with a list of every session.',
+      ),
+    ],
+  ),
+  _HelpSection(
+    title: 'Bulk SMS and Bulk WhatsApp',
+    icon: CupertinoIcons.paperplane_fill,
+    color: kIndigoColor,
+    summary: 'Send one message to many of your clients.',
+    topics: [
+      _HelpTopic(
+        'Sending',
+        'Tools → Bulk SMS or Bulk WhatsApp.\n'
+            '• Send to: All, New clients (bought once, recently) or Old/daily '
+            'clients (bought twice or more, or long ago).\n'
+            '• Write the message. Type {name} to put in each client\'s first '
+            'name. The counter shows how many SMS each client gets.\n'
+            '• Send in chunks: a number of messages every few minutes.\n'
+            '• Choose the SIM to send from (Bulk SMS).\n'
+            'You can pause, resume or cancel a send while it runs.',
+      ),
+      _HelpTopic(
+        'Stop list',
+        'Numbers on the stop list never get bulk messages. Add a number '
+            'there when a client asks not to be messaged.',
+      ),
+      _HelpTopic(
+        'Protect your line',
+        'Many messages from a personal line can get it blocked by Safaricom '
+            'as spam, and many WhatsApp messages to people who have not saved '
+            'your number can get WhatsApp banned. BSAT cannot undo either. '
+            'Send small chunks, message only clients who know you, and stop '
+            'if you get a warning. Normal SMS charges apply; WhatsApp uses '
+            'your data.',
       ),
     ],
   ),
@@ -473,8 +681,16 @@ const _sections = <_HelpSection>[
             '• Airtime your sales used, and what it cost you.\n'
             '• Commission: 10% of the bundle price on Bingwa (*180*) bundles.\n'
             '• Sold above bundle price: what customers paid above the price.\n'
-            '• Profit and number of customers.\n'
+            '• Profit and number of customers. Repeat purchase fees count as '
+            'profit; free reward bundles count as a cost.\n'
             '• SIM balances.',
+      ),
+      _HelpTopic(
+        'Pata Twice',
+        'For the period chosen at the top (day, week, month or year): each '
+            'bundle price sold again without commission, with the number of '
+            'sales, the airtime used, the commission not paid and the repeat '
+            'fees customers paid, plus a total row.',
       ),
       _HelpTopic(
         'New clients',
@@ -532,6 +748,37 @@ const _sections = <_HelpSection>[
             'highest amount) so another phone can complete them, and forward '
             'masked messages the same way as unmasked ones.',
       ),
+      _HelpTopic(
+        'Results from the other phone',
+        'A forwarded payment shows Forwarded (Pending) on Phone A until Phone '
+            'B sends its result, then Forwarded (Successful). When LAN cannot '
+            'reach Phone A, Phone B also sends the result over the Internet.\n'
+            '• Phone A shows a notification when a job is still pending 15 '
+            'minutes later.\n'
+            '• Phone B shows one when Phone A has not received its result.\n'
+            'Each notice says what to check: BSAT open, Wi-Fi or Internet on, '
+            'battery saving off for BSAT. Results older than 2 days are no '
+            'longer sent.',
+      ),
+      _HelpTopic(
+        'Repeat purchases on Phone B',
+        'When Phone B finds the customer already bought the bundle today, it '
+            'keeps the payment as Second Attempt and tells Phone A the repeat '
+            'fee. Phone A asks the customer for it and, once paid, sends the '
+            'payment back to the same Phone B to be sold (Pata Twice there, '
+            'Forwarded (Successful) on Phone A). If the customer never pays, '
+            'it is sold at midnight. Install the same BSAT version on both '
+            'phones.',
+      ),
+      _HelpTopic(
+        'When LAN cannot reach a phone',
+        'LAN forwarding tells you why: a VPN is on, this phone is not on '
+            'Wi-Fi or a hotspot, the other phone is on a different network, '
+            'or the Wi-Fi blocks phones from talking to each other (a guest '
+            'network or "AP/client isolation"). LAN starts by itself after '
+            'the phone restarts and recovers within seconds after a Wi-Fi '
+            'change.',
+      ),
     ],
   ),
   _HelpSection(
@@ -587,6 +834,14 @@ const _sections = <_HelpSection>[
         'Tokens',
         'Tokens are used for Offline and Online forwarded requests. Buy them '
             'with M-PESA on the same page.',
+      ),
+      _HelpTopic(
+        'Got a new phone?',
+        'Settings → Subscription → "Move from my old phone" moves your plan '
+            'and tokens to this phone. Both phones must be registered under '
+            'Online management with the same account. The old phone loses '
+            'them the next time it goes online. You can move once every 30 '
+            'days.',
       ),
     ],
   ),
@@ -657,10 +912,12 @@ const _sections = <_HelpSection>[
     topics: [
       _HelpTopic(
         'Retries',
-        '• Auto-retry failed / error transactions after a number of minutes.\n'
+        '• Auto-retry Bingwa (*180*) errors after the minutes you choose, 0 '
+            'to 30 (0 retries straight away).\n'
             '• Auto-retry long pending transactions (successful pending with '
-            'no reply) after the minutes you choose, 0 to 30. Note: a retry can buy '
-            'again if Safaricom did complete the first request.\n'
+            'no reply) after the minutes you choose on the slider, 0 to 30. '
+            'Note: a retry can buy again if Safaricom did complete the first '
+            'request, so keep it at 5 minutes or more.\n'
             '• Auto-schedule failed recommendations.',
       ),
       _HelpTopic(
@@ -720,7 +977,8 @@ const _sections = <_HelpSection>[
         '• Check you have an active subscription.\n'
             '• Check an offer exists for that exact amount and SIM.\n'
             '• Check SMS and Phone permissions are allowed.\n'
-            '• Make sure BSAT is not paused (look for a banner on Home).\n'
+            '• Make sure BSAT is not paused: Home shows "Resume BSAT" when it '
+            'is, or a banner when offers might have changed.\n'
             '• Use Data → Check transactions to process missed payments.',
       ),
       _HelpTopic(
@@ -747,6 +1005,21 @@ const _sections = <_HelpSection>[
         '• Check "Messages to admin" is on and the admin number is saved.\n'
             '• If this SIM cannot send SMS, choose WhatsApp or a paired phone '
             'under "Send admin messages from".',
+      ),
+      _HelpTopic(
+        'A red payment in Check transactions is not retried',
+        '• Check the auto-retry switch is on and its time has passed.\n'
+            '• Each payment is auto-retried once. If it is still red after '
+            '"Auto-retried at …", retry it by hand.\n'
+            '• Yellow and purple payments are never retried on purpose.',
+      ),
+      _HelpTopic(
+        'Phone A stays on Forwarded (Pending)',
+        '• Open BSAT on both phones and turn battery saving off for BSAT.\n'
+            '• Check both phones are on the same Wi-Fi (LAN) or have Internet '
+            '(Online).\n'
+            '• Check neither phone changed the device name it was paired '
+            'with; pair again if one did.',
       ),
       _HelpTopic(
         'Still stuck?',

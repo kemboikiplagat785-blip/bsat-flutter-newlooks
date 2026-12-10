@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io' show gzip;
 
 import 'package:another_telephony/telephony.dart';
+import 'package:bsat/services/rewards_sync.dart';
 import 'package:bsat/services/sqlite_service.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -31,6 +32,7 @@ class LanDataImportResult {
 String lanDataSetLabel(String dataset) => switch (dataset) {
       LanDataSets.replies => 'My Replies',
       LanDataSets.settings => 'Settings',
+      LanDataSets.rewards => 'Rewards',
       _ => 'Clients',
     };
 
@@ -159,6 +161,9 @@ class LanDataTransferService {
   }
 
   Future<String> exportJson(String dataset) async {
+    if (dataset == LanDataSets.rewards) {
+      throw ArgumentError.value(dataset, 'dataset', 'synced by RewardsSync');
+    }
     if (dataset == LanDataSets.settings) {
       return jsonEncode(await SettingsTransfer.export());
     }
@@ -219,7 +224,8 @@ class LanDataTransferService {
           added: await SettingsTransfer.import(items, onProgress: onProgress),
         ),
       LanDataSets.replies => await _importReplies(items, onProgress),
-      _ => await _importClients(items, onProgress),
+      LanDataSets.clients => await _importClients(items, onProgress),
+      _ => throw ArgumentError.value(dataset, 'dataset', 'not importable'),
     };
     onProgress?.call(items.length, items.length);
     return result;
@@ -315,7 +321,7 @@ class LanDataTransferService {
 
 /// The data set as base64 of its gzipped JSON: a phone with thousands of
 /// clients still fits in [maxLanDataChunks] chunks.
-List<String> _splitForLan(String json) {
+List<String> splitLanDataPayload(String json) {
   final encoded = base64Encode(gzip.encode(utf8.encode(json)));
   final chunks = <String>[
     for (var start = 0; start < encoded.length; start += maxLanOffersChunkChars)
@@ -333,7 +339,7 @@ List<String> _splitForLan(String json) {
   return chunks;
 }
 
-/// Decodes what [_splitForLan] produced. Plain (not gzipped) JSON, as older
+/// Decodes what [splitLanDataPayload] produced. Plain (not gzipped) JSON, as older
 /// versions send it, is still accepted.
 String _decodeLanPayload(String base64) {
   final bytes = base64Decode(base64);
@@ -341,7 +347,9 @@ String _decodeLanPayload(String base64) {
   return utf8.decode(isGzip ? gzip.decode(bytes) : bytes);
 }
 
-String? _joinChunks(List<LanForwardingData> replies, String dataset) {
+/// The data set [dataset] from all the [replies] of one download, or null
+/// when any piece is missing, out of order or damaged.
+String? joinLanDataChunks(List<LanForwardingData> replies, String dataset) {
   final chunks = replies.where(
     (r) => r.kind == LanMessageKind.dataChunk && r.data['dataset'] == dataset,
   );
@@ -372,10 +380,13 @@ Future<void> serveLanDataRequest(
   LanForwardingData request,
   LanReplySink reply, {
   LanDataTransferService? transferService,
+  RewardsSync? rewardsSync,
 }) async {
   final dataset = request.data['dataset'] ?? '';
   final service = transferService ?? LanDataTransferService();
-  final chunks = _splitForLan(await service.exportJson(dataset));
+  final chunks = splitLanDataPayload(dataset == LanDataSets.rewards
+      ? await (rewardsSync ?? RewardsSync()).exportSince(request.data['since'])
+      : await service.exportJson(dataset));
   for (var part = 0; part < chunks.length; part++) {
     await reply({
       'data': {
@@ -463,7 +474,7 @@ Future<LanDataImportResult> downloadDataOverLan({
       _ => 'The download from $deviceName did not finish. Please try again.',
     });
   }
-  final json = _joinChunks(result.replies, dataset);
+  final json = joinLanDataChunks(result.replies, dataset);
   if (json == null) {
     throw LanDataDownloadException(
       '$label from $deviceName arrived incomplete. Please try again.',
