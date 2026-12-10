@@ -4,7 +4,6 @@ import 'dart:ui';
 // import 'package:bsat/services/skills.dart';
 // import 'package:bsat/services/socket_service.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
-import 'package:bsat/services/skills.dart';
 import 'package:bsat/utils/logger.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -160,8 +159,6 @@ void onStart(ServiceInstance serviceInstance) async {
           }
           await transactionController.checkSkipped();
           await transactionController.runScheduled();
-
-          await Skills().large();
 
           serviceInstance.setForegroundNotificationInfo(
             title: 'BSAT Active',
