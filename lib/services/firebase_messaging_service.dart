@@ -229,6 +229,7 @@ Future<void> handleRemoteMessage(
       (type ?? '').toUpperCase() != 'FORWARDED_ALT_RESULT' &&
       (type ?? '').toUpperCase() != 'FORWARDED_SMS_PATA_MORE' &&
       type != adminAlertType &&
+      !_portalCommandTypes.contains(type) &&
       (type ?? '').toLowerCase() != 'forwarded_sms') {
     await _sendImmediateAck(message, originalType: type);
   }
@@ -682,40 +683,7 @@ Future<void> handleRemoteMessage(
       break;
 
     case 'GENERIC_DATA_REQUEST':
-      if (!(await subscribedToOnline("Online +"))) {
-        if (!(await PaymentOps().deductSingleToken())) {
-          String callbackUrl =
-              message.data['callbackUrl'] ?? '/api/fcm/receive-data';
-          if (callbackUrl.isNotEmpty) {
-            final errorPayload = {
-              'type': 'GENERIC_DATA_RESPONSE',
-              'requestId': message.data['requestId'],
-              'data': null,
-              'messageId': message.messageId,
-              'error': 'User not subscribed to Online + tier',
-            };
-
-            try {
-              if (callbackUrl.startsWith('http')) {
-                await http.post(
-                  Uri.parse(callbackUrl),
-                  headers: {'Content-Type': 'application/json'},
-                  body: jsonEncode(errorPayload),
-                );
-              } else {
-                final resp = await BackendService()
-                    .post(callbackUrl, body: errorPayload);
-                if (kDebugMode && resp['success'] == false) {}
-              }
-            } catch (e) {
-              if (kDebugMode) {
-                print('Failed to send subscription error response: $e');
-              }
-            }
-          }
-          return; // Don't proceed with generic data request handling
-        }
-      }
+      // Free: no Online + subscription or token needed.
       await _handleGenericDataRequest(message);
       break;
 
@@ -898,7 +866,22 @@ Future<void> handleRemoteMessage(
       await _handleRetryTransaction(message);
       break;
 
-    default:
+    // Commands from the web portal. Each one replies to the portal's
+    // waiting request through /api/fcm/receive-data.
+    case 'RUN_USSD_CODE':
+    case 'DELETE_TRANSACTION':
+    case 'RETRY_TRANSACTION_REQUEST':
+      // Free: no Online + subscription or token needed.
+      if (type == 'RUN_USSD_CODE') {
+        await _handlePortalRunCode(message);
+      } else if (type == 'DELETE_TRANSACTION') {
+        await _handlePortalDeleteTransaction(message);
+      } else {
+        await _handlePortalRetryTransaction(message);
+      }
+      break;
+
+default:
       // Show notification for other types
       await _showNotification(message);
       break;
@@ -2521,6 +2504,114 @@ Future<void> _handleRetryTransaction(RemoteMessage message) async {
         transaction['number'],
       );
     }
+  }
+}
+
+/// Portal commands; they reply through [_replyToPortal], not the paired-device
+/// MESSAGE_ACK path.
+const Set<String> _portalCommandTypes = {
+  'RUN_USSD_CODE',
+  'DELETE_TRANSACTION',
+  'RETRY_TRANSACTION_REQUEST',
+};
+
+/// Completes the portal's waiting request (long poll) for [message].
+Future<void> _replyToPortal(
+  RemoteMessage message, {
+  Map<String, dynamic>? data,
+  String? error,
+}) async {
+  final requestId = message.data['requestId']?.toString();
+  if (requestId == null || requestId.isEmpty) return;
+  try {
+    await BackendService().post('/api/fcm/receive-data', body: {
+      'type': '${message.data['type']}_RESPONSE',
+      'requestId': requestId,
+      'messageId': message.messageId,
+      'data': data,
+      'error': error,
+    });
+  } catch (e) {
+    if (kDebugMode) print('Failed to reply to portal: $e');
+  }
+}
+
+/// Dials a USSD code sent from the portal, without needing an offer, and
+/// records it in History like a code dialed from the Dialpad.
+Future<void> _handlePortalRunCode(RemoteMessage message) async {
+  final ussdCode = (message.data['ussdCode'] ?? '').toString().trim();
+  if (!RegExp(r'^[0-9*#]{2,60}$').hasMatch(ussdCode)) {
+    await _replyToPortal(message, error: 'Invalid USSD code');
+    return;
+  }
+  final isAdvancedRaw = message.data['isAdvanced']?.toString().toLowerCase();
+  final isAdvanced = isAdvancedRaw == 'true' || isAdvancedRaw == '1';
+  final number = int.tryParse(message.data['number']?.toString() ?? '') ?? 0;
+  final amount = int.tryParse(message.data['amount']?.toString() ?? '') ?? 0;
+  final simSubId = int.tryParse(message.data['simSubId']?.toString() ?? '') ??
+      await PhoneService().mostCommonDialSim();
+
+  try {
+    final rowId = await TransactionController().transactGivenUssdAndDialSim(
+      ussdCode,
+      simSubId,
+      amount,
+      isAdvanced,
+      number,
+      message: 'Portal',
+    );
+    Map<String, dynamic> row = {};
+    if (rowId != null) {
+      try {
+        row = Map<String, dynamic>.from(
+            await SQLiteService().queryOne('transactions', rowId));
+      } catch (_) {}
+    }
+    await _replyToPortal(message, data: {
+      'id': rowId,
+      'ussdDialed': ussdCode,
+      'simSubId': simSubId,
+      'status': row['status'],
+      'ussdReply': row['ussdReply'],
+    });
+  } catch (e) {
+    await _replyToPortal(message, error: 'Failed to run code: $e');
+  }
+}
+
+/// Deletes one History row the portal asked for. Uses the same path as the
+/// app's own Delete button, so the M-PESA code is remembered as deleted and
+/// never retried.
+Future<void> _handlePortalDeleteTransaction(RemoteMessage message) async {
+  final id = int.tryParse(message.data['id']?.toString() ?? '');
+  if (id == null) {
+    await _replyToPortal(message, error: 'Missing transaction id');
+    return;
+  }
+  try {
+    final deleted = await SQLiteService().deleteTransaction(id);
+    if (deleted == 0) {
+      await _replyToPortal(message, error: 'Transaction not found on phone');
+    } else {
+      await _replyToPortal(message, data: {'id': id, 'deleted': deleted});
+    }
+  } catch (e) {
+    await _replyToPortal(message, error: 'Failed to delete: $e');
+  }
+}
+
+/// Retries one History row the portal asked for, like the app's Retry button.
+Future<void> _handlePortalRetryTransaction(RemoteMessage message) async {
+  final id = int.tryParse(message.data['id']?.toString() ?? '');
+  if (id == null) {
+    await _replyToPortal(message, error: 'Missing transaction id');
+    return;
+  }
+  try {
+    final result = await TransactionController().manuallyRetryTransaction(id);
+    await _replyToPortal(message, data: {'id': id, 'result': result.name});
+  } catch (e) {
+    await _replyToPortal(message, error: 'Failed to retry: $e');
   }
 }
 
