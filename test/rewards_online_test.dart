@@ -18,10 +18,12 @@ class _FakeServer extends BackendService {
   var requests = <Map<String, dynamic>>[];
   var gets = 0;
   var fail = false;
+  final endpoints = <String>[];
 
   @override
   Future<Map<String, dynamic>> get(String endpoint) async {
     gets++;
+    endpoints.add(endpoint);
     if (fail) return {'success': false, 'message': 'offline'};
     final out = requests;
     requests = [];
@@ -164,6 +166,29 @@ void main() {
     expect((result['customer'] as Map)['points'], 5);
     expect(sms, isEmpty, reason: 'the answer goes to the page, not by SMS');
     expect(await rewards().balanceOf(alice), 5);
+  });
+
+  test('listening: the server is asked to wait, the work runs inside the '
+      'guard, and new balances go up at once', () async {
+    await rewards().adjust(alice, 25);
+    server.requests = [
+      {'id': 'req-9', 'claimToken': 't9', 'kind': 'redeem', 'phone': '0$alice'},
+    ];
+    var guarded = 0;
+
+    await online().listenOnce(run: (work) async {
+      guarded++;
+      await work();
+    });
+
+    expect(server.endpoints.last, '/api/rewards/requests?wait=20');
+    expect(guarded, 1);
+    expect(server.lastResult['status'], 'done');
+    expect(server.syncedCustomers.last['points'], 5);
+
+    // Nothing open: the guard is not taken.
+    await online().listenOnce(run: (work) async => guarded++);
+    expect(guarded, 1);
   });
 
   test('a request claimed again is answered again, never done twice',

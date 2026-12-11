@@ -92,7 +92,7 @@ class RewardsOnline {
   static const _settingsEvery = Duration(hours: 6);
 
   /// Balances are compared and sent at most this often (and after requests).
-  static const _pushEvery = Duration(minutes: 1);
+  static const _pushEvery = Duration(seconds: 15);
 
   /// Everything is sent again once a day, in case the server lost some.
   static const _fullResendEvery = Duration(days: 1);
@@ -312,23 +312,81 @@ class RewardsOnline {
   /// answered, or null when the server could not be reached.
   Future<int?> handleRequests([RewardsSettings? s]) async {
     s ??= await _rewards.settings();
-    final res = await _backend.get('/api/rewards/requests');
+    final requests = await claimRequests();
+    if (requests == null) return null;
+    return answerAll(requests, s);
+  }
+
+  /// The shop page's open requests, now this phone's to do; null when the
+  /// server could not be asked. With [waitSeconds] the server holds the
+  /// answer until a customer asks (or the time is up), so requests are
+  /// done within seconds of the tap.
+  Future<List<RewardsWebRequest>?> claimRequests({int waitSeconds = 0}) async {
+    final res = await _backend.get('/api/rewards/requests'
+        '${waitSeconds > 0 ? '?wait=$waitSeconds' : ''}');
     if (res['success'] != true) {
       _log.warn('Rewards requests not fetched: ${res['message']}');
       return null;
     }
     final data = res['data'];
     final list = data is Map ? data['requests'] : null;
-    if (list is! List || list.isEmpty) return 0;
+    if (list is! List) return const [];
+    return [
+      for (final raw in list)
+        if (raw is Map)
+          RewardsWebRequest.fromJson(Map<String, dynamic>.from(raw)),
+    ].whereType<RewardsWebRequest>().toList();
+  }
+
+  /// Answers [requests]; how many answers the server took.
+  Future<int> answerAll(
+      List<RewardsWebRequest> requests, RewardsSettings s) async {
     var answered = 0;
-    for (final raw in list) {
-      if (raw is! Map) continue;
-      final request =
-          RewardsWebRequest.fromJson(Map<String, dynamic>.from(raw));
-      if (request == null) continue;
+    for (final request in requests) {
       if (await answer(request, s)) answered++;
     }
     return answered;
+  }
+
+  /// Whether [listen] should ask: rewards on, and no recent server error.
+  Future<RewardsSettings?> listenableSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      if (_now < (prefs.getInt(_pauseUntilKey) ?? 0)) return null;
+      final s = await _rewards.settings();
+      return s.enabled ? s : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Waits (up to [waitSeconds]) for the shop page's requests and does them
+  /// with [run] around the work, so it never overlaps the background round.
+  /// Returns when there was nothing, or after answering. Never throws.
+  Future<void> listenOnce(
+      {int waitSeconds = 20,
+      required Future<void> Function(Future<void> Function() work) run}) async {
+    try {
+      final s = await listenableSettings();
+      if (s == null) return;
+      final requests = await claimRequests(waitSeconds: waitSeconds);
+      if (requests == null) {
+        await _pause(await SharedPreferences.getInstance());
+        return;
+      }
+      if (requests.isEmpty) return;
+      await run(() async {
+        final answered = await answerAll(requests, s);
+        // New balances up at once, so the page shows them.
+        if (answered > 0 && await pushChanges()) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setInt(_pushedAtKey, _now);
+        }
+      });
+    } catch (e) {
+      _log.warn('Online rewards listen failed: $e');
+    }
   }
 
   /// Does [request] (once, even if it is claimed again) and sends the

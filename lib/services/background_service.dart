@@ -107,6 +107,35 @@ void onStart(ServiceInstance serviceInstance) async {
     });
   }
 
+  // Rewards on the shop page: a customer's free bundle or friend's code is
+  // done within seconds, not on the next round. The server holds each ask
+  // until a request comes (up to 20 s); the work waits for the round below
+  // to finish, so two USSD jobs never overlap.
+  () async {
+    while (true) {
+      final started = DateTime.now();
+      if (serviceInstance is AndroidServiceInstance &&
+          await serviceInstance.isForegroundService() &&
+          !await sharedPreferencesService.isBsatPaused()) {
+        await RewardsOnline().listenOnce(run: (work) async {
+          while (isTickRunning) {
+            await Future.delayed(const Duration(milliseconds: 300));
+          }
+          isTickRunning = true;
+          try {
+            await work();
+          } finally {
+            isTickRunning = false;
+          }
+        });
+      }
+      // Nothing waited (rewards off, an older server, or no network).
+      if (DateTime.now().difference(started) < const Duration(seconds: 5)) {
+        await Future.delayed(const Duration(seconds: 5));
+      }
+    }
+  }();
+
   Timer.periodic(Duration(seconds: retryAfter), (timer) async {
     if (isTickRunning) return;
     isTickRunning = true;

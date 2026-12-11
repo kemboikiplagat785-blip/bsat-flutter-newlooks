@@ -2,6 +2,9 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// How customers pay a bot without the M-Pesa push.
+enum BotPayMethod { till, phone, paybill }
+
 /// Sales bot settings: the WhatsApp bot's (Tools → WhatsApp Bot) or, saved
 /// apart with their own defaults, the SMS bot's (Tools → SMS Bot).
 class WhatsappBotSettings {
@@ -10,6 +13,8 @@ class WhatsappBotSettings {
     this.triggers = defaultTriggers,
     this.offerIds = const [],
     this.till = '',
+    this.payMethod = BotPayMethod.till,
+    this.account = '',
     this.paymentInstructions = defaultPaymentInstructions,
     this.paymentReceived = defaultPaymentReceived,
     this.finalSuccess = defaultFinalSuccess,
@@ -55,8 +60,38 @@ class WhatsappBotSettings {
   /// The offers (ussdCodes ids) in the bot's menu.
   final List<int> offerIds;
 
-  /// The Buy Goods till customers pay, for {till}.
+  /// The number customers pay, for {till}: the Buy Goods till, the
+  /// M-Pesa phone number (Send Money) or the PayBill number, per [payMethod].
   final String till;
+
+  /// How customers pay when there is no M-Pesa push.
+  final BotPayMethod payMethod;
+
+  /// PayBill only: the account number, for {account}.
+  final String account;
+
+  /// The M-Pesa menu path, for {pay}: "Buy goods 123456",
+  /// "Send money to 0712345678" or "Paybill 222111 Account 55".
+  String get payText {
+    final number = till.trim();
+    switch (payMethod) {
+      case BotPayMethod.phone:
+        return 'Send money to $number';
+      case BotPayMethod.paybill:
+        final acc = account.trim();
+        return 'Paybill $number${acc.isEmpty ? '' : ' Account $acc'}';
+      case BotPayMethod.till:
+        return 'Buy goods $number';
+    }
+  }
+
+  /// [template] with the payment placeholders filled. The default line
+  /// "Buy goods {till}" follows the method, so saved messages need no edit.
+  String fillPay(String template) => template
+      .replaceAll(RegExp(r'Buy goods \{till\}', caseSensitive: false), payText)
+      .replaceAll('{pay}', payText)
+      .replaceAll('{account}', account.trim())
+      .replaceAll('{till}', till.trim());
 
   final String paymentInstructions;
   final String paymentReceived;
@@ -99,6 +134,8 @@ class WhatsappBotSettings {
     String? triggers,
     List<int>? offerIds,
     String? till,
+    BotPayMethod? payMethod,
+    String? account,
     String? paymentInstructions,
     String? paymentReceived,
     String? finalSuccess,
@@ -114,6 +151,8 @@ class WhatsappBotSettings {
         triggers: triggers ?? this.triggers,
         offerIds: offerIds ?? this.offerIds,
         till: till ?? this.till,
+        payMethod: payMethod ?? this.payMethod,
+        account: account ?? this.account,
         paymentInstructions: paymentInstructions ?? this.paymentInstructions,
         paymentReceived: paymentReceived ?? this.paymentReceived,
         finalSuccess: finalSuccess ?? this.finalSuccess,
@@ -130,6 +169,8 @@ class WhatsappBotSettings {
         'triggers': triggers,
         'offerIds': offerIds,
         'till': till,
+        'payMethod': payMethod.name,
+        'account': account,
         'paymentInstructions': paymentInstructions,
         'paymentReceived': paymentReceived,
         'finalSuccess': finalSuccess,
@@ -159,6 +200,10 @@ class WhatsappBotSettings {
           if (int.tryParse(id.toString()) != null) int.parse(id.toString()),
       ],
       till: text('till', d.till),
+      payMethod: BotPayMethod.values.firstWhere(
+          (m) => m.name == json['payMethod'],
+          orElse: () => d.payMethod),
+      account: text('account', d.account),
       paymentInstructions: text('paymentInstructions', d.paymentInstructions),
       paymentReceived: text('paymentReceived', d.paymentReceived),
       finalSuccess: text('finalSuccess', d.finalSuccess),

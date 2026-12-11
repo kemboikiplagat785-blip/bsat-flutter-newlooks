@@ -333,6 +333,35 @@ Map<String, dynamic>? pickSafaricomTransactionCandidate(
     if (sameSim.isNotEmpty) pool = sameSim;
   }
 
+  // "No commission" (Pata Twice) is Safaricom's answer to a later
+  // recommendation of a customer already recommended today. A sale that
+  // took a commission confirmation was the first one: never this.
+  final noCommission = safaricomMessageKindOf(trimmed) ==
+      SafaricomTransactionMessageKind.recommendationNoCommission.name;
+  if (noCommission) {
+    pool = pool.where((row) {
+      final parts =
+          (row['ussdReply']?.toString() ?? '').split(RegExp(r'\n[•·]'));
+      final held = parts
+          .take(parts.length - 1)
+          .map(safaricomMessageKindOf)
+          .whereType<String>()
+          .toList();
+      if (held.contains(
+              SafaricomTransactionMessageKind.recommendationConfirmed.name) ||
+          held.contains('commission')) {
+        return false;
+      }
+      // Confirmed by any other Safaricom SMS than "no commission": the
+      // commission-earning sale.
+      return !(row['status'] == TransactionStatuses.doneConfirmed &&
+          held.any((k) =>
+              k !=
+              SafaricomTransactionMessageKind.recommendationNoCommission.name));
+    }).toList();
+    if (pool.isEmpty) return null;
+  }
+
   // 2. One payment, one candidate: the original row (lowest id) stands for
   // it, with the most hopeful status and latest dial of the group.
   final groups = <String, List<Map<String, dynamic>>>{};
@@ -402,7 +431,10 @@ Map<String, dynamic>? pickSafaricomTransactionCandidate(
     final byDispatch = a.dispatchAt.compareTo(b.dispatchAt);
     return byDispatch != 0 ? byDispatch : idOf(a.row).compareTo(idOf(b.row));
   });
-  return ordered.first.row;
+  // A "no commission" answer is for a later sale of the customer: of the
+  // dials still waiting, the latest sent before it, never the first one
+  // (which takes the commission confirmation).
+  return noCommission ? ordered.last.row : ordered.first.row;
 }
 
 Map<String, dynamic>? uniqueSafaricomTransactionCandidate(

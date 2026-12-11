@@ -253,4 +253,53 @@ void main() {
     expect(safaricomMessageKindOf('Recommendation failed'), 'failed');
     expect(safaricomMessageKindOf('Hello'), isNull);
   });
+
+  group('a later sale\'s "no commission" SMS', () {
+    const confirmed = 'You have successfully recommended offer to 0712345678. '
+        'Total commission earned today is Ksh 2.';
+    const noCommission = 'You have successfully recommended Sh20=250MB,24hr '
+        'to 0712345678. You will not earn commission for this recommendation '
+        'as the number has already been recommended today.';
+
+    test('never turns the confirmed first sale into Pata Twice', () {
+      expect(safaricomMessageKindOf(confirmed),
+          SafaricomTransactionMessageKind.recommendationConfirmed.name);
+      final first = _row(1,
+          code: 'AAA1111111',
+          status: TransactionStatuses.doneConfirmed,
+          timeStamp: t,
+          reply: '$confirmed\n•\nUSSD reply');
+      final second = _row(2, code: 'BBB2222222', timeStamp: t + 600000);
+      expect(
+        pickSafaricomTransactionCandidate([first, second],
+            message: noCommission, smsTimestamp: t + 601000)!['id'],
+        2,
+      );
+      // The second sale's SMS before its row is stored: kept for later,
+      // never given to the first.
+      expect(
+        pickSafaricomTransactionCandidate([first],
+            message: noCommission,
+            smsTimestamp: t + 601000,
+            allowConfirmedFallback: true),
+        isNull,
+      );
+    });
+
+    test('goes to the later dial while both still wait', () {
+      final first = _row(1, code: 'AAA1111111', timeStamp: t);
+      final second = _row(2, code: 'BBB2222222', timeStamp: t + 600000);
+      expect(
+        pickSafaricomTransactionCandidate([first, second],
+            message: noCommission, smsTimestamp: t + 601000)!['id'],
+        2,
+      );
+      // ...and the first sale's commission SMS still finds the first.
+      expect(
+        pickSafaricomTransactionCandidate([first, second],
+            message: confirmed, smsTimestamp: t + 602000)!['id'],
+        1,
+      );
+    });
+  });
 }

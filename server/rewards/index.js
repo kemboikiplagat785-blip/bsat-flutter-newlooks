@@ -155,10 +155,30 @@ module.exports = (db, router, { auth, throttled, normalizePhone, userByLink }) =
 
   // Claims up to 10 open requests for this phone to do. A request whose phone went quiet
   // (lease over) is handed out again, at most MAX_CLAIMS times in all.
+  // ?wait=N (seconds, at most 25): when nothing is open, the answer waits until a customer
+  // asks (checked every second), so the phone answers the shop page at once instead of on
+  // its next background round.
   router.get('/rewards/requests', auth, async (req, res) => {
     const token = crypto.randomUUID();
-    const t = now();
     try {
+      const wait = Math.min(25, Math.max(0, Number(req.query.wait) || 0)) * 1000;
+      if (wait > 0) {
+        let gone = false;
+        req.on('close', () => { gone = true; });
+        const until = Date.now() + wait;
+        while (!gone && Date.now() < until) {
+          const [open] = await db.query(
+            `SELECT 1 FROM reward_requests
+              WHERE user_id = ? AND (status = 'pending' OR (status = 'claimed' AND lease_until_millis < ?))
+              LIMIT 1`,
+            [req.user.id, now()]
+          );
+          if (open.length) break;
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+        if (gone) return;
+      }
+      const t = now();
       await expireUnanswered(req.user.id);
       await db.query(
         `UPDATE reward_requests

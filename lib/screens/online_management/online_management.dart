@@ -348,7 +348,7 @@ class _OnlineManagementScreenState extends State<OnlineManagementScreen> {
             buttonDescriptive(
               context,
               title: 'Share your agent code and earn tokens for every agent '
-                  'who joins BSAT',
+                  'who joins BSAT. Invited? Enter their code here.',
               subtitle: 'Invite agents',
               icon: Icon(CupertinoIcons.person_add_solid, color: kWarningColor),
               onTap: () {

@@ -932,6 +932,16 @@ class RewardsService {
     TransactionStatuses.successfulPending,
     TransactionStatuses.advancedUssd,
     TransactionStatuses.pataTwice,
+    ..._forwardedStatuses,
+  ];
+
+  /// A free bundle handed to a paired phone by the forwarding rules: given
+  /// here; the job's own retries deliver it, it is never dialed again.
+  static const _forwardedStatuses = [
+    TransactionStatuses.forwardedPending,
+    TransactionStatuses.forwardedOnline,
+    TransactionStatuses.forwarded,
+    TransactionStatuses.forwardedConfirmed,
   ];
 
   /// Dials free bundle [id] once. Returns whether it was given.
@@ -980,8 +990,11 @@ class RewardsService {
       final balance = await balanceOf(number);
       await answer(
           number,
-          'Enjoy your free bundle! Thank you for buying with us. You have '
-          '$balance points left.');
+          _forwardedStatuses.contains(result.status)
+              ? 'Your free bundle is on its way! Thank you for buying with '
+                  'us. You have $balance points left.'
+              : 'Enjoy your free bundle! Thank you for buying with us. You '
+                  'have $balance points left.');
       return true;
     }
 

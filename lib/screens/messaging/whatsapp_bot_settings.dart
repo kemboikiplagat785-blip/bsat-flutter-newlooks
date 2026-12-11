@@ -39,6 +39,8 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
 
   final _triggers = TextEditingController();
   final _till = TextEditingController();
+  final _account = TextEditingController();
+  BotPayMethod _payMethod = BotPayMethod.till;
   final _window = TextEditingController();
   final _inactivity = TextEditingController();
   final _instructions = TextEditingController();
@@ -65,6 +67,7 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
     for (final c in [
       _triggers,
       _till,
+      _account,
       _window,
       _inactivity,
       _instructions,
@@ -107,6 +110,8 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
       _enabled = settings.enabled;
       _triggers.text = settings.triggers;
       _till.text = settings.till;
+      _account.text = settings.account;
+      _payMethod = settings.payMethod;
       _window.text = '${settings.paymentWindowMinutes}';
       _inactivity.text = '${settings.inactivityMinutes}';
       _instructions.text = settings.paymentInstructions;
@@ -139,7 +144,7 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
   Future<void> _save() async {
     final till = _till.text.trim();
     if (_enabled && till.isEmpty) {
-      _snack('Enter your Buy Goods till number before turning the bot on.');
+      _snack('Enter your ${_payLabel.toLowerCase()} before turning the bot on.');
       return;
     }
     if (_enabled && _selected.isEmpty) {
@@ -160,6 +165,8 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
           if (_selected.contains(o.id)) o.id,
       ],
       till: till,
+      payMethod: _payMethod,
+      account: _account.text.trim(),
       paymentWindowMinutes: int.tryParse(_window.text.trim()) ?? 3,
       inactivityMinutes: int.tryParse(_inactivity.text.trim()) ?? 10,
       paymentInstructions: _instructions.text,
@@ -253,12 +260,39 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
                       digitsOnly: true,
                     ),
                   _section('Payment'),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: SegmentedButton<BotPayMethod>(
+                      segments: const [
+                        ButtonSegment(
+                            value: BotPayMethod.till, label: Text('Till')),
+                        ButtonSegment(
+                            value: BotPayMethod.phone,
+                            label: Text('Phone number')),
+                        ButtonSegment(
+                            value: BotPayMethod.paybill,
+                            label: Text('PayBill')),
+                      ],
+                      selected: {_payMethod},
+                      onSelectionChanged: (v) =>
+                          setState(() => _payMethod = v.first),
+                    ),
+                  ),
                   _field(
                     _till,
-                    label: 'Buy Goods till number',
-                    help: 'Shown to customers as {till}.',
+                    label: _payLabel,
+                    help: 'How customers pay when there is no M-Pesa push. '
+                        'Shown as {pay} (for example '
+                        '"${_payExample()}"); the number alone is {till}.',
                     keyboard: TextInputType.number,
                   ),
+                  if (_payMethod == BotPayMethod.paybill)
+                    _field(
+                      _account,
+                      label: 'PayBill account number',
+                      help: 'Shown as {account}. Leave empty if any account '
+                          'works.',
+                    ),
                   Row(
                     children: [
                       Expanded(
@@ -307,7 +341,9 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
                   _field(_failure, label: 'Final Failure', multiline: true),
                   Text(
                     'Placeholders: {number} the number bought for, {offer}, '
-                    '{price}, {till}, {payer} the paying number, {minutes} '
+                    '{price}, {pay} how to pay (Buy goods / Send money / '
+                    'Paybill), {till} the number alone, {account}, {payer} '
+                    'the paying number, {minutes} '
                     'the minutes to pay.',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
@@ -340,6 +376,18 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
         child: Text(title,
             style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
       );
+
+  String get _payLabel => switch (_payMethod) {
+        BotPayMethod.till => 'Buy Goods till number',
+        BotPayMethod.phone => 'M-Pesa phone number (Send Money)',
+        BotPayMethod.paybill => 'PayBill number',
+      };
+
+  String _payExample() => WhatsappBotSettings(
+        till: _till.text.trim().isEmpty ? '123456' : _till.text.trim(),
+        payMethod: _payMethod,
+        account: _account.text,
+      ).payText;
 
   Widget _field(
     TextEditingController controller, {

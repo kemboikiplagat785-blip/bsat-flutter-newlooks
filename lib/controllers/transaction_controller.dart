@@ -41,6 +41,7 @@ import '../utils/logger.dart';
 import '../utils/forwarding_delivery_retry.dart';
 import '../utils/top_up.dart';
 import '../utils/repeat_purchase.dart';
+import '../utils/reward_message.dart';
 import '../utils/inactive_line_failure.dart';
 import '../utils/transaction_categories.dart';
 import '../utils/transaction_execution_safety.dart';
@@ -2392,7 +2393,13 @@ class TransactionController {
         !historicallyCompounded &&
         !(smsMessage.body ?? '')
             .contains(RegExp('airtel money', caseSensitive: false))) {
-      if (forwardingJobId != null && isRepeatFeePaidMessage(smsMessage.body)) {
+      if (forwardingJobId != null && isRewardBundleMessage(smsMessage.body)) {
+        // A free reward bundle the paired phone promised the customer:
+        // sold now, never held for a repeat fee.
+        debugPrint('REWARDS: $mpesaCode free bundle of KSh $amount from '
+            '$forwardingSenderDeviceName; sold as a gift');
+      } else if (forwardingJobId != null &&
+          isRepeatFeePaidMessage(smsMessage.body)) {
         debugPrint('REPEAT PURCHASE: $mpesaCode KSh $amount forwarded with '
             'its repeat fee paid; sold as Pata Twice');
         repeatWithoutFee = true;
@@ -3234,6 +3241,12 @@ class TransactionController {
       (smsMessageBody).length > 160 ? 160 : (smsMessageBody).length,
     );
 
+    // An SMS forwarding rule for this amount that is paused: the payment
+    // waits as Paused, it is never dialed here instead.
+    final offlineRulePaused = !pairedDeviceOnly &&
+        !existingJobIsNotOnline &&
+        toForward.isNotEmpty &&
+        toForward[0]["paused"] == 1;
     if (!pairedDeviceOnly && !existingJobIsNotOnline && toForward.isNotEmpty) {
       if (toForward[0]["paused"] != 1) {
         // debugPrint(
@@ -3520,7 +3533,9 @@ class TransactionController {
                   configuredDevices
                       .every((device) => (device['paused'] ?? 0) == 1);
               final state = configuredDevices.isEmpty && !existingJobIsNotOnline
-                  ? ForwardingAttemptState.noConfiguration
+                  ? (offlineRulePaused
+                      ? ForwardingAttemptState.configuredButPaused
+                      : ForwardingAttemptState.noConfiguration)
                   : allConfiguredDevicesPaused
                       ? ForwardingAttemptState.configuredButPaused
                       : ForwardingAttemptState.configuredButUnavailable;
@@ -3903,11 +3918,24 @@ class TransactionController {
       }
     } catch (e) {
       debugPrint("Error checking forwarding devices: $e");
+      // The check failed part way: an amount with a forwarding rule must
+      // still never be dialed here.
+      if (!pairedConfigurationExists) {
+        try {
+          pairedConfigurationExists =
+              await _hasPairedDeviceRouteForAmount(amount);
+        } catch (_) {
+          // Not even the rules can be read: not dialed here either.
+          pairedConfigurationExists = true;
+        }
+      }
     }
 
     final state = pairedConfigurationExists
         ? ForwardingAttemptState.configuredButUnavailable
-        : ForwardingAttemptState.noConfiguration;
+        : offlineRulePaused
+            ? ForwardingAttemptState.configuredButPaused
+            : ForwardingAttemptState.noConfiguration;
     debugPrint(
       'ONLINE FORWARDING FINAL: amount=$amount '
       'configured=$pairedConfigurationExists state=$state',
@@ -4835,6 +4863,11 @@ class TransactionController {
         (forwardingSenderDeviceName?.trim().isNotEmpty ?? false);
     const notRepeat = (heldId: null, isRepeat: false);
     if (number < 100000000 || amount <= 0) return notRepeat;
+    // A payment this phone forwards: the paired phone that dials it decides
+    // whether it is a repeat purchase, from its own sales.
+    if (!forwarded && await _hasPairedDeviceRouteForAmount(amount)) {
+      return notRepeat;
+    }
     final offer = await _findMatchingUssdCode(amount, simSubId);
     final offerId = int.tryParse(offer?['id']?.toString() ?? '');
     if (offer == null || offerId == null) return notRepeat;
@@ -5586,6 +5619,15 @@ class TransactionController {
         );
         currentOfferId = int.tryParse(offer?['id']?.toString() ?? '');
       }
+    }
+    // This phone's offer hours apply to what it dials; an amount it forwards
+    // goes to the paired phone whatever they are.
+    if (currentOfferId != null &&
+        !skipForwardingCheck &&
+        !_isJobFromPairedPhone(tx.first) &&
+        await _hasPairedDeviceRouteForAmount(
+            int.tryParse(tx.first['amount']?.toString() ?? '') ?? 0)) {
+      currentOfferId = null;
     }
     if (currentOfferId != null &&
         !await _isOfferWindowOpen(offerId: currentOfferId)) {
@@ -6569,8 +6611,12 @@ class TransactionController {
     final amount = int.tryParse(transaction['amount']?.toString() ?? '') ?? 0;
     final forwardingJobId =
         transaction['forwardingJobId']?.toString().trim() ?? '';
-    if (forwardingJobId.isEmpty &&
-        await _hasPairedDeviceRouteForAmount(amount)) {
+    // Not a job a paired phone sent here (that one is dialed here): a
+    // payment this phone got, forwarded before or not, goes to its paired
+    // phone again, never dialed here.
+    if (!_isJobFromPairedPhone(transaction) &&
+        (forwardingJobId.isNotEmpty ||
+            await _hasPairedDeviceRouteForAmount(amount))) {
       final initialMessage = transaction['initialMessage']?.toString() ?? '';
       final forwardingResult = await forwardIfNeeded(
         amount,
@@ -6670,6 +6716,15 @@ class TransactionController {
           'transactions',
         ) ==
         1;
+  }
+
+  /// A job another phone forwarded here: it names its sender, and no
+  /// recipient (a job this phone forwarded names the phone it went to).
+  static bool _isJobFromPairedPhone(Map<String, dynamic> row) {
+    String text(String key) => row[key]?.toString().trim() ?? '';
+    return text('forwardingJobId').isNotEmpty &&
+        text('forwardingSenderDeviceName').isNotEmpty &&
+        text('forwardingRecipientDeviceName').isEmpty;
   }
 
   Future<bool> _hasPairedDeviceRouteForAmount(int amount) async {
@@ -10073,6 +10128,13 @@ class TransactionController {
     );
     if (offers.isEmpty) return notDialed;
     final offer = offers.first;
+    // An amount the forwarding rules send to a paired phone: the free bundle
+    // goes there too, like any payment of that amount.
+    final rewardAmount = int.tryParse(offer['amount']?.toString() ?? '') ?? 0;
+    if (rewardAmount > 0 &&
+        await _hasPairedDeviceRouteForAmount(rewardAmount)) {
+      return _forwardReward(number, offerId, rewardAmount);
+    }
     final code = await selectBongaUssdCode(offerId);
     if (code.trim().isEmpty) return notDialed;
     final id = await transactGivenUssdAndDialSim(
@@ -10101,6 +10163,59 @@ class TransactionController {
       transactionId: id,
       status: rows.firstOrNull?['status']?.toString(),
     );
+  }
+
+  /// A free bundle of [amount] for [number] sent to the paired phone the
+  /// forwarding rules name, with the customer's name from My clients. Once
+  /// a row is saved it is the job's: a paired phone that cannot take it now
+  /// gets it from the usual forwarding retries, so it is reported as handed
+  /// over (Forwarded pending), never dialed again by the rewards.
+  Future<RewardDial> _forwardReward(int number, int offerId, int amount) async {
+    const notDialed = (transactionId: null, status: null);
+    final saved = await ClientService().savedNameOf(number);
+    final name = saved == null
+        ? 'REWARD CUSTOMER'
+        : '${saved.firstName} ${saved.lastName}'.trim().toUpperCase();
+    final now = DateTime.now();
+    final code = rewardBundleCode(now);
+    final body = rewardBundleMessage(
+        code: code, amount: amount, name: name, number: number, at: now);
+    final result = await forwardIfNeeded(
+      amount,
+      body.length > 160 ? body.substring(0, 160) : body,
+      body,
+      code,
+      number,
+      name,
+      false,
+    );
+    var id = result.transactionId;
+    if (result.state == ForwardingAttemptState.configuredButUnavailable ||
+        result.state == ForwardingAttemptState.configuredButPaused) {
+      id = await _persistUnavailableForwardingTransaction(
+        transactionId: id,
+        initialMessage: body,
+        transactionCode: code,
+        number: number,
+        amount: amount,
+        source: name,
+        destinationPaused:
+            result.state == ForwardingAttemptState.configuredButPaused,
+      );
+    } else if (result.state != ForwardingAttemptState.forwardedSuccessfully) {
+      return notDialed;
+    }
+    if (id == null) return notDialed;
+    // A free bundle: a cost in Business Insights, never a sale for points.
+    await _sqliteService.updateStuff(
+      {'source': 'reward', 'targetOfferId': offerId},
+      'id = ?',
+      [id],
+      'transactions',
+    );
+    debugPrint('REWARDS: free bundle for 0$number (KSh $amount) forwarded; '
+        'state=${result.state.name}');
+    return (transactionId: id, status: TransactionStatuses.forwardedPending);
   }
 
   /// Rewards: whether a free bundle of offer [offerId] for [number] now would

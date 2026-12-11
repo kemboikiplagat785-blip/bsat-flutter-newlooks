@@ -857,7 +857,7 @@
   function showRequest(req) {
     const what = req.kind === 'redeem' ? 'Free bundle' : 'Friend’s code';
     if (req.status === 'pending' || req.status === 'claimed') {
-      rwNotice('ok', `${what}: being processed… this takes up to a minute.`);
+      rwNotice('ok', `${what}: being processed… usually a few seconds.`);
       if (req.kind === 'redeem') { $('rwRedeem').hidden = false; $('rwRedeem').disabled = true; $('rwRedeem').innerHTML = '<span class="spinner"></span>Sending your free bundle…'; }
       followRequest(req.id);
     } else {
@@ -871,7 +871,7 @@
     following = id;
     const deadline = Date.now() + 3 * 60000;
     while (following === id && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 4000));
+      await new Promise((r) => setTimeout(r, 1500));
       try {
         const r = await fetch(`${API}/api/sitelink/rewards/request/${encodeURIComponent(id)}`);
         if (!r.ok) continue;

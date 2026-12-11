@@ -339,13 +339,14 @@ class WhatsappBotEngine {
       : 'Confirm:\n${s.offerName}\n'
           'Target: ${s.target}\nPay: ${ksh(s.price)}\n\n1. Yes\n2. No';
 
-  /// [template] with {number}, {offer}, {price}, {till}, {payer} and
+  /// [template] with {number}, {offer}, {price}, {till}, {pay}, {account},
+  /// {payer} and
   /// {minutes} filled for [s].
-  String fill(String template, BotSession s) => template
+  String fill(String template, BotSession s) => settings
+      .fillPay(template)
       .replaceAll('{number}', s.target ?? '')
       .replaceAll('{offer}', s.offerName ?? '')
       .replaceAll('{price}', '${s.price ?? ''}')
-      .replaceAll('{till}', settings.till.trim())
       .replaceAll('{payer}', s.payer ?? '')
       .replaceAll('{minutes}', '${settings.paymentWindow.inMinutes}');
 
@@ -515,7 +516,7 @@ class WhatsappBotEngine {
         }
         return BotTurn(session: s, replies: [
           'We are waiting for your payment of ${ksh(s.price)}'
-              '${settings.till.trim().isEmpty ? '' : ' to Buy goods ${settings.till.trim()}'}.',
+              '${settings.till.trim().isEmpty ? '' : ' (${settings.payText})'}.',
         ]);
       case BotStep.buying:
         return BotTurn(session: s, replies: [
