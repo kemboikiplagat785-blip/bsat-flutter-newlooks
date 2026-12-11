@@ -259,6 +259,24 @@ void main() {
       await expectLater(download(), throwsA(isA<LanOffersDownloadException>()));
     });
 
+    test('several phones: the ones that answer are combined, the others '
+        'are named', () async {
+      exported.offers = jsonEncode([
+        {'amount': 20, 'offerName': 'A', 'variants': [{'code': '*1#'}]},
+        {'amount': 20, 'offerName': 'A', 'variants': [{'code': '*1#'}]},
+        {'amount': 50, 'offerName': 'B', 'variants': [{'code': '*2#'}]},
+      ]);
+      final result = await downloadOffersFromPhones(
+        client: receiver.service,
+        ownDeviceName: 'Phone B',
+        deviceNames: ['Phone A', 'Phone C'],
+        offersTransferService: imports,
+      );
+      expect(result.fromPhones, ['Phone A']);
+      expect(result.failures.keys, ['Phone C']);
+      expect(result.imported, 2, reason: 'the same offer once');
+    });
+
     test('a phone that is not paired gets nothing', () async {
       await expectLater(
         downloadOffersOverLan(
@@ -280,6 +298,61 @@ void main() {
   });
 
   group('offer export', () {
+    test('offers from several phones are added, never removing any',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final db = await openPhoneDatabase();
+      addTearDown(db.close);
+      final service = OffersTransferService(
+          sqliteService: SQLiteService(databaseOverride: db));
+      Map<String, dynamic> o(int amount, String name, String code) => {
+            'amount': amount,
+            'offerName': name,
+            'fromSim': 14,
+            'dialSim': 14,
+            'variants': [
+              {'code': code}
+            ],
+          };
+      final phoneB = jsonEncode([o(20, 'Data', '*1#'), o(50, 'Mins', '*2#')]);
+      final phoneC = jsonEncode([o(20, 'Data', '*1#'), o(99, 'SMS', '*3#')]);
+
+      expect(await service.importOffersFromPayload(phoneB), 2);
+      expect(await service.mergeOffersFromPayload(phoneC), 1);
+      expect(await service.mergeOffersFromPayload(phoneC), 0);
+      final names = [
+        for (final r in await db.query('ussdCodes', orderBy: 'amount'))
+          r['offerName']
+      ];
+      expect(names, ['Data', 'Mins', 'SMS']);
+      expect(
+          OffersTransferService.combineOfferPayloads([phoneB, phoneC]).length,
+          3);
+    });
+
+    test('online answers are added while a several-phone request is open',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final db = await openPhoneDatabase();
+      addTearDown(db.close);
+      final service = OffersTransferService(
+          sqliteService: SQLiteService(databaseOverride: db));
+      final one = jsonEncode([
+        {'amount': 20, 'offerName': 'X', 'variants': [{'code': '*1#'}]}
+      ]);
+      final two = jsonEncode([
+        {'amount': 30, 'offerName': 'Y', 'variants': [{'code': '*2#'}]}
+      ]);
+      await OffersTransferService.mergeIncomingOffersForAWhile(true);
+      await service.importIncomingOffers(one);
+      await service.importIncomingOffers(two);
+      expect((await db.query('ussdCodes')).length, 2);
+
+      await OffersTransferService.mergeIncomingOffersForAWhile(false);
+      await service.importIncomingOffers(one);
+      expect((await db.query('ussdCodes')).length, 1, reason: 'replaced');
+    });
+
     test('keeps the one-call switch, and import applies it', () async {
       SharedPreferences.setMockInitialValues({});
       final db = await openPhoneDatabase();
@@ -333,7 +406,7 @@ class _RecordingImports extends OffersTransferService {
     dynamic rawOffers, {
     bool replaceExisting = true,
   }) async {
-    received = rawOffers as String;
+    received = rawOffers is String ? rawOffers : jsonEncode(rawOffers);
     return (jsonDecode(received!) as List).length;
   }
 }

@@ -771,7 +771,7 @@ Future<void> handleRemoteMessage(
       }
 
       final dynamic rawOffers = message.data['offers'];
-      await OffersTransferService().importOffersFromPayload(rawOffers);
+      await OffersTransferService().importIncomingOffers(rawOffers);
       break;
 
     case 'subscription_gift':

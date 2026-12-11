@@ -69,6 +69,45 @@ void main() {
         BotPayMethod.till);
   });
 
+  group('picking the method rewrites the Payment Instructions', () {
+    const d = WhatsappBotSettings.defaultPaymentInstructions;
+
+    test('Till → phone number → PayBill → Till', () {
+      final phone = WhatsappBotSettings.switchPayLine(d, BotPayMethod.phone)!;
+      expect(phone, contains('Go to M-Pesa\nSend money to {till}\nPin'));
+      expect(phone, isNot(contains('Buy goods')));
+      final paybill =
+          WhatsappBotSettings.switchPayLine(phone, BotPayMethod.paybill)!;
+      expect(paybill,
+          contains('Go to M-Pesa\nPaybill {till}\nAccount {account}\nPin'));
+      expect(WhatsappBotSettings.switchPayLine(paybill, BotPayMethod.till), d);
+    });
+
+    test('a number typed into the message and {pay} are switched too', () {
+      expect(
+          WhatsappBotSettings.switchPayLine(
+              'Pay: Buy goods 123456 now', BotPayMethod.phone),
+          'Pay: Send money to {till} now');
+      expect(WhatsappBotSettings.switchPayLine('Use {pay}', BotPayMethod.till),
+          'Use Buy goods {till}');
+      expect(
+          WhatsappBotSettings.switchPayLine(
+              'Lipa kwa 0700111222', BotPayMethod.till),
+          isNull,
+          reason: 'own wording: left to the agent');
+    });
+
+    test('sent: PayBill with and without an account number', () {
+      final text =
+          WhatsappBotSettings.switchPayLine(d, BotPayMethod.paybill)!;
+      const s = WhatsappBotSettings(
+          till: '222111', payMethod: BotPayMethod.paybill, account: '55');
+      expect(s.fillPay(text), contains('Paybill 222111\nAccount 55\nPin'));
+      expect(s.copyWith(account: '').fillPay(text),
+          contains('Paybill 222111\nPin'));
+    });
+  });
+
   test('a Send Money SMS names the payer, so it is matched like a Till one', () {
     const body = 'TLB1ABC2DE Confirmed.You have received Ksh99.00 from '
         'JANE DOE 0722333444 on 8/12/26 at 10:01 AM  New M-PESA balance is '

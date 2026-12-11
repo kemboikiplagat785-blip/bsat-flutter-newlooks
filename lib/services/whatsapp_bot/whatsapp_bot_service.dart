@@ -238,6 +238,21 @@ class WhatsappBotStore {
     return rows.map(BotSession.fromMap).toList();
   }
 
+  /// Sessions started in [period] (every session when null), newest first.
+  Future<List<BotSession>> sessionsIn(BotPeriod? period,
+      {bool sms = false, DateTime? now}) async {
+    final where = [channelWhere(sms)];
+    final args = <Object>[];
+    if (period != null) {
+      final (from, to) = period.range(now ?? DateTime.now());
+      where.add('startedAt >= ? AND startedAt < ?');
+      args.addAll([from, to]);
+    }
+    final rows = await (await db()).query(sessions,
+        where: where.join(' AND '), whereArgs: args, orderBy: 'startedAt DESC');
+    return rows.map(BotSession.fromMap).toList();
+  }
+
   Future<void> deleteSessions(Iterable<int> ids) async {
     final list = ids.toList();
     if (list.isEmpty) return;

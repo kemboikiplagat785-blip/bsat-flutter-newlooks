@@ -85,13 +85,45 @@ class WhatsappBotSettings {
     }
   }
 
-  /// [template] with the payment placeholders filled. The default line
-  /// "Buy goods {till}" follows the method, so saved messages need no edit.
-  String fillPay(String template) => template
-      .replaceAll(RegExp(r'Buy goods \{till\}', caseSensitive: false), payText)
-      .replaceAll('{pay}', payText)
-      .replaceAll('{account}', account.trim())
-      .replaceAll('{till}', till.trim());
+  /// [template] with the payment placeholders filled. A message saved
+  /// before the method was picked ("Buy goods {till}") follows the method.
+  String fillPay(String template) {
+    var text = template;
+    if (payMethod != BotPayMethod.till) {
+      text = text.replaceAll(
+          RegExp(r'Buy goods \{till\}', caseSensitive: false), payText);
+    }
+    if (account.trim().isEmpty) {
+      // PayBill without an account number: no empty "Account" line.
+      text = text.replaceAll(
+          RegExp(r'[ \t]*\n?[ \t]*Account[ \t]*\{account\}'), '');
+    }
+    return text
+        .replaceAll('{pay}', payText)
+        .replaceAll('{account}', account.trim())
+        .replaceAll('{till}', till.trim());
+  }
+
+  /// The Payment Instructions line for [method].
+  static String payLineFor(BotPayMethod method) => switch (method) {
+        BotPayMethod.till => 'Buy goods {till}',
+        BotPayMethod.phone => 'Send money to {till}',
+        BotPayMethod.paybill => 'Paybill {till}\nAccount {account}',
+      };
+
+  static final _payLine = RegExp(
+      r'(Buy goods|Send money to|Pay ?bill)[ \t]*(\{till\}|\{pay\}|\d+)'
+      r'([ \t]*\n?[ \t]*Account(?: no\.?)?[ \t]*(\{account\}|\S+))?'
+      r'|\{pay\}',
+      caseSensitive: false);
+
+  /// [message] with its payment line ("Buy goods ...", "Send money to ...",
+  /// "Paybill ... Account ..." or {pay}) changed to [method]'s, or null when
+  /// it has none (a message the agent wrote their own way).
+  static String? switchPayLine(String message, BotPayMethod method) {
+    if (!_payLine.hasMatch(message)) return null;
+    return message.replaceAll(_payLine, payLineFor(method));
+  }
 
   final String paymentInstructions;
   final String paymentReceived;

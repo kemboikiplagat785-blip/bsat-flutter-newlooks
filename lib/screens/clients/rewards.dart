@@ -730,12 +730,26 @@ class _RewardsPageState extends State<RewardsPage>
                     ),
                   ],
                 ),
+                if (!_selecting)
+                  IconButton(
+                    tooltip: 'Copy number',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.copy_rounded,
+                        size: 18, color: scheme.onSurfaceVariant),
+                    onPressed: () => _copyNumber(c),
+                  ),
               ],
             ),
           ),
         ),
       ),
     );
+  }
+
+  void _copyNumber(RewardsCustomer c) {
+    Clipboard.setData(ClipboardData(text: '0${c.number}'));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('0${c.number} copied')));
   }
 
   /// Whether [c] has a real name: a contact saved as a phone number has none.
@@ -819,6 +833,11 @@ class _RewardsPageState extends State<RewardsPage>
                               style: TextStyle(color: scheme.onSurfaceVariant)),
                       ],
                     ),
+                  ),
+                  IconButton.filledTonal(
+                    tooltip: 'Copy number',
+                    icon: const Icon(Icons.copy_rounded),
+                    onPressed: () => _copyNumber(c),
                   ),
                 ],
               ),

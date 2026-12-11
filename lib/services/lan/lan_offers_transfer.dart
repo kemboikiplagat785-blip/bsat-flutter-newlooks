@@ -96,6 +96,81 @@ Future<int> downloadOffersOverLan({
   required String deviceName,
   OffersTransferService? offersTransferService,
 }) async {
+  final offersJson = await fetchOffersOverLan(
+      client: client, ownDeviceName: ownDeviceName, deviceName: deviceName);
+  final imported = await (offersTransferService ?? OffersTransferService())
+      .importOffersFromPayload(offersJson);
+  if (imported == 0) {
+    throw LanOffersDownloadException('$deviceName has no offers to download.');
+  }
+  return imported;
+}
+
+/// What [downloadOffersFromPhones] did.
+class LanOffersMultiResult {
+  const LanOffersMultiResult({
+    required this.imported,
+    required this.fromPhones,
+    required this.failures,
+  });
+
+  /// Offers saved on this phone.
+  final int imported;
+
+  /// Phones whose offers arrived.
+  final List<String> fromPhones;
+
+  /// Phone name → why its offers did not arrive.
+  final Map<String, String> failures;
+}
+
+/// Downloads the offers of every phone in [deviceNames] and saves them all,
+/// each offer once. With [keepExisting] they are added to this phone's
+/// offers; otherwise they replace them (only if at least one phone answered).
+/// Throws [LanOffersDownloadException] when no phone gave any offers.
+Future<LanOffersMultiResult> downloadOffersFromPhones({
+  required LanForwardingClient client,
+  required String ownDeviceName,
+  required List<String> deviceNames,
+  bool keepExisting = false,
+  OffersTransferService? offersTransferService,
+}) async {
+  final payloads = <String>[];
+  final fromPhones = <String>[];
+  final failures = <String, String>{};
+  for (final name in deviceNames) {
+    try {
+      final json = await fetchOffersOverLan(
+          client: client, ownDeviceName: ownDeviceName, deviceName: name);
+      if (OffersTransferService.combineOfferPayloads([json]).isEmpty) {
+        failures[name] = '$name has no offers to download.';
+      } else {
+        payloads.add(json);
+        fromPhones.add(name);
+      }
+    } on LanOffersDownloadException catch (e) {
+      failures[name] = e.message;
+    }
+  }
+  if (payloads.isEmpty) {
+    throw LanOffersDownloadException(failures.values.join('\n'));
+  }
+  final combined = OffersTransferService.combineOfferPayloads(payloads);
+  final service = offersTransferService ?? OffersTransferService();
+  final imported = keepExisting
+      ? await service.mergeOffersFromPayload(combined)
+      : await service.importOffersFromPayload(combined);
+  return LanOffersMultiResult(
+      imported: imported, fromPhones: fromPhones, failures: failures);
+}
+
+/// The offers of the paired phone [deviceName], as JSON, without saving
+/// them. Throws [LanOffersDownloadException] when they do not arrive.
+Future<String> fetchOffersOverLan({
+  required LanForwardingClient client,
+  required String ownDeviceName,
+  required String deviceName,
+}) async {
   final jobId = 'offers_${newLanRequestId()}';
   final result = await client.exchange(
     recipientDeviceName: deviceName,
@@ -122,12 +197,7 @@ Future<int> downloadOffersOverLan({
       'The offers from $deviceName arrived incomplete. Please try again.',
     );
   }
-  final imported = await (offersTransferService ?? OffersTransferService())
-      .importOffersFromPayload(offersJson);
-  if (imported == 0) {
-    throw LanOffersDownloadException('$deviceName has no offers to download.');
-  }
-  return imported;
+  return offersJson;
 }
 
 String _failureMessage(LanExchangeResult result, String deviceName) =>

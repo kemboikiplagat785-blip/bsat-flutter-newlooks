@@ -4,6 +4,7 @@ import 'package:bsat/services/backend_service.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
 import 'package:bsat/services/sqlite_service.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class OffersTransferService {
   OffersTransferService({SQLiteService? sqliteService})
@@ -130,6 +131,71 @@ class OffersTransferService {
     return jsonEncode(serializableOffers);
   }
 
+  /// The same offer from two phones: one amount, name and set of codes.
+  static String offerKey(Map<String, dynamic> offer) {
+    final codes = <String>[
+      for (final v in (offer['variants'] is List ? offer['variants'] as List : const []))
+        if (v is Map) (v['code']?.toString().trim() ?? ''),
+      if (offer['code'] != null) offer['code'].toString().trim(),
+    ]..sort();
+    return '${int.tryParse(offer['amount']?.toString() ?? '') ?? ''}|'
+        '${(offer['offerName']?.toString() ?? '').trim().toLowerCase()}|'
+        '${codes.join(',')}';
+  }
+
+  /// The offers of several phones' payloads in one list, each offer once.
+  static List<Map<String, dynamic>> combineOfferPayloads(
+      Iterable<dynamic> payloads) {
+    final seen = <String>{};
+    final out = <Map<String, dynamic>>[];
+    for (final payload in payloads) {
+      for (final offer in _parseOffersStatic(payload)) {
+        if (seen.add(offerKey(offer))) out.add(offer);
+      }
+    }
+    return out;
+  }
+
+  /// Adds the offers in [rawOffers] that this phone does not have yet,
+  /// keeping every offer already here. Returns how many were added.
+  Future<int> mergeOffersFromPayload(dynamic rawOffers) async {
+    final have = {
+      for (final offer in _parseOffers(await exportOffersJson()))
+        offerKey(offer),
+    };
+    final incoming = [
+      for (final offer in combineOfferPayloads([rawOffers]))
+        if (!have.contains(offerKey(offer))) offer,
+    ];
+    if (incoming.isEmpty) return 0;
+    return importOffersFromPayload(incoming, replaceExisting: false);
+  }
+
+  static const _mergeUntilKey = 'offers_merge_incoming_until';
+
+  /// Online requests to several phones: their answers, for the next 15
+  /// minutes, are added to this phone's offers instead of replacing them.
+  static Future<void> mergeIncomingOffersForAWhile(bool merge) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (merge) {
+      await prefs.setInt(_mergeUntilKey,
+          DateTime.now().add(const Duration(minutes: 15)).millisecondsSinceEpoch);
+    } else {
+      await prefs.remove(_mergeUntilKey);
+    }
+  }
+
+  /// An online answer (OFFERS_RESPONSE): added or replacing, as asked.
+  Future<int> importIncomingOffers(dynamic rawOffers) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final merge = DateTime.now().millisecondsSinceEpoch <
+        (prefs.getInt(_mergeUntilKey) ?? 0);
+    return merge
+        ? mergeOffersFromPayload(rawOffers)
+        : importOffersFromPayload(rawOffers);
+  }
+
   Future<int> importOffersFromPayload(
     dynamic rawOffers, {
     bool replaceExisting = true,
@@ -208,7 +274,10 @@ class OffersTransferService {
     return importedCount;
   }
 
-  List<Map<String, dynamic>> _parseOffers(dynamic rawOffers) {
+  List<Map<String, dynamic>> _parseOffers(dynamic rawOffers) =>
+      _parseOffersStatic(rawOffers);
+
+  static List<Map<String, dynamic>> _parseOffersStatic(dynamic rawOffers) {
     dynamic offersData = rawOffers;
 
     if (rawOffers is String) {

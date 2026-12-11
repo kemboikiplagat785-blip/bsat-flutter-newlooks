@@ -30,13 +30,16 @@ class _DownloadOffersPageState extends State<DownloadOffersPage> {
   final OffersTransferService _offersTransferService = OffersTransferService();
 
   List<Map<String, dynamic>> _pairedDevices = [];
-  String? _selectedDeviceName;
+  final Set<String> _selectedDevices = {};
+
+  /// Add the downloaded offers to this phone's instead of replacing them.
+  bool _keepExisting = false;
   bool _isLoadingDevices = true;
   bool _isRequesting = false;
 
   bool _overLan = false;
   List<LanPeer> _lanPeers = [];
-  String? _selectedLanDeviceName;
+  final Set<String> _selectedLanDevices = {};
   bool _isLoadingLanPeers = true;
 
   @override
@@ -55,9 +58,8 @@ class _DownloadOffersPageState extends State<DownloadOffersPage> {
     if (!mounted) return;
     setState(() {
       _lanPeers = peers.where((peer) => peer.isTrusted).toList();
-      if (!_lanPeers.any((p) => p.deviceName == _selectedLanDeviceName)) {
-        _selectedLanDeviceName = null;
-      }
+      _selectedLanDevices
+          .removeWhere((n) => !_lanPeers.any((p) => p.deviceName == n));
       _isLoadingLanPeers = false;
     });
   }
@@ -70,11 +72,15 @@ class _DownloadOffersPageState extends State<DownloadOffersPage> {
   }
 
   Future<void> _downloadOverLan() async {
-    final deviceName = _selectedLanDeviceName;
-    if (deviceName == null) {
+    final deviceNames = [
+      for (final p in _lanPeers)
+        if (_selectedLanDevices.contains(p.deviceName)) p.deviceName,
+    ];
+    if (deviceNames.isEmpty) {
       showErrorDialog(context, 'Error', 'Please select a paired phone first.');
       return;
     }
+    final from = deviceNames.join(', ');
     if (_isRequesting) return;
 
     if (!(await SharedPreferencesService().getDownloadOffers() ?? true)) {
@@ -93,27 +99,34 @@ class _DownloadOffersPageState extends State<DownloadOffersPage> {
       return;
     }
     if (!mounted) return;
-    final confirmed = await showConfirmDeleteDialog(
-      context,
-      message: 'Replace all offers on this phone with the offers from '
-          '$deviceName?',
-    );
-    if (confirmed != true || !mounted) return;
+    if (!_keepExisting) {
+      final confirmed = await showConfirmDeleteDialog(
+        context,
+        message: 'Replace all offers on this phone with the offers from '
+            '$from?',
+      );
+      if (confirmed != true || !mounted) return;
+    }
 
     setState(() => _isRequesting = true);
     showLoadingDialog(context, text: 'Downloading offers...');
     try {
       await refreshLanForwarding();
-      final imported = await downloadOffersOverLan(
+      final result = await downloadOffersFromPhones(
         client: service,
         ownDeviceName: (await forwardingDeviceName() ?? '').trim(),
-        deviceName: deviceName,
+        deviceNames: deviceNames,
+        keepExisting: _keepExisting,
       );
       if (!mounted) return;
       Navigator.of(context).pop();
+      final what = _keepExisting
+          ? 'Added ${result.imported} new offers'
+          : 'Downloaded ${result.imported} offers';
       await showSuccessDialog(
         context,
-        text: 'Downloaded $imported offers from $deviceName.',
+        text: '$what from ${result.fromPhones.join(', ')}.'
+            '${result.failures.isEmpty ? '' : '\n\nNot downloaded:\n${result.failures.values.join('\n')}'}',
       );
     } on LanOffersDownloadException catch (error) {
       if (!mounted) return;
@@ -131,8 +144,9 @@ class _DownloadOffersPageState extends State<DownloadOffersPage> {
   List<Widget> _buildLanSection() => [
         Text(
           'Download offers directly from a phone paired over LAN, on the same '
-          'network. No internet is needed. BSAT must be open on that phone. '
-          'Incoming offers replace local offers.',
+          'network. No internet is needed. BSAT must be open on those phones. '
+          'Tick one or more phones: their offers are combined, each offer '
+          'once.',
           style: TextStyle(color: Colors.grey[600]),
         ),
         const SizedBox(height: kPagePadding),
@@ -166,12 +180,30 @@ class _DownloadOffersPageState extends State<DownloadOffersPage> {
             ),
           )
         else
+        ...[
+          if (_lanPeers.length > 1)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () => setState(() {
+                  if (_selectedLanDevices.length == _lanPeers.length) {
+                    _selectedLanDevices.clear();
+                  } else {
+                    _selectedLanDevices
+                        .addAll(_lanPeers.map((p) => p.deviceName));
+                  }
+                }),
+                child: Text(_selectedLanDevices.length == _lanPeers.length
+                    ? 'Clear all'
+                    : 'Select all'),
+              ),
+            ),
           ..._lanPeers.map(
-            (peer) => RadioListTile<String>(
-              value: peer.deviceName,
-              groupValue: _selectedLanDeviceName,
-              onChanged: (value) =>
-                  setState(() => _selectedLanDeviceName = value),
+            (peer) => CheckboxListTile(
+              value: _selectedLanDevices.contains(peer.deviceName),
+              onChanged: (value) => setState(() => value == true
+                  ? _selectedLanDevices.add(peer.deviceName)
+                  : _selectedLanDevices.remove(peer.deviceName)),
               title: Text(
                 peer.deviceName,
                 style: const TextStyle(fontWeight: FontWeight.bold),
@@ -180,6 +212,8 @@ class _DownloadOffersPageState extends State<DownloadOffersPage> {
               secondary: const Icon(CupertinoIcons.wifi),
             ),
           ),
+        ],
+        _keepSwitch(),
         const SizedBox(height: kPagePadding),
         ElevatedButton(
           onPressed: _isRequesting ? null : _downloadOverLan,
@@ -191,10 +225,22 @@ class _DownloadOffersPageState extends State<DownloadOffersPage> {
               borderRadius: BorderRadius.circular(kBorderRadius),
             ),
           ),
-          child: const Text('Download offers'),
+          child: Text(_selectedLanDevices.length > 1
+              ? 'Download from ${_selectedLanDevices.length} phones'
+              : 'Download offers'),
         ),
         const SizedBox(height: kPagePadding * 2),
       ];
+
+  Widget _keepSwitch() => SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Keep my current offers'),
+        subtitle: Text(_keepExisting
+            ? 'Only offers this phone does not have are added.'
+            : 'The downloaded offers replace this phone\'s offers.'),
+        value: _keepExisting,
+        onChanged: (v) => setState(() => _keepExisting = v),
+      );
 
   Future<void> _loadPairedDevices() async {
     if (!mounted) return;
@@ -218,12 +264,8 @@ class _DownloadOffersPageState extends State<DownloadOffersPage> {
         if (!mounted) return;
         setState(() {
           _pairedDevices = refreshed;
-          if (_selectedDeviceName != null &&
-              !_pairedDevices.any(
-                (d) => d['device_name']?.toString() == _selectedDeviceName,
-              )) {
-            _selectedDeviceName = null;
-          }
+          _selectedDevices.removeWhere((n) => !_pairedDevices
+              .any((d) => d['device_name']?.toString() == n));
         });
       } else {
         final cached = await SQLiteService().queryAll('whitelistedDevices');
@@ -257,12 +299,25 @@ class _DownloadOffersPageState extends State<DownloadOffersPage> {
   }
 
   Future<void> _requestOffers() async {
-    if (_selectedDeviceName == null || _selectedDeviceName!.isEmpty) {
+    final devices = _selectedDevices.where((n) => n.isNotEmpty).toList();
+    if (devices.isEmpty) {
       showErrorDialog(context, 'Error', 'Please select a paired device first.');
       return;
     }
 
     if (_isRequesting) return;
+
+    // Several phones answer one by one: each answer is added, so none
+    // removes another's offers.
+    final merge = _keepExisting || devices.length > 1;
+    if (!merge) {
+      final confirmed = await showConfirmDeleteDialog(
+        context,
+        message: 'Replace all offers on this phone with the offers from '
+            '${devices.single} when it answers?',
+      );
+      if (confirmed != true || !mounted) return;
+    }
 
     setState(() {
       _isRequesting = true;
@@ -271,26 +326,29 @@ class _DownloadOffersPageState extends State<DownloadOffersPage> {
     showLoadingDialog(context, text: 'Requesting offers...');
 
     try {
-      final response = await _offersTransferService.requestOffersFromDevice(
-        _selectedDeviceName!,
-      );
+      await OffersTransferService.mergeIncomingOffersForAWhile(merge);
+      final failed = <String>[];
+      for (final device in devices) {
+        final response =
+            await _offersTransferService.requestOffersFromDevice(device);
+        if (response['success'] != true) {
+          failed.add('$device: ${response['message'] ?? 'request not sent'}');
+        }
+      }
 
       if (!mounted) return;
       Navigator.of(context).pop();
 
-      if (response['success'] == true) {
+      if (failed.length < devices.length) {
         await showSuccessDialog(
           context,
-          text:
-              'Request sent. Offers will download automatically when the paired phone responds.',
+          text: 'Request sent. Offers will download automatically when '
+              '${devices.length > 1 ? 'each phone responds' : 'the paired phone responds'}'
+              '${merge ? ', added to your offers (each offer once)' : ''}.'
+              '${failed.isEmpty ? '' : '\n\nNot sent:\n${failed.join('\n')}'}',
         );
       } else {
-        showErrorDialog(
-          context,
-          'Error',
-          response['message']?.toString() ??
-              'Failed to send request to paired device.',
-        );
+        showErrorDialog(context, 'Error', failed.join('\n'));
       }
     } catch (e) {
       if (mounted) {
@@ -311,6 +369,7 @@ class _DownloadOffersPageState extends State<DownloadOffersPage> {
     final ownerEmail = device['owner_email']?.toString() ?? '';
     final subtitle =
         ownerEmail.isNotEmpty ? ownerEmail : 'Accepted / whitelisted';
+    final selected = _selectedDevices.contains(deviceName);
 
     return Card(
       elevation: 0,
@@ -318,30 +377,23 @@ class _DownloadOffersPageState extends State<DownloadOffersPage> {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(kBorderRadius),
         side: BorderSide(
-          color: _selectedDeviceName == deviceName
-              ? kPrimaryColor
-              : Colors.grey.withValues(alpha: 0.2),
-          width: _selectedDeviceName == deviceName ? 1.5 : 1,
+          color: selected ? kPrimaryColor : Colors.grey.withValues(alpha: 0.2),
+          width: selected ? 1.5 : 1,
         ),
       ),
-      child: RadioListTile<String>(
-        value: deviceName,
-        groupValue: _selectedDeviceName,
-        onChanged: (value) {
-          setState(() {
-            _selectedDeviceName = value;
-          });
-        },
+      child: CheckboxListTile(
+        value: selected,
+        onChanged: (value) => setState(() => value == true
+            ? _selectedDevices.add(deviceName)
+            : _selectedDevices.remove(deviceName)),
         title: Text(
           deviceName,
           style: const TextStyle(fontWeight: FontWeight.bold),
         ),
         subtitle: Text(subtitle),
         secondary: Icon(
-          _selectedDeviceName == deviceName
-              ? CupertinoIcons.check_mark_circled_solid
-              : CupertinoIcons.device_phone_portrait,
-          color: _selectedDeviceName == deviceName ? kPrimaryColor : null,
+          CupertinoIcons.device_phone_portrait,
+          color: selected ? kPrimaryColor : null,
         ),
       ),
     );
@@ -372,7 +424,9 @@ class _DownloadOffersPageState extends State<DownloadOffersPage> {
                     const SizedBox(height: kPagePadding),
                     if (_overLan) ..._buildLanSection() else ...[
                     Text(
-                      'Request offer rules from another paired BSAT phone. Incoming offers replace local offers.',
+                      'Request offer rules from one or more paired BSAT '
+                      'phones. With several phones, each answer is added to '
+                      'your offers, so none removes another\'s.',
                       style: TextStyle(color: Colors.grey[600]),
                     ),
                     const SizedBox(height: kPagePadding),
@@ -462,6 +516,7 @@ class _DownloadOffersPageState extends State<DownloadOffersPage> {
                       )
                     else
                       ..._pairedDevices.map(_buildPairedDeviceTile),
+                    _keepSwitch(),
                     const SizedBox(height: kPagePadding),
                     ElevatedButton(
                       onPressed: _isRequesting ? null : _requestOffers,

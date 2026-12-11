@@ -1,4 +1,5 @@
 import 'package:bsat/components/selection_app_bar.dart';
+import 'package:bsat/services/whatsapp_bot/bot_analysis.dart';
 import 'package:bsat/services/whatsapp_bot/bot_engine.dart';
 import 'package:bsat/services/whatsapp_bot/bot_settings.dart';
 import 'package:bsat/services/whatsapp_bot/whatsapp_bot_service.dart';
@@ -114,7 +115,12 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
       _payMethod = settings.payMethod;
       _window.text = '${settings.paymentWindowMinutes}';
       _inactivity.text = '${settings.inactivityMinutes}';
-      _instructions.text = settings.paymentInstructions;
+      // Saved before the method changed the message: show it as sent.
+      _instructions.text = settings.payMethod == BotPayMethod.till
+          ? settings.paymentInstructions
+          : WhatsappBotSettings.switchPayLine(
+                  settings.paymentInstructions, settings.payMethod) ??
+              settings.paymentInstructions;
       _received.text = settings.paymentReceived;
       _success.text = settings.finalSuccess;
       _failure.text = settings.finalFailure;
@@ -144,7 +150,8 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
   Future<void> _save() async {
     final till = _till.text.trim();
     if (_enabled && till.isEmpty) {
-      _snack('Enter your ${_payLabel.toLowerCase()} before turning the bot on.');
+      _snack(
+          'Enter your ${_payLabel.toLowerCase()} before turning the bot on.');
       return;
     }
     if (_enabled && _selected.isEmpty) {
@@ -274,8 +281,7 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
                             label: Text('PayBill')),
                       ],
                       selected: {_payMethod},
-                      onSelectionChanged: (v) =>
-                          setState(() => _payMethod = v.first),
+                      onSelectionChanged: (v) => _pickPayMethod(v.first),
                     ),
                   ),
                   _field(
@@ -376,6 +382,20 @@ class _WhatsappBotSettingsPageState extends State<WhatsappBotSettingsPage>
         child: Text(title,
             style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
       );
+
+  /// A new way to pay: the Payment Instructions say so at once.
+  void _pickPayMethod(BotPayMethod method) {
+    final updated =
+        WhatsappBotSettings.switchPayLine(_instructions.text, method);
+    setState(() {
+      _payMethod = method;
+      if (updated != null) _instructions.text = updated;
+    });
+    if (updated == null) {
+      _snack('Update the Payment Instructions below to tell customers how '
+          'to pay. {pay} fills in "${_payExample()}".');
+    }
+  }
 
   String get _payLabel => switch (_payMethod) {
         BotPayMethod.till => 'Buy Goods till number',
@@ -742,8 +762,12 @@ class WhatsappBotSessionsPage extends StatefulWidget {
 class _WhatsappBotSessionsPageState extends State<WhatsappBotSessionsPage> {
   final _store = WhatsappBotStore();
   List<BotSession> _sessions = [];
+  BotAnalysis _analysis = BotAnalysis.of(const []);
   final Set<int> _selected = {};
   bool _loading = true;
+
+  /// The period shown; null for every session.
+  BotPeriod? _period = BotPeriod.today;
 
   @override
   void initState() {
@@ -752,13 +776,23 @@ class _WhatsappBotSessionsPageState extends State<WhatsappBotSessionsPage> {
   }
 
   Future<void> _load() async {
-    final sessions = await _store.recent(limit: 500, sms: widget.sms);
-    if (!mounted) return;
+    final period = _period;
+    final sessions = await _store.sessionsIn(period, sms: widget.sms);
+    if (!mounted || period != _period) return;
     setState(() {
       _sessions = sessions;
+      _analysis = BotAnalysis.of(sessions);
       _selected.clear();
       _loading = false;
     });
+  }
+
+  void _pick(BotPeriod? period) {
+    setState(() {
+      _period = period;
+      _loading = true;
+    });
+    _load();
   }
 
   void _toggle(int id) => setState(() {
@@ -785,6 +819,228 @@ class _WhatsappBotSessionsPageState extends State<WhatsappBotSessionsPage> {
         _ => kWarningColor,
       };
 
+  Color get _accent => widget.sms ? kPrimaryColor : const Color(0xFF25D366);
+
+  static String _ksh(int n) =>
+      'Ksh ${n.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',')}';
+
+  static String _percent(double? v) =>
+      v == null ? '–' : '${(v * 100).round()}%';
+
+  /// 13 → "1 PM – 2 PM".
+  static String _hour(int h) {
+    String at(int x) {
+      final y = x % 24;
+      return '${y % 12 == 0 ? 12 : y % 12} ${y < 12 ? 'AM' : 'PM'}';
+    }
+
+    return '${at(h)} – ${at(h + 1)}';
+  }
+
+  static const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  static const _months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+
+  String _dayLabel(DateTime day) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    if (day == today) return 'Today';
+    if (day == today.subtract(const Duration(days: 1))) return 'Yesterday';
+    return '${_weekdays[day.weekday - 1]} ${day.day} ${_months[day.month - 1]}'
+        '${day.year == now.year ? '' : ' ${day.year}'}';
+  }
+
+  Widget _periodChips() => SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+        child: Row(
+          children: [
+            for (final p in <BotPeriod?>[...BotPeriod.values, null])
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ChoiceChip(
+                  label: Text(p?.label ?? 'All'),
+                  selected: _period == p,
+                  showCheckmark: false,
+                  selectedColor: _accent,
+                  labelStyle: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: _period == p ? Colors.white : null,
+                  ),
+                  onSelected: (_) => _pick(p),
+                ),
+              ),
+          ],
+        ),
+      );
+
+  Widget _figure(String value, String label, Color color) => Expanded(
+        child: Column(
+          children: [
+            Text(value,
+                style: TextStyle(
+                    fontSize: 18, fontWeight: FontWeight.w800, color: color)),
+            const SizedBox(height: 2),
+            Text(label,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall),
+          ],
+        ),
+      );
+
+  /// The period at a glance: money, conversion, results, customers, the
+  /// best-selling offers and the busiest hour.
+  Widget _analysisCard() {
+    final a = _analysis;
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [_accent.withValues(alpha: 0.20), theme.cardColor],
+        ),
+        border: Border.all(color: _accent.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Received', style: TextStyle(color: muted)),
+                    Text(_ksh(a.revenue),
+                        style: const TextStyle(
+                            fontSize: 26, fontWeight: FontWeight.w800)),
+                  ],
+                ),
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text('Paid / sessions', style: TextStyle(color: muted)),
+                  Text(_percent(a.conversion),
+                      style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w800,
+                          color: _accent)),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(children: [
+            _figure('${a.sessions.length}', 'Sessions', _accent),
+            _figure('${a.paid}', 'Paid', kIndigoColor),
+            _figure('${a.completed}', 'Completed', kPrimaryColor),
+            _figure('${a.failed}', 'Failed', kErrorColor),
+          ]),
+          const SizedBox(height: 10),
+          Row(children: [
+            _figure('${a.dropped}', 'Left before paying', Colors.grey),
+            _figure('${a.open}', 'Still open', kWarningColor),
+            _figure('${a.customers}', 'Customers', _accent),
+            _figure('${a.repeatCustomers}', 'Came back', kIndigoColor),
+          ]),
+          const Divider(height: 24),
+          _line(
+              Icons.verified_rounded, 'Success rate', _percent(a.successRate)),
+          _line(Icons.payments_rounded, 'Average sale',
+              a.averageSale == null ? '–' : _ksh(a.averageSale!)),
+          _line(Icons.schedule_rounded, 'Busiest hour',
+              a.busiestHour == null ? '–' : _hour(a.busiestHour!)),
+          if (a.offers.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text('Top offers',
+                style: theme.textTheme.titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            for (final o in a.offers.take(3))
+              _line(Icons.local_offer_rounded, o.name,
+                  '${o.sales} sold · ${_ksh(o.revenue)}'),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _line(IconData icon, String label, String value) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(
+          children: [
+            Icon(icon, size: 16, color: _accent),
+            const SizedBox(width: 8),
+            Expanded(
+                child:
+                    Text(label, maxLines: 1, overflow: TextOverflow.ellipsis)),
+            Text(value, style: const TextStyle(fontWeight: FontWeight.w700)),
+          ],
+        ),
+      );
+
+  Widget _dayHeader(BotDay d) => Container(
+        width: double.infinity,
+        color: _accent.withValues(alpha: 0.08),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+        margin: const EdgeInsets.only(top: 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(_dayLabel(d.day),
+                  style: const TextStyle(fontWeight: FontWeight.w800)),
+            ),
+            Text(
+                '${d.sessions.length} session${d.sessions.length == 1 ? '' : 's'}'
+                ' · ${d.paid} paid · ${_ksh(d.revenue)}',
+                style: Theme.of(context).textTheme.bodySmall),
+          ],
+        ),
+      );
+
+  Widget _tile(BotSession s) {
+    final selected = _selected.contains(s.id);
+    final t = DateTime.fromMillisecondsSinceEpoch(s.startedAt);
+    return ListTile(
+      selected: selected,
+      leading: _selected.isNotEmpty
+          ? Checkbox(value: selected, onChanged: (_) => _toggle(s.id!))
+          : Icon(Icons.circle, size: 14, color: _color(s.step)),
+      title: Text(
+          '${s.name?.isNotEmpty ?? false ? s.name : s.isSms ? s.phone : s.chatKey}'
+          '${s.offerName == null ? '' : ' · ${s.offerName}'}'),
+      subtitle: Text([
+        _labels[s.step] ?? s.step.name,
+        if (s.target != null) 'for ${s.target}',
+        if (s.payer != null) 'paid by ${s.payer}',
+        if (s.amountPaid != null)
+          'Ksh${s.amountPaid} ${s.receipt ?? ''}'.trim(),
+        getNormalTime(t),
+      ].join(' · ')),
+      onLongPress: () => _toggle(s.id!),
+      onTap: _selected.isNotEmpty ? () => _toggle(s.id!) : null,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -808,57 +1064,38 @@ class _WhatsappBotSessionsPageState extends State<WhatsappBotSessionsPage> {
           : AppBar(
               title: Text(
                   widget.sms ? 'SMS bot sessions' : 'WhatsApp bot sessions')),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : RefreshIndicator(
-              onRefresh: _load,
-              child: _sessions.isEmpty
-                  ? ListView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.all(32),
-                          child: Text(
-                              'No sessions yet. A customer starts one by '
-                              'sending a trigger '
-                              '${widget.sms ? 'by SMS' : 'in WhatsApp'}.',
-                              textAlign: TextAlign.center),
-                        ),
-                      ],
-                    )
-                  : ListView.builder(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      itemCount: _sessions.length,
-                      itemBuilder: (context, i) {
-                        final s = _sessions[i];
-                        final selected = _selected.contains(s.id);
-                        return ListTile(
-                          selected: selected,
-                          leading: _selected.isNotEmpty
-                              ? Checkbox(
-                                  value: selected,
-                                  onChanged: (_) => _toggle(s.id!))
-                              : Icon(Icons.circle,
-                                  size: 14, color: _color(s.step)),
-                          title: Text(
-                              '${s.name?.isNotEmpty ?? false ? s.name : s.isSms ? s.phone : s.chatKey}'
-                              '${s.offerName == null ? '' : ' · ${s.offerName}'}'),
-                          subtitle: Text([
-                            _labels[s.step] ?? s.step.name,
-                            if (s.target != null) 'for ${s.target}',
-                            if (s.payer != null) 'paid by ${s.payer}',
-                            if (s.amountPaid != null)
-                              'Ksh${s.amountPaid} ${s.receipt ?? ''}'.trim(),
-                            _when(s.startedAt),
-                          ].join(' · ')),
-                          onLongPress: () => _toggle(s.id!),
-                          onTap: _selected.isNotEmpty
-                              ? () => _toggle(s.id!)
-                              : null,
-                        );
-                      },
-                    ),
-            ),
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.only(bottom: 24),
+          children: [
+            _periodChips(),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.all(40),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_sessions.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(32),
+                child: Text(
+                    _period == null
+                        ? 'No sessions yet. A customer starts one by sending '
+                            'a trigger ${widget.sms ? 'by SMS' : 'in WhatsApp'}.'
+                        : 'No sessions ${_period!.label.toLowerCase()}.',
+                    textAlign: TextAlign.center),
+              )
+            else ...[
+              _analysisCard(),
+              for (final d in _analysis.days) ...[
+                _dayHeader(d),
+                for (final s in d.sessions) _tile(s),
+              ],
+            ],
+          ],
+        ),
+      ),
     );
   }
 }
