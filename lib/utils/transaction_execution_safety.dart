@@ -184,6 +184,36 @@ bool replyIsForAnotherNumber(String reply, int dialedNumber) {
   return named.isNotEmpty && !named.contains(dialedNumber % 1000000000);
 }
 
+/// Starts the stored reply of a dial whose screen named only other numbers
+/// (see [replyIsForAnotherNumber]). Such a row is never retried by itself.
+const replyForOtherNumbersMark = 'No reply for this number';
+
+/// Whether [ussdReply] is the reply of a dial whose screen named only other
+/// customers' numbers: Safaricom showed its notices for earlier sales instead
+/// of this dial's result, so whether this dial went through is unknown.
+bool isReplyForOtherNumbers(String? ussdReply) =>
+    (ussdReply ?? '').contains('$replyForOtherNumbersMark (');
+
+/// Safaricom sometimes shows several notices on one screen, each for one
+/// earlier sale, separated by a line of dashes ("Recommendation for
+/// 0712345678 submitted successfully. ... ---------- Recommendation for
+/// 0722000111 ..."). The parts of [reply] that are about [dialedNumber] (9
+/// digits): those naming it, and those naming no number. Empty when every
+/// part names only other numbers. [reply] itself when it has one part.
+String replyPartsForNumber(String reply, int dialedNumber) {
+  final parts = reply.split(RegExp(r'-{4,}'));
+  if (parts.length < 2 || dialedNumber <= 0) return reply;
+  final own = dialedNumber % 1000000000;
+  return parts
+      .where((part) {
+        final named = mobileNumbersIn(part);
+        return named.isEmpty || named.contains(own);
+      })
+      .map((part) => part.trim())
+      .where((part) => part.isNotEmpty)
+      .join(' ---------- ');
+}
+
 bool isAmbiguousTransactionOutcome({
   required String status,
   required String reply,

@@ -51,6 +51,11 @@ class ShopOrderService {
   /// when an order with this amount is still pending there.
   static const _matchWaitLimit = Duration(seconds: 25);
 
+  /// After the shop setting could not be checked, it is not asked again for
+  /// this long; the last known value is used meanwhile.
+  static const _failedCheckPause = Duration(minutes: 5);
+  static DateTime? _lastFailedEnabledCheck;
+
   /// How long a purchase is watched for a result (covers agent retries).
   static const _watchFor = Duration(minutes: 30);
 
@@ -80,6 +85,13 @@ class ShopOrderService {
     if (age < _enabledMaxAge.inMilliseconds) {
       return prefs.getBool(_enabledKey) ?? false;
     }
+    // Server unreachable a moment ago: every payment would wait for it
+    // again (up to the timeout) before dialing.
+    final failedAt = _lastFailedEnabledCheck;
+    if (failedAt != null &&
+        DateTime.now().difference(failedAt) < _failedCheckPause) {
+      return prefs.getBool(_enabledKey) ?? false;
+    }
     try {
       final res = await _backend
           .get('/api/mpesa/agent-config')
@@ -88,11 +100,13 @@ class ShopOrderService {
         final data = Map<String, dynamic>.from(res['data'] ?? {});
         final enabled = data['configured'] == true && data['enabled'] == true;
         await rememberShopEnabled(enabled);
+        _lastFailedEnabledCheck = null;
         return enabled;
       }
     } catch (e) {
       _log.warn('Could not check the shop M-Pesa setting: $e');
     }
+    _lastFailedEnabledCheck = DateTime.now();
     // Unknown (offline): use the last known value.
     return prefs.getBool(_enabledKey) ?? false;
   }
@@ -112,6 +126,7 @@ class ShopOrderService {
     final hint = payerHintOf(body);
     final deadline = DateTime.now().add(_matchWaitLimit);
 
+    var timeouts = 0;
     while (true) {
       Map<String, dynamic> res;
       try {
@@ -120,6 +135,17 @@ class ShopOrderService {
           if (amount != null) 'amount': amount,
           if (hint != null) 'payerHint': hint,
         }).timeout(_requestTimeout);
+      } on TimeoutException catch (e) {
+        // A slow server may still claim the order after the phone stopped
+        // waiting; then the phone would deliver to the payer and the order
+        // stay claimed with nobody serving it. Claiming again with the same
+        // receipt returns the same order, so it is asked once more.
+        if (timeouts++ == 0 && DateTime.now().isBefore(deadline)) {
+          _log.warn('Shop order check slow for $receipt; asking again');
+          continue;
+        }
+        _log.warn('Shop order check failed for $receipt: $e');
+        return null;
       } catch (e) {
         _log.warn('Shop order check failed for $receipt: $e');
         return null;

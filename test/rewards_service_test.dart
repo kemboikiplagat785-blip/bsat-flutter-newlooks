@@ -45,6 +45,7 @@ void main() {
     Duration ago = const Duration(minutes: 30),
     String? source,
     String? sender,
+    String? recipient,
   }) async {
     final at = now.subtract(ago);
     return (await h.db).insert('transactions', {
@@ -56,6 +57,7 @@ void main() {
       'timeStamp': at.millisecondsSinceEpoch,
       'source': source ?? 'JOHN DOE',
       'forwardingSenderDeviceName': sender ?? '',
+      'forwardingRecipientDeviceName': recipient,
     });
   }
 
@@ -181,6 +183,41 @@ void main() {
     expect(await service().settlePurchases(), 2);
     expect(await service().settlePurchases(), 0);
     expect(await service().balanceOf(bob), 2);
+  });
+
+  test('a sale this phone forwarded to a paired phone gives points here',
+      () async {
+    // This phone is the sender of its own forwarded job; the paired phone
+    // that dialed it is the recipient.
+    await sale(bob,
+        status: TransactionStatuses.forwardedConfirmed,
+        sender: 'Phone A',
+        recipient: 'Phone B');
+    // The same job on Phone B: sent by Phone A, counted there, not here.
+    await sale(bob, status: TransactionStatuses.done, sender: 'Phone A');
+
+    expect(await service().settlePurchases(), 1);
+    expect(await service().balanceOf(bob), 1);
+  });
+
+  test('reward SMS greet the customer and name the friend from My clients',
+      () async {
+    final named = RewardsService(
+      clock: () => now,
+      send: (number, message) async => sent.add((number, message)),
+      canDial: () async => true,
+      nameOf: (number) async => number == alice
+          ? 'HABIBA'
+          : number == bob
+              ? 'JOHN'
+              : null,
+    );
+    await named.handleCustomerText('0$bob', await named.codeFor(alice));
+    expect(sent.last.$2, startsWith('Hi John, code '));
+    await sale(bob, ago: const Duration(minutes: 20));
+    expect(await named.settleReferrals(), 1);
+    expect(sent.last.$1, alice);
+    expect(sent.last.$2, startsWith('Hi Habiba, your friend John (0'));
   });
 
   test('POINTS answers known customers only', () async {

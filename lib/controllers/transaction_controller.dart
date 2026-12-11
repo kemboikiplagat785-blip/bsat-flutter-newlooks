@@ -92,6 +92,7 @@ class TransactionController {
   static bool _splitRepeatPurchasesMerged = false;
 
   static final BsatLogger _forwardingLog = BsatLogger(tag: 'Forwarding');
+  static final BsatLogger _replyCheckLog = BsatLogger(tag: 'ReplyCheck');
 
   /// A final confirmation is given up once its job is this old: Phone A has
   /// long stopped waiting for it, or the phone is gone, renamed or unpaired.
@@ -3846,8 +3847,11 @@ class TransactionController {
               );
             }
 
-            await _sqliteService.updateTransactionUnlessSafaricomSuccess(
+            // Phone B may already have answered (a repeat purchase held for
+            // its fee comes back within a second): keep that answer.
+            await _sqliteService.markForwardingSubmittedUnlessAnswered(
               transactionId,
+              stableForwardingJobId,
               {
                 'status': TransactionStatuses.forwardedPending,
                 'forwardingRecipientDeviceName': stableRecipientDeviceName,
@@ -8377,6 +8381,18 @@ class TransactionController {
             ? await _findReplyFor(TransactionStatuses.paused, amount)
             : null);
     var message = '';
+    // A payment that showed only the number: the name saved in My clients.
+    if (!ClientService.hasName(firstName, lastName)) {
+      try {
+        final saved = await ClientService().savedNameOf(number);
+        if (saved != null) {
+          firstName = saved.firstName;
+          lastName = saved.lastName;
+        }
+      } catch (e) {
+        debugPrint('REPLY: saved name of 0$number not read: $e');
+      }
+    }
     if (reply != null) {
       // Rewards placeholders: refc? (the customer's code), pnts? (points).
       final template = await _fillRewardsPlaceholders(
@@ -8530,7 +8546,7 @@ class TransactionController {
   Future<String> transactionStatus(List response, {int? dialedNumber}) async {
     debugPrint("Response: ${response[0]}");
 
-    final String responseText =
+    final String fullReply =
         response.isNotEmpty ? response[0].toString() : '';
 
     // The reply quotes the USSD screen, so its text must not decide this one.
@@ -8544,20 +8560,40 @@ class TransactionController {
       return TransactionStatuses.paused;
     }
 
-    // Another customer's reply (a screen left from another session): this
-    // dial's outcome is unknown, as with no reply. Never a success, and the
-    // reply is kept, marked, so it is not read as this customer's.
+    // A screen naming several customers is Safaricom's notices for earlier
+    // sales shown together. Flagged, so such replies can be found in the logs.
+    final namedNumbers = mobileNumbersIn(fullReply);
+    if (namedNumbers.length > 1) {
+      _replyCheckLog.warn('Reply names ${namedNumbers.length} numbers', {
+        'dialed': dialedNumber == null ? null : '0$dialedNumber',
+        'named': namedNumbers.map((n) => '0$n').join(', '),
+      });
+    }
+
+    // Another customer's reply (a screen left from another session, or
+    // Safaricom's notices for earlier sales): this dial's outcome is unknown,
+    // as with no reply. Never a success, never retried by itself (it may have
+    // gone through: a retry would sell it twice), and the reply is kept,
+    // marked, so it is not read as this customer's. Nothing is dialed for the
+    // numbers it names.
     if (dialedNumber != null &&
-        replyIsForAnotherNumber(responseText, dialedNumber)) {
-      final named = mobileNumbersIn(responseText).map((n) => '0$n').join(', ');
+        replyIsForAnotherNumber(fullReply, dialedNumber)) {
+      final named = namedNumbers.map((n) => '0$n').join(', ');
       debugPrint('REPLY FOR ANOTHER NUMBER: dialed 0$dialedNumber, '
           'reply names $named; not used for this transaction');
       if (response.isNotEmpty) {
-        response[0] = 'No reply for this number (0$dialedNumber): the reply '
-            'received was for $named. $responseText';
+        response[0] = '$replyForOtherNumbersMark (0$dialedNumber): the reply '
+            'received was for $named. Not retried by itself: check this '
+            'number before retrying. $fullReply';
       }
       return TransactionStatuses.error;
     }
+
+    // Only the parts of the screen about this customer decide the result:
+    // the notices for other customers' earlier sales say nothing about it.
+    final String responseText = dialedNumber == null
+        ? fullReply
+        : replyPartsForNumber(fullReply, dialedNumber);
 
     // The operator says the customer's line is inactive. A broad custom code
     // (such as "Sorry") must not hide it.

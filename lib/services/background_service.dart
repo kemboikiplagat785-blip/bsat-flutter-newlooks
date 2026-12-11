@@ -15,6 +15,7 @@ import './incoming_sms_queue.dart';
 import './shop_order_service.dart';
 import './sms_sevice.dart';
 import './mpesa_service.dart';
+import './rewards_online.dart';
 import './rewards_service.dart';
 import './whatsapp_bot/sms_bot_service.dart';
 import './unprocessed_sms_retry.dart';
@@ -192,8 +193,13 @@ void onStart(ServiceInstance serviceInstance) async {
             log.warn('Shop order reporting failed: $e');
           }
           if (!paused) {
-            await transactionController.checkSkipped();
-            await transactionController.runScheduled();
+            // A failure here must not stop the rewards and alerts below.
+            try {
+              await transactionController.checkSkipped();
+              await transactionController.runScheduled();
+            } catch (e) {
+              log.warn('Skipped/scheduled check failed: $e');
+            }
 
             // Rewards: points for settled sales and referrals, expiry, and
             // free bundles that are due. Nothing while rewards are off.
@@ -202,6 +208,9 @@ void onStart(ServiceInstance serviceInstance) async {
             } catch (e) {
               log.warn('Rewards tick failed: $e');
             }
+            // Rewards on the shop page: balances up, customers' requests
+            // (free bundle, friend's code) down. Never throws.
+            await RewardsOnline().tick();
 
             // App alerts: accessibility, units, network and airtime checks
             // that are due (Settings → App Alert Notifications). Never throws.

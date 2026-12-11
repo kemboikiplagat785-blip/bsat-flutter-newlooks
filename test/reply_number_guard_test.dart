@@ -2,6 +2,7 @@
 // customer's transaction. Synthetic numbers only.
 import 'package:bsat/controllers/transaction_controller.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
+import 'package:bsat/services/sqlite_service.dart';
 import 'package:bsat/utils/constants.dart';
 import 'package:bsat/utils/transaction_execution_safety.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -61,12 +62,56 @@ void main() {
     });
   });
 
+  group('replyPartsForNumber', () {
+    const screen = 'Recommendation for 0722000111 submitted successfully. '
+        '---------- You have successfully recommended Sh55=1GB to 0712345678. '
+        '---------- Keep selling!!';
+
+    test("keeps this number's parts and those naming no number", () {
+      final parts = replyPartsForNumber(screen, 712345678);
+      expect(parts, contains('0712345678'));
+      expect(parts, contains('Keep selling'));
+      expect(parts, isNot(contains('0722000111')));
+    });
+
+    test('one part is returned as is', () {
+      const reply = 'Recommendation for 0722000111 submitted successfully';
+      expect(replyPartsForNumber(reply, 712345678), reply);
+    });
+  });
+
   group('transactionStatus', () {
     final h = Stage0Harness();
     setUpAll(Stage0Harness.setUpAllOnce);
     tearDownAll(Stage0Harness.tearDownAllOnce);
     setUp(() => h.setUp());
     tearDown(h.tearDown);
+
+    Future<int> insert(String reply) async =>
+        (await h.db).insert('transactions', {
+          'transactionId': 'RCPT${DateTime.now().microsecondsSinceEpoch}',
+          'amount': 55,
+          'number': 712345678,
+          'date': '2099-01-01',
+          'timeStamp': DateTime.now().millisecondsSinceEpoch,
+          'status': TransactionStatuses.error,
+          'canRetry': 0,
+          'ussdReply': reply,
+        });
+
+    test('a dial answered with other numbers is never retried by itself',
+        () async {
+      final marked = await insert('$replyForOtherNumbersMark (0712345678): '
+          'the reply received was for 0722000111. ...');
+      final plain = await insert('Error sending code: timeout');
+
+      final ids = (await SQLiteService().getAutomaticRetryCandidates(
+              isAutoRetrying: true, retryLimit: 6, today: '2099-01-01'))
+          .map((row) => row['id'])
+          .toSet();
+      expect(ids, isNot(contains(marked)));
+      expect(ids, contains(plain));
+    });
 
     TransactionController controller() => TransactionController(
           sharedPreferencesService: SharedPreferencesService(),
@@ -90,6 +135,35 @@ void main() {
         isTrue,
         reason: 'unknown outcome, like no reply',
       );
+    });
+
+    test("other customers' notices on the same screen do not decide it",
+        () async {
+      // Safaricom's screen: an earlier sale's notice, then this dial's own
+      // (failed) result.
+      final status = await controller().transactionStatus(
+        [
+          'Recommendation for 0722000111 submitted successfully. Keep '
+              'selling!! ---------- Recommendation failed. The customer '
+              '0712345678 has already been recommended.',
+          '',
+        ],
+        dialedNumber: 712345678,
+      );
+      expect(status, TransactionStatuses.secondAttempt,
+          reason: "another customer's success is not this one's");
+    });
+
+    test('a screen of only other notices is never a success', () async {
+      final response = [
+        'Recommendation for 0722000111 submitted successfully. ---------- '
+            'Recommendation for 0733000222 submitted successfully.',
+        '',
+      ];
+      final status = await controller()
+          .transactionStatus(response, dialedNumber: 712345678);
+      expect(status, TransactionStatuses.error);
+      expect(isReplyForOtherNumbers(response[0].toString()), isTrue);
     });
 
     test("this customer's success still counts", () async {

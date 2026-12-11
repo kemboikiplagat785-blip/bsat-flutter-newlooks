@@ -70,4 +70,28 @@ void main() {
     await TransactionController().recordClientPurchase('798765432', 'Ben C');
     expect(await purchases('0798765432'), 1);
   });
+
+  test('a payment showing only the number keeps the saved name', () async {
+    await ClientService().insertClient(Client(
+      firstName: 'HABIBA',
+      lastName: 'MWANGENE',
+      phoneNumber: '0711000222',
+      createdAt: DateTime.now(),
+    ));
+    await ClientService().insertClient(Client(
+      firstName: '',
+      lastName: '',
+      phoneNumber: '0711000222',
+      createdAt: DateTime.now(),
+    ));
+    final saved = await ClientService().savedNameOf(711000222);
+    expect(saved?.firstName, 'HABIBA');
+    expect(saved?.lastName, 'MWANGENE');
+  });
+
+  test('a number in the name place is not a name', () {
+    expect(ClientService.hasName('0711000222'), isFalse);
+    expect(ClientService.hasName('', ''), isFalse);
+    expect(ClientService.hasName('Ann', ''), isTrue);
+  });
 }

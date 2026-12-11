@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:bsat/controllers/transaction_controller.dart';
+import 'package:bsat/services/client_service.dart';
 import 'package:bsat/services/shared_preferences_service.dart';
 import 'package:bsat/services/sms_sevice.dart';
 import 'package:bsat/services/sqlite_service.dart';
@@ -110,6 +111,10 @@ class RewardsCustomer {
   final DateTime? lastEarnedAt;
 }
 
+/// Where the answer to a customer's rewards request goes: an SMS to them, or
+/// (for a request from the shop page) back to that page.
+typedef RewardsReply = Future<void> Function(int number, String message);
+
 /// The result of dialing a free bundle: the transaction row and its status.
 typedef RewardDial = ({int? transactionId, String? status});
 
@@ -121,6 +126,7 @@ class RewardsService {
     Future<RewardDial> Function(int number, int offerId)? dial,
     Future<bool> Function(int number, int offerId)? boughtToday,
     Future<bool> Function()? canDial,
+    Future<String?> Function(int number)? nameOf,
     Random? random,
   })  : _sqlite = sqlite ?? SQLiteService(),
         _clock = clock ?? DateTime.now,
@@ -128,6 +134,7 @@ class RewardsService {
         _dial = dial ?? _defaultDial,
         _boughtToday = boughtToday ?? _defaultBoughtToday,
         _canDial = canDial ?? _defaultCanDial,
+        _nameOf = nameOf ?? _defaultNameOf,
         _random = random ?? Random();
 
   final SQLiteService _sqlite;
@@ -136,12 +143,41 @@ class RewardsService {
   final Future<RewardDial> Function(int number, int offerId) _dial;
   final Future<bool> Function(int number, int offerId) _boughtToday;
   final Future<bool> Function() _canDial;
+  final Future<String?> Function(int number) _nameOf;
   final Random _random;
 
   static Future<void> _defaultSend(int number, String message) async {
     final result = await sendEvenInBackground('254$number', message,
         checkIfSimilar: false);
     if (result == 'Failed') debugPrint('REWARDS: SMS to 0$number failed');
+  }
+
+  /// The customer's first name as saved in My clients, if any.
+  static Future<String?> _defaultNameOf(int number) async =>
+      (await ClientService().savedNameOf(number))?.firstName;
+
+  Future<String?> _safeNameOf(int number) async {
+    try {
+      final name = (await _nameOf(number))?.trim();
+      return name == null || name.isEmpty ? null : _titleCase(name);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String _titleCase(String name) => name
+      .split(RegExp(r'\s+'))
+      .map((w) => w.isEmpty
+          ? w
+          : '${w[0].toUpperCase()}${w.substring(1).toLowerCase()}')
+      .join(' ');
+
+  /// Sends [message] to [number], greeting them by the name in My clients.
+  Future<void> _sendTo(int number, String message) async {
+    final name = await _safeNameOf(number);
+    if (name == null || message.isEmpty) return _send(number, message);
+    await _send(number,
+        'Hi $name, ${message[0].toLowerCase()}${message.substring(1)}');
   }
 
   static Future<RewardDial> _defaultDial(int number, int offerId) =>
@@ -488,7 +524,7 @@ class RewardsService {
     final balance = await balanceOf(number);
     final code = await codeFor(number);
     final need = s.redeemThreshold - balance;
-    await _send(
+    await _sendTo(
       number,
       need <= 0
           ? 'You have $balance points. Text REDEEM to get your free bundle. '
@@ -500,17 +536,23 @@ class RewardsService {
   }
 
   /// [referee] texted [code]: a referral, credited when they first buy.
-  Future<void> applyCode(int referee, String code, {RewardsSettings? s}) async {
+  Future<void> applyCode(
+    int referee,
+    String code, {
+    RewardsSettings? s,
+    RewardsReply? reply,
+  }) async {
+    final answer = reply ?? _sendTo;
     s ??= await settings();
     final db = await _db();
     final referrer = await numberOfCode(code);
     if (referrer == null) {
-      await _send(referee,
+      await answer(referee,
           'Code $code was not found. Check it with your friend and try again.');
       return;
     }
     if (referrer == referee) {
-      await _send(
+      await answer(
           referee,
           'That is your own code. Share it with friends: you earn '
           '${s.pointsPerReferral} points when they buy.');
@@ -520,7 +562,7 @@ class RewardsService {
         where: 'referee = ?', whereArgs: [referee], limit: 1);
     if (existing.isNotEmpty) {
       final same = existing.first['referrer'] == referrer;
-      await _send(
+      await answer(
           referee,
           same && existing.first['status'] == pending
               ? 'Code $code is already saved. Your friend earns points after '
@@ -546,7 +588,7 @@ class RewardsService {
         'createdAt': _now,
         'settledAt': _now,
       });
-      await _send(
+      await answer(
           referee,
           'Thank you! Friend codes are for new customers only, but you earn '
           '${s.pointsPerPurchase} point(s) on every purchase. Text POINTS for '
@@ -562,7 +604,7 @@ class RewardsService {
     final countToday = int.tryParse(today.first['n']?.toString() ?? '') ?? 0;
     if (countToday >= s.dailyReferralCap) {
       // Not saved: the customer may use it tomorrow.
-      await _send(
+      await answer(
           referee,
           'Code $code has been used enough times today. Please send it again '
           'tomorrow.');
@@ -580,7 +622,7 @@ class RewardsService {
       },
       conflictAlgorithm: ConflictAlgorithm.ignore,
     );
-    await _send(
+    await answer(
         referee,
         'Code $code saved. Your friend earns ${s.pointsPerReferral} points '
         'after your first purchase'
@@ -615,9 +657,14 @@ class RewardsService {
   /// Rows that are customers' own purchases on this phone: not dialed for a
   /// paired phone (it counts them), not free bundles, the owner's scheduled
   /// tasks or dial-pad codes.
+  ///
+  /// A job this phone forwarded carries this phone as its sender too, and
+  /// the paired phone as its recipient: it is this phone's sale. A job a
+  /// paired phone sent here has a sender and no recipient.
   static String _saleWhere(List<String> statuses) =>
       "status IN (${List.filled(statuses.length, '?').join(', ')}) "
-      "AND COALESCE(forwardingSenderDeviceName, '') = '' "
+      "AND (COALESCE(forwardingSenderDeviceName, '') = '' "
+      "OR COALESCE(forwardingRecipientDeviceName, '') != '') "
       "AND COALESCE(source, '') NOT IN ('reward', 'scheduled', 'manual')";
 
   /// Credits what is due (purchase points, referrals), drops expired points
@@ -712,9 +759,9 @@ class RewardsService {
       count++;
       final balance = await balanceOf(referrer, db: db);
       final need = s.redeemThreshold - balance;
-      await _send(
+      await _sendTo(
         referrer,
-        'Your friend ${_masked(referee)} bought a bundle: '
+        'Your friend ${await _friendLabel(referee)} bought a bundle: '
         '+${s.pointsPerReferral} points. You have $balance points. '
         '${need <= 0 ? 'Text REDEEM for your free bundle.' : '$need more for a free bundle.'}',
       );
@@ -727,6 +774,13 @@ class RewardsService {
       db.update(
           'referrals', {'status': status, 'note': note, 'settledAt': _now},
           where: 'id = ?', whereArgs: [id]);
+
+  /// A friend as their referrer sees them: the saved name and the masked
+  /// number (0712***678), or the masked number alone.
+  Future<String> _friendLabel(int number) async {
+    final name = await _safeNameOf(number);
+    return name == null ? _masked(number) : '$name (${_masked(number)})';
+  }
 
   static String _masked(int number) {
     final digits = '0$number';
@@ -779,7 +833,12 @@ class RewardsService {
   /// [number] texted REDEEM: their points pay for a free bundle, sent now,
   /// or after midnight when they already bought that bundle today (Safaricom
   /// would pay no commission on it).
-  Future<void> redeem(int number, {RewardsSettings? s}) async {
+  Future<void> redeem(
+    int number, {
+    RewardsSettings? s,
+    RewardsReply? reply,
+  }) async {
+    final answer = reply ?? _sendTo;
     s ??= await settings();
     final db = await _db();
     final offerId = s.rewardOfferId;
@@ -790,7 +849,7 @@ class RewardsService {
             .firstOrNull;
     if (offer == null || offer['enabled'] == 0) {
       if (await _isKnownCustomer(number)) {
-        await _send(
+        await answer(
             number,
             'Free bundles are not available right now. Your points are safe; '
             'please try again later.');
@@ -821,13 +880,13 @@ class RewardsService {
     });
 
     if (reserved == -1) {
-      await _send(number, 'Your free bundle is already on its way.');
+      await answer(number, 'Your free bundle is already on its way.');
       return;
     }
     if (reserved == null) {
       if (!await _isKnownCustomer(number)) return;
       final balance = await balanceOf(number);
-      await _send(
+      await answer(
           number,
           'You have $balance points. You need $threshold for a free bundle '
           '(${threshold - balance} more).');
@@ -838,13 +897,13 @@ class RewardsService {
       await db.update('rewardRedemptions',
           {'dueAt': _nextMidnight + const Duration(minutes: 5).inMilliseconds},
           where: 'id = ?', whereArgs: [reserved]);
-      await _send(
+      await answer(
           number,
           'You already got this bundle today, so your free one comes after '
           'midnight.');
       return;
     }
-    await _processRedemption(reserved, s);
+    await _processRedemption(reserved, s, reply: reply);
   }
 
   int get _nextMidnight {
@@ -876,7 +935,12 @@ class RewardsService {
   ];
 
   /// Dials free bundle [id] once. Returns whether it was given.
-  Future<bool> _processRedemption(int id, RewardsSettings s) async {
+  Future<bool> _processRedemption(
+    int id,
+    RewardsSettings s, {
+    RewardsReply? reply,
+  }) async {
+    final answer = reply ?? _sendTo;
     if (!await _canDial()) return false;
     final db = await _db();
     // Claimed first: the screen and the background service never dial the
@@ -914,7 +978,7 @@ class RewardsService {
         whereArgs: [id],
       );
       final balance = await balanceOf(number);
-      await _send(
+      await answer(
           number,
           'Enjoy your free bundle! Thank you for buying with us. You have '
           '$balance points left.');
@@ -936,7 +1000,7 @@ class RewardsService {
       return false;
     }
     await _refund(db, row, failed, 'Not sent after $attempts attempts');
-    await _send(
+    await answer(
         number,
         'Sorry, we could not send your free bundle. Your points are back; '
         'text REDEEM to try again later.');

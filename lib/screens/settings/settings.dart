@@ -1,6 +1,9 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:bsat/services/sqlite_service.dart';
+import 'package:bsat/utils/reply_number_audit.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:bsat/utils/logger.dart';
 import 'package:bsat/services/backend_service.dart';
@@ -446,6 +449,18 @@ class _SettingsPageState extends State<SettingsPage> {
             Divider(
                 height: 1, color: theme.dividerColor.withValues(alpha: 0.1)),
             ListTile(
+              title: const Text('Check replies naming other numbers',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: const Text(
+                  'Finds Safaricom replies that name other customers, and any '
+                  'of those numbers with no payment of their own'),
+              trailing: const Icon(CupertinoIcons.search,
+                  color: kIndigoColor, size: 20),
+              onTap: _handleReplyNumberAudit,
+            ),
+            Divider(
+                height: 1, color: theme.dividerColor.withValues(alpha: 0.1)),
+            ListTile(
               title: const Text('Send Logs to Developer',
                   style: TextStyle(fontWeight: FontWeight.w600)),
               trailing: const Icon(CupertinoIcons.paperplane,
@@ -761,6 +776,47 @@ class _SettingsPageState extends State<SettingsPage> {
     FocusScope.of(context).unfocus();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('$name updated')),
+    );
+  }
+
+  /// Lists transactions whose Safaricom reply names other customers, and
+  /// which of those numbers have no payment of their own.
+  Future<void> _handleReplyNumberAudit() async {
+    final rows = await SQLiteService().queryAll(
+      'transactions',
+      columns: [
+        'id',
+        'transactionId',
+        'number',
+        'amount',
+        'timeStamp',
+        'status',
+        'date',
+        'time',
+        'ussdReply',
+      ],
+    );
+    final report = auditReplyNumbers(rows).report();
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Replies naming other numbers'),
+        content: SingleChildScrollView(child: SelectableText(report)),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: report));
+              if (dialogContext.mounted) Navigator.pop(dialogContext);
+            },
+            child: const Text('Copy'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
     );
   }
 

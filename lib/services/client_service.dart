@@ -4,6 +4,29 @@ import 'sqlite_service.dart';
 class ClientService {
   final SQLiteService _sqliteService = SQLiteService();
 
+  /// Whether [firstName]/[lastName] is a person's name: it has letters and
+  /// is not a phone number put in the name's place.
+  static bool hasName(String? firstName, [String? lastName]) {
+    final name = '${firstName ?? ''} ${lastName ?? ''}'.trim();
+    return RegExp(r'[A-Za-z]').hasMatch(name) &&
+        !RegExp(r'\d{6,}').hasMatch(name);
+  }
+
+  /// The name saved in My clients for [number], split as first and last;
+  /// null when the client is not saved or has no name.
+  Future<({String firstName, String lastName})?> savedNameOf(
+      int number) async {
+    if (number <= 0) return null;
+    final client = await getClientByPhone('$number');
+    if (client == null || !hasName(client.firstName, client.lastName)) {
+      return null;
+    }
+    return (
+      firstName: client.firstName.trim(),
+      lastName: client.lastName.trim(),
+    );
+  }
+
   // Ensure new inserts never carry an external ID into SQLite AUTOINCREMENT rows.
   Client _prepareClientForInsert(Client client) {
     return client.copyWith(
@@ -29,9 +52,11 @@ class ClientService {
         "existing client: $existingClient, new client: ${preparedClient.toMap()}");
 
     if (existingClient != null) {
-      // Update name if it has changed
-      if (existingClient.firstName != preparedClient.firstName ||
-          existingClient.lastName != preparedClient.lastName) {
+      // Update name if it has changed. A payment that shows only the number
+      // (no name) never erases the name already saved.
+      if (hasName(preparedClient.firstName, preparedClient.lastName) &&
+          (existingClient.firstName != preparedClient.firstName ||
+              existingClient.lastName != preparedClient.lastName)) {
         final updatedClient = existingClient.copyWith(
           firstName: preparedClient.firstName,
           lastName: preparedClient.lastName,

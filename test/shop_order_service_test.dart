@@ -1,6 +1,8 @@
+import 'package:bsat/services/backend_service.dart';
 import 'package:bsat/services/shop_order_service.dart';
 import 'package:bsat/services/sms_sevice.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 // Synthetic M-PESA messages (formats as in the other tests).
 const _plain = 'SJK1ABC234 Confirmed. You have received Ksh50.00 from '
@@ -113,4 +115,68 @@ void main() {
       );
     });
   });
+
+  group('server trouble', () {
+    setUp(() => SharedPreferences.setMockInitialValues({}));
+
+    test('a claim that timed out is asked again and still delivers the order',
+        () async {
+      await ShopOrderService.rememberShopEnabled(true);
+      final backend = _FakeBackend(slowClaims: 1);
+      final match = await ShopOrderService(backend: backend)
+          .matchIncoming(_plain, 'SJK1ABC234');
+      expect(backend.claims, 2);
+      expect(match?.order.recipient, '0798765432');
+    });
+
+    test('an unreachable server is not asked again for every payment',
+        () async {
+      final backend = _FakeBackend(configFails: true);
+      final service = ShopOrderService(backend: backend);
+      await service.shopPaymentsEnabled();
+      await service.shopPaymentsEnabled();
+      expect(backend.configChecks, 1);
+    });
+  });
+}
+
+class _FakeBackend extends BackendService {
+  _FakeBackend({this.slowClaims = 0, this.configFails = false});
+
+  final int slowClaims;
+  final bool configFails;
+  int claims = 0;
+  int configChecks = 0;
+
+  @override
+  Future<Map<String, dynamic>> get(String endpoint) async {
+    configChecks++;
+    return configFails
+        ? {'success': false, 'message': 'offline'}
+        : {
+            'success': true,
+            'data': {'configured': true, 'enabled': true},
+          };
+  }
+
+  @override
+  Future<Map<String, dynamic>> post(String endpoint,
+      {Map<String, dynamic>? body}) async {
+    if (endpoint.contains('shop/claim')) {
+      if (claims++ < slowClaims) {
+        await Future<void>.delayed(const Duration(seconds: 9));
+      }
+      return {
+        'success': true,
+        'data': {
+          'order': {
+            'id': 'order-1',
+            'recipientPhone': '0798765432',
+            'payerPhone': '0712345678',
+          },
+        },
+      };
+    }
+    return {'success': true};
+  }
 }

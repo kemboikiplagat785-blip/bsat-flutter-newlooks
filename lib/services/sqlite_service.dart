@@ -9,6 +9,8 @@ import 'package:bsat/utils/forwarding_identifiers.dart';
 import 'package:bsat/utils/forwarding_delivery_retry.dart';
 import 'package:bsat/utils/safaricom_retry_failure.dart';
 import 'package:bsat/utils/transaction_categories.dart';
+import 'package:bsat/utils/transaction_execution_safety.dart'
+    show replyForOtherNumbersMark;
 import 'package:bsat/utils/transaction_reply.dart';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
@@ -2799,6 +2801,10 @@ class SQLiteService {
         OR
         (status = ? AND date = ? AND canRetry < ?
           AND COALESCE(retryState, 'ready') = 'ready'))
+        -- Safaricom answered with other customers' notices: this dial may
+        -- have gone through, and a retry would sell it twice. Only the user
+        -- retries it, or Safaricom's SMS settles it.
+        AND COALESCE(ussdReply, '') NOT LIKE ?
         -- An alternative this device ran for another device is retried
         -- with its alternative code by the alternative job, never here.
         AND NOT EXISTS (
@@ -2818,6 +2824,7 @@ class SQLiteService {
         TransactionStatuses.timedOut,
         today,
         retryLimit,
+        '%$replyForOtherNumbersMark (%',
         maxSafaricomFailureRetries,
         DateTime.now().millisecondsSinceEpoch -
             safaricomFailureRetryGap.inMilliseconds,
@@ -3473,6 +3480,42 @@ class SQLiteService {
         TransactionStatuses.pataTwice,
         TransactionStatuses.forwardedPending,
         TransactionStatuses.forwardedConfirmed,
+      ],
+    );
+  }
+
+  /// Records that a forwarded job was handed to the paired phone, unless the
+  /// paired phone already answered it. Phone B can confirm a job (a repeat
+  /// purchase held for its fee, an unavailable offer, Okoa) before the
+  /// submission returns here; that answer must not be overwritten, or the
+  /// fee payment no longer finds the held purchase.
+  Future<int> markForwardingSubmittedUnlessAnswered(
+    int transactionId,
+    String forwardingJobId,
+    Map<String, dynamic> values,
+  ) async {
+    final db = await database;
+    return db.update(
+      'transactions',
+      values,
+      where: '''
+        id = ?
+        AND forwardingJobId = ?
+        AND COALESCE(awaitingTopUp, 0) = 0
+        AND status NOT IN (?, ?, ?, ?, ?, ?, ?, ?)
+        AND COALESCE(retryState, 'ready') != 'dispatching'
+      ''',
+      whereArgs: [
+        transactionId,
+        forwardingJobId,
+        TransactionStatuses.successfulPending,
+        TransactionStatuses.doneConfirmed,
+        TransactionStatuses.pataTwice,
+        TransactionStatuses.forwardedPending,
+        TransactionStatuses.forwardedConfirmed,
+        TransactionStatuses.secondAttempt,
+        TransactionStatuses.unavailableOffer,
+        TransactionStatuses.hasOkoa,
       ],
     );
   }

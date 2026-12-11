@@ -795,5 +795,13 @@ module.exports = (db, JWT_SECRET, options = {}) => {
     if (e.code !== 'MODULE_NOT_FOUND' || !String(e.message).includes('../sms')) throw e;
   }
 
+  // Online customer rewards on the shop page (server/rewards, uploaded next to this folder).
+  // Skipped if the rewards folder is not on the server.
+  try {
+    require('../rewards')(db, router, { auth, throttled, normalizePhone, userByLink });
+  } catch (e) {
+    if (e.code !== 'MODULE_NOT_FOUND' || !String(e.message).includes('../rewards')) throw e;
+  }
+
   return router;
 };

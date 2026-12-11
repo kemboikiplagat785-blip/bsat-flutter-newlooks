@@ -219,6 +219,48 @@
   .care a:hover { background: rgba(255,255,255,.2); }
   @media (max-width: 420px) { .care { flex-wrap: wrap; } .care a { width: 100%; text-align: center; } }
 
+  /* Rewards */
+  .rewards {
+    margin-top: 30px; padding: 18px 16px 16px; border-radius: 24px; position: relative; overflow: hidden;
+    background: radial-gradient(120% 120% at 100% 0%, rgba(245,158,11,.28), transparent 55%),
+      linear-gradient(160deg, #221a33, #15122a);
+    border: 1px solid rgba(245,158,11,.32);
+  }
+  .rewards-head { display: flex; align-items: center; gap: 12px; }
+  .rewards-icon { flex: 0 0 auto; width: 46px; height: 46px; border-radius: 15px; display: grid; place-items: center; font-size: 22px;
+    background: linear-gradient(135deg, #fbbf24, #d97706); box-shadow: 0 8px 20px rgba(245,158,11,.4); }
+  .rewards-head b { display: block; font-size: 17px; }
+  .rewards-head span { font-size: 13px; color: #e6dcc8; line-height: 1.4; }
+  .rewards-safe { margin-top: 12px; font-size: 12.5px; color: #d6d1ee; background: rgba(0,0,0,.22); border: 1px solid var(--line);
+    padding: 9px 12px; border-radius: 12px; line-height: 1.45; }
+  .rewards form { display: flex; gap: 8px; margin-top: 14px; }
+  .rewards form input { flex: 1; min-width: 0; }
+  .btn-sm { flex: 0 0 auto; cursor: pointer; border: 0; font: inherit; font-weight: 800; font-size: 14px; color: #1c1205;
+    background: linear-gradient(135deg, #fbbf24, #f59e0b); padding: 0 16px; border-radius: 14px; min-height: 50px; }
+  .btn-sm:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-sm.ghost { background: rgba(255,255,255,.1); color: var(--text); border: 1px solid rgba(255,255,255,.2); }
+  .me { margin-top: 14px; padding: 16px; border-radius: 18px; background: rgba(0,0,0,.28); border: 1px solid var(--line); animation: rise .3s ease both; }
+  .pts { display: flex; align-items: baseline; gap: 8px; }
+  .pts b { font-size: 34px; font-weight: 900; color: #fbbf24; text-shadow: 0 0 22px rgba(245,158,11,.4); }
+  .pts span { color: var(--muted); font-weight: 700; }
+  .bar { height: 10px; border-radius: 10px; background: rgba(255,255,255,.08); margin: 10px 0 6px; overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #f59e0b, #22c55e); transition: width .6s ease; }
+  .me .small { font-size: 13px; color: #d6d1ee; line-height: 1.45; }
+  .code-row { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 12px; border-radius: 14px; background: rgba(139,123,255,.12); border: 1px dashed rgba(139,123,255,.5); }
+  .code-row .code { font-size: 22px; font-weight: 900; letter-spacing: .08em; }
+  .code-row .small { flex: 1; min-width: 0; }
+  .me .pay { margin-top: 14px; }
+  .me .notice { margin: 12px 0 0; }
+  .friend { margin-top: 14px; }
+  .friend summary { cursor: pointer; font-size: 13.5px; font-weight: 700; color: #c4b5fd; }
+  input.code-in { text-transform: uppercase; }
+  input[type="text"] {
+    width: 100%; font: inherit; font-size: 18px; font-weight: 700; letter-spacing: .04em;
+    color: var(--text); background: var(--bg); border: 1.5px solid var(--line);
+    padding: 14px 16px; border-radius: 14px; outline: none;
+  }
+  input[type="text"]:focus { border-color: var(--violet); box-shadow: 0 0 0 4px rgba(139,123,255,.15); }
+
   footer { margin-top: 34px; text-align: center; font-size: 12px; color: var(--muted); opacity: .8; }
   footer b { background: linear-gradient(90deg, #4ade80, #a78bfa); -webkit-background-clip: text; background-clip: text; color: transparent; }
 
@@ -317,6 +359,39 @@
     </div>
   </main>
 
+
+  <section class="rewards" id="rewards" hidden>
+    <div class="rewards-head">
+      <div class="rewards-icon" aria-hidden="true">🎁</div>
+      <div><b>Rewards</b><span id="rwIntro"></span></div>
+    </div>
+    <div class="rewards-safe">🔒 Check your points, get your free bundle and use a friend’s code right here, online. No SMS to send.</div>
+    <form id="rwForm" novalidate>
+      <input type="tel" id="rwPhone" inputmode="tel" autocomplete="tel" placeholder="Your number 07XX XXX XXX" aria-label="Your Safaricom number" />
+      <button class="btn-sm" id="rwCheck" type="submit">My points</button>
+    </form>
+    <div class="hint" id="rwHint"></div>
+    <div class="me" id="rwMe" hidden>
+      <div class="pts"><b id="rwPoints">0</b><span>points</span></div>
+      <div class="bar"><i id="rwBar" style="width:0%"></i></div>
+      <div class="small" id="rwNeed"></div>
+      <div class="code-row" id="rwCodeRow" hidden>
+        <div class="code" id="rwCode"></div>
+        <div class="small" id="rwCodeText"></div>
+        <button class="btn-sm ghost" id="rwShare" type="button">Share</button>
+      </div>
+      <div class="notice" id="rwNotice"></div>
+      <button class="pay" id="rwRedeem" type="button" hidden>Get my free bundle</button>
+      <details class="friend" id="rwFriend">
+        <summary>New here? Enter a friend’s code</summary>
+        <form id="rwCodeForm" novalidate style="display:flex;gap:8px;margin-top:10px">
+          <input type="text" class="code-in" id="rwCodeIn" placeholder="BS4821" maxlength="8" autocomplete="off" aria-label="Friend's code" />
+          <button class="btn-sm" type="submit">Save</button>
+        </form>
+      </details>
+    </div>
+  </section>
+
   <section class="how">
     <div class="section-title">How it works</div>
     <div class="steps">
@@ -362,6 +437,13 @@
     <span>M-Pesa number that pays</span>
     <input type="tel" id="payer" inputmode="tel" placeholder="07XX XXX XXX" />
     <div class="hint" id="payerHint">The M-Pesa prompt goes to this number.</div>
+  </label>
+
+
+  <label class="field" id="friendField" hidden>
+    <span>Friend’s code (optional)</span>
+    <input type="text" class="code-in" id="friendCode" placeholder="BS4821" maxlength="8" autocomplete="off" />
+    <div class="hint">New customer? Your friend earns points when you buy.</div>
   </label>
 
   <button class="pay" id="payBtn" type="submit" disabled>Pay with M-Pesa</button>
@@ -645,8 +727,20 @@
     const btn = $('payBtn');
     const label = btn.textContent;
     btn.disabled = true;
-    btn.innerHTML = '<span class="spinner"></span>Sending M-Pesa prompt…';
     setNotice('', '');
+    // A friend's code goes with the number that gets the bundle (the new customer).
+    const friend = rewards ? $('friendCode').value.trim() : '';
+    if (friend) {
+      btn.innerHTML = '<span class="spinner"></span>Saving your friend’s code…';
+      const j = await sendFriendCode(phone, friend);
+      if (!j.ok) {
+        setNotice('err', `${j.message || 'That code could not be saved.'} Clear the code to buy without it.`);
+        btn.textContent = label;
+        validate();
+        return;
+      }
+    }
+    btn.innerHTML = '<span class="spinner"></span>Sending M-Pesa prompt…';
     try {
       // POST /api/sitelink/purchase starts a Daraja STK push to `mpesaNumber`
       // (server/mpesa); once paid, the agent's phone delivers to `phone`.
@@ -706,6 +800,179 @@
     validate();
   }
 
+
+  // --- Rewards ----------------------------------------------------------------
+  // The agent's phones keep the points; the server shows a copy and passes the
+  // customer's requests (free bundle, friend's code) to them.
+  let rewards = null; // the shop's settings, once known
+  const RW_PHONE_KEY = 'bsat_rewards_phone';
+
+  function rwNotice(kind, text) {
+    const n = $('rwNotice');
+    n.className = 'notice' + (text ? ` show ${kind}` : '');
+    n.textContent = text || '';
+  }
+
+  async function loadRewards() {
+    if (!username) return;
+    try {
+      const r = await fetch(`${API}/api/sitelink/rewards/${encodeURIComponent(username)}`);
+      if (!r.ok) return;
+      const j = await r.json();
+      if (!j.enabled) return;
+      rewards = j;
+      const gift = j.offerName ? `a free ${j.offerName}` : 'a free bundle';
+      $('rwIntro').textContent = `Earn ${j.pointsPerPurchase} point${j.pointsPerPurchase === 1 ? '' : 's'} on every purchase and ${j.pointsPerReferral} for every friend you bring. ${j.redeemThreshold} points = ${gift}.`;
+      $('rewards').hidden = false;
+      $('friendField').hidden = false;
+      const saved = localStorage.getItem(RW_PHONE_KEY);
+      if (saved) { $('rwPhone').value = saved; checkPoints(); }
+    } catch {}
+  }
+
+  function showMe(j) {
+    const c = j.customer;
+    const t = j.redeemThreshold;
+    $('rwMe').hidden = false;
+    $('rwPoints').textContent = c.points;
+    $('rwBar').style.width = `${Math.min(100, Math.round((Math.max(0, c.points) / t) * 100))}%`;
+    $('rwNeed').textContent = !c.known
+      ? 'No points yet. Buy a bundle with this number and your points start counting.'
+      : c.need > 0
+        ? `${c.need} more point${c.need === 1 ? '' : 's'} for your free bundle.`
+        : 'You have enough points for a free bundle! 🎉';
+    $('rwCodeRow').hidden = !c.code;
+    if (c.code) {
+      $('rwCode').textContent = c.code;
+      $('rwCodeText').textContent = `Your code. Friends who use it earn you ${j.pointsPerReferral} points.`;
+    }
+    $('rwRedeem').hidden = !(c.known && c.need === 0);
+    $('rwRedeem').disabled = false;
+    $('rwRedeem').textContent = j.offerName ? `Get my free ${j.offerName}` : 'Get my free bundle';
+    rwNotice('', '');
+    const req = j.request;
+    if (req) showRequest(req);
+  }
+
+  function showRequest(req) {
+    const what = req.kind === 'redeem' ? 'Free bundle' : 'Friend’s code';
+    if (req.status === 'pending' || req.status === 'claimed') {
+      rwNotice('ok', `${what}: being processed… this takes up to a minute.`);
+      if (req.kind === 'redeem') { $('rwRedeem').hidden = false; $('rwRedeem').disabled = true; $('rwRedeem').innerHTML = '<span class="spinner"></span>Sending your free bundle…'; }
+      followRequest(req.id);
+    } else {
+      rwNotice(req.status === 'failed' ? 'err' : 'ok', req.message || (req.status === 'done' ? `${what}: done ✓` : `${what}: not done.`));
+    }
+  }
+
+  let following = null;
+  async function followRequest(id) {
+    if (following === id) return;
+    following = id;
+    const deadline = Date.now() + 3 * 60000;
+    while (following === id && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 4000));
+      try {
+        const r = await fetch(`${API}/api/sitelink/rewards/request/${encodeURIComponent(id)}`);
+        if (!r.ok) continue;
+        const { request } = await r.json();
+        if (request && request.status !== 'pending' && request.status !== 'claimed') {
+          following = null;
+          await checkPoints(true);
+          rwNotice(request.status === 'failed' ? 'err' : 'ok', request.message || 'Done ✓');
+          return;
+        }
+      } catch {}
+    }
+    if (following === id) {
+      following = null;
+      rwNotice('ok', 'Still being processed. Check back in a few minutes; your points are safe.');
+    }
+  }
+
+  async function checkPoints(quiet) {
+    const phone = normalizePhone($('rwPhone').value);
+    if (!phone) {
+      $('rwHint').className = 'hint err';
+      $('rwHint').textContent = 'Enter a valid Safaricom number, e.g. 0712 345 678.';
+      return;
+    }
+    $('rwHint').className = 'hint';
+    $('rwHint').textContent = '';
+    const btn = $('rwCheck');
+    if (!quiet) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>'; }
+    try {
+      const r = await fetch(`${API}/api/sitelink/rewards/${encodeURIComponent(username)}?phone=${encodeURIComponent(phone)}`);
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.success) {
+        $('rwHint').className = 'hint err';
+        $('rwHint').textContent = j.message || 'Could not load your points. Please try again.';
+      } else if (!j.enabled) {
+        $('rewards').hidden = true;
+      } else {
+        localStorage.setItem(RW_PHONE_KEY, '0' + phone.slice(3));
+        showMe(j);
+      }
+    } catch {
+      $('rwHint').className = 'hint err';
+      $('rwHint').textContent = 'Network error. Check your connection and try again.';
+    }
+    btn.disabled = false;
+    btn.textContent = 'My points';
+  }
+
+  async function rewardsPost(path, body) {
+    const r = await fetch(`${API}/api/sitelink/rewards/${encodeURIComponent(username)}/${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const j = await r.json().catch(() => ({}));
+    return { ok: r.ok && j.success, ...j };
+  }
+
+  async function redeem() {
+    const phone = normalizePhone($('rwPhone').value);
+    if (!phone) return;
+    const btn = $('rwRedeem');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span>Asking the shop…';
+    try {
+      const j = await rewardsPost('redeem', { phone });
+      if (j.ok && j.request) { showRequest(j.request); return; }
+      rwNotice('err', j.message || 'Could not ask for your free bundle. Please try again.');
+    } catch {
+      rwNotice('err', 'Network error. Check your connection and try again.');
+    }
+    btn.disabled = false;
+    btn.textContent = 'Get my free bundle';
+  }
+
+  function cleanCode(v) {
+    const m = String(v || '').trim().match(/^BS\s?-?(\d{4,5})$/i);
+    return m ? `BS${m[1]}` : null;
+  }
+
+  async function sendFriendCode(phone, raw) {
+    const code = cleanCode(raw);
+    if (!code) return { ok: false, message: 'Enter the code as your friend got it, e.g. BS4821.' };
+    try {
+      return await rewardsPost('code', { phone, code });
+    } catch {
+      return { ok: false, message: 'Network error. Check your connection and try again.' };
+    }
+  }
+
+  async function shareCode() {
+    const code = $('rwCode').textContent;
+    const link = location.origin + location.pathname;
+    const text = `Buy cheap Safaricom bundles here: ${link} . New customer? Use my code ${code}.`;
+    try {
+      if (navigator.share) { await navigator.share({ text }); return; }
+    } catch { return; }
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+  }
+
   // --- Events --------------------------------------------------------------
   $('tabs').addEventListener('click', (e) => {
     const t = e.target.closest('[data-tab]');
@@ -728,8 +995,21 @@
   $('backdrop').addEventListener('click', closeSheet);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
 
+  $('rwForm').addEventListener('submit', (e) => { e.preventDefault(); checkPoints(); });
+  $('rwRedeem').addEventListener('click', redeem);
+  $('rwShare').addEventListener('click', shareCode);
+  $('rwCodeForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const phone = normalizePhone($('rwPhone').value);
+    if (!phone) return;
+    const j = await sendFriendCode(phone, $('rwCodeIn').value);
+    if (j.ok && j.request) { $('rwCodeIn').value = ''; showRequest(j.request); }
+    else rwNotice('err', j.message || 'That code could not be saved.');
+  });
+
   load();
   loadCare();
+  loadRewards();
 })();
 </script>
 </body>
