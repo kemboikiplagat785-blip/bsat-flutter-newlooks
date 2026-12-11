@@ -8448,10 +8448,26 @@ class TransactionController {
         debugPrint('REPLY: saved name of 0$number not read: $e');
       }
     }
+    // The customer's rewards code is told once ever: a reply that claims it
+    // and is then not sent gives it back.
+    int? codeClaim;
+    Future<void> giveBackCode() async {
+      final at = codeClaim;
+      if (at == null) return;
+      codeClaim = null;
+      try {
+        await RewardsService().unclaimCodeShare(number, at);
+      } catch (e) {
+        debugPrint('REWARDS: code share not given back: $e');
+      }
+    }
+
     if (reply != null) {
       // Rewards placeholders: refc? (the customer's code), pnts? (points).
-      final template = await _fillRewardsPlaceholders(
+      final filled = await _fillRewardsPlaceholders(
           reply['reply']?.toString() ?? '', number);
+      codeClaim = filled.claimedAt;
+      final template = filled.text;
       message = fillReplyTemplate(
         template,
         number: number,
@@ -8464,7 +8480,7 @@ class TransactionController {
       );
     }
 
-    if (message.trim().isEmpty) return;
+    if (message.trim().isEmpty) return giveBackCode();
 
     final viaWhatsapp =
         int.tryParse(reply?['dialSim']?.toString() ?? '') == kReplyViaWhatsapp;
@@ -8475,12 +8491,18 @@ class TransactionController {
     final key = transactionKey?.trim() ?? '';
     if (key.isNotEmpty && key != '00' && key != 'null') {
       final replyKey = '$key|$transactionStatus|$number';
-      if (!await _sqliteService.claimCustomerReply(replyKey)) return;
-      message = await _withRewardsShareLine(message, transactionStatus, number);
+      if (!await _sqliteService.claimCustomerReply(replyKey)) {
+        return giveBackCode();
+      }
+      final shared =
+          await _withRewardsShareLine(message, transactionStatus, number);
+      message = shared.message;
+      codeClaim ??= shared.claimedAt;
       final result =
           await _sendCustomerReply(number, message, viaWhatsapp: viaWhatsapp);
       if (result == 'Failed') {
         await _sqliteService.releaseCustomerReply(replyKey);
+        await giveBackCode();
       } else {
         _reportReplyToAdmin(
             transactionStatus, number, amount, '$firstName $lastName', message);
@@ -8500,12 +8522,17 @@ class TransactionController {
           .subtract(_untrackedReplyDedupeWindow)
           .millisecondsSinceEpoch,
     );
-    if (similar.isNotEmpty) return;
+    if (similar.isNotEmpty) return giveBackCode();
 
-    message = await _withRewardsShareLine(message, transactionStatus, number);
+    final shared =
+        await _withRewardsShareLine(message, transactionStatus, number);
+    message = shared.message;
+    codeClaim ??= shared.claimedAt;
     final result =
         await _sendCustomerReply(number, message, viaWhatsapp: viaWhatsapp);
-    if (result != 'Failed') {
+    if (result == 'Failed') {
+      await giveBackCode();
+    } else {
       _reportReplyToAdmin(
           transactionStatus, number, amount, '$firstName $lastName', message);
     }
@@ -8520,28 +8547,40 @@ class TransactionController {
     TransactionStatuses.pataMore,
   };
 
-  Future<String> _fillRewardsPlaceholders(String template, int number) async {
+  Future<({String text, int? claimedAt})> _fillRewardsPlaceholders(
+      String template, int number) async {
     try {
       return await RewardsService().fillPlaceholders(template, number);
     } catch (e) {
       debugPrint('REWARDS: placeholders not filled: $e');
-      return template.replaceAll('refc?', '').replaceAll('pnts?', '');
+      return (
+        text: RewardsService.withoutCodeSentences(template)
+            .replaceAll('pnts?', ''),
+        claimedAt: null,
+      );
     }
   }
 
   /// [message] with the customer's rewards code added (Rewards → Share code
-  /// in replies), at most once a week, unless the reply already shows it.
-  Future<String> _withRewardsShareLine(
+  /// in replies), once ever, unless the reply already shows it; with the
+  /// claim's time when it was added.
+  Future<({String message, int? claimedAt})> _withRewardsShareLine(
       String message, String status, int number) async {
-    if (!_rewardsShareStatuses.contains(status)) return message;
+    if (!_rewardsShareStatuses.contains(status)) {
+      return (message: message, claimedAt: null);
+    }
     try {
       final code = await RewardsService().codeIfEnabled(number);
-      if (code != null && message.contains(code)) return message;
-      final line = await RewardsService().shareLineFor(number);
-      return line == null ? message : '$message\n$line';
+      if (code != null && message.contains(code)) {
+        return (message: message, claimedAt: null);
+      }
+      final share = await RewardsService().shareLineFor(number);
+      return share == null
+          ? (message: message, claimedAt: null)
+          : (message: '$message\n${share.line}', claimedAt: share.claimedAt);
     } catch (e) {
       debugPrint('REWARDS: share line not added: $e');
-      return message;
+      return (message: message, claimedAt: null);
     }
   }
 

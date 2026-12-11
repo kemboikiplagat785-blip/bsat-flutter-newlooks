@@ -68,5 +68,5 @@ final Map<int, List<String>> kReplyTemplates = {
 /// Fit any trigger condition.
 const List<String> kGeneralReplyTemplates = [
   'grti? fnam?, thank you for buying with us. For help call or WhatsApp us on this number.',
-  'Thank you fnam?! Your rewards code is refc?. Ask a friend to SMS it to this number when they first buy, and you earn points. You have pnts? points.',
+  'Thank you fnam?! Your rewards code is refc?: ask a friend to SMS it to this number when they first buy, and you earn points. You have pnts? points.',
 ];

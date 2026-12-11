@@ -219,10 +219,11 @@ class RewardsSync {
         final code = item[1]?.toString().toUpperCase() ?? '';
         if (number == null || RewardsService.codeIn(code) != code) continue;
         // Kept when the customer has a code here, or another customer has
-        // this one: the number and the code are each unique.
+        // this one: the number and the code are each unique. The phone that
+        // made it tells the customer, so this one never texts it again.
         final id = await txn.insert(
           'rewardCodes',
-          {'number': number, 'code': code, 'createdAt': now},
+          {'number': number, 'code': code, 'createdAt': now, 'sharedAt': now},
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );
         if (id > 0) added++;

@@ -1688,8 +1688,10 @@ class _RewardsSettingsPageState extends State<RewardsSettingsPage> {
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Share the code in replies'),
                     subtitle: const Text(
-                        'Adds the customer\'s code to their Successful reply, '
-                        'at most once a week.'),
+                        'Adds the customer\'s code to their first Successful '
+                        'reply, once only. After that they get it by texting '
+                        'POINTS or on your shop page, so your line never '
+                        'repeats it.'),
                     value: s.shareInReplies,
                     onChanged: (v) => setState(
                         () => _settings = s.copyWith(shareInReplies: v)),
@@ -1704,7 +1706,8 @@ class _RewardsSettingsPageState extends State<RewardsSettingsPage> {
                       '•  POINTS, for their balance and code\n'
                       '•  REDEEM, for the free bundle\n\n'
                       'In Replies, refc? is the customer\'s code and pnts? '
-                      'their points.\n\n'
+                      'their points. The code is sent once per customer: in '
+                      'later replies the sentence with refc? is left out.\n\n'
                       'Phones paired over LAN share points and codes every '
                       'few minutes, so a customer has one balance. Use the '
                       'same settings on each of them.\n\n'

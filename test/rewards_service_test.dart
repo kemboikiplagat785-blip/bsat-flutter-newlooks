@@ -310,18 +310,47 @@ void main() {
     expect(await service().expirePoints(), 0);
   });
 
-  test('the share line is added at most once a week', () async {
+  test('the share line is added once ever, never again', () async {
     final first = await service().shareLineFor(bob);
-    expect(first, contains(await service().codeFor(bob)));
+    expect(first!.line, contains(await service().codeFor(bob)));
     expect(await service().shareLineFor(bob), isNull);
-    now = now.add(const Duration(days: 8));
+    now = now.add(const Duration(days: 400));
+    expect(await service().shareLineFor(bob), isNull);
+  });
+
+  test('a code share whose reply failed is given back', () async {
+    final first = await service().shareLineFor(bob);
+    await service().unclaimCodeShare(bob, first!.claimedAt);
+    expect(await service().codeWasShared(bob), isFalse);
     expect(await service().shareLineFor(bob), isNotNull);
   });
 
-  test('reply placeholders show the code and points', () async {
+  test('reply placeholders: the code the first time, then never', () async {
     await service().adjust(bob, 7);
-    final text = await service().fillPlaceholders('Code refc?, pnts? pts', bob);
-    expect(text, 'Code ${await service().codeFor(bob)}, 7 pts');
+    final first = await service().fillPlaceholders('Code refc?, pnts? pts', bob);
+    expect(first.text, 'Code ${await service().codeFor(bob)}, 7 pts');
+    expect(first.claimedAt, isNotNull);
+
+    const template = 'grti? fnam?, your Ksh amnt? bundle has been sent. '
+        'Share your code refc? with a friend: when they buy, you earn '
+        'points. You have pnts? points.';
+    final later = await service().fillPlaceholders(template, bob);
+    expect(later.text,
+        'grti? fnam?, your Ksh amnt? bundle has been sent. You have 7 points.');
+    expect(later.claimedAt, isNull);
+    expect(await service().shareLineFor(bob), isNull,
+        reason: 'the placeholder already told them');
+  });
+
+  test('sentences with refc? are left out, the rest kept', () {
+    String w(String t) => RewardsService.withoutCodeSentences(t);
+    expect(
+        w('Thank you fnam?! Your rewards code is refc?: ask a friend. '
+            'You have pnts? points.'),
+        'Thank you fnam?! You have pnts? points.');
+    expect(w('grti? fnam?, sent.\nShare code refc? now!\nBye'),
+        'grti? fnam?, sent.\nBye');
+    expect(w('Only refc?'), '');
   });
 
   test('a free bundle is a cost in Business Insights', () async {

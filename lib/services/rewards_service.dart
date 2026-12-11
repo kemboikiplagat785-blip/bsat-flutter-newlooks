@@ -291,7 +291,6 @@ class RewardsService {
   /// A code texted this soon after the friend's first purchase still counts.
   static const lateCodeWindow = Duration(hours: 24);
 
-  static const _shareEvery = Duration(days: 7);
 
   int get _now => _clock().millisecondsSinceEpoch;
 
@@ -1064,35 +1063,99 @@ class RewardsService {
 
   // ---------------------------------------------------------------- replies
 
-  /// The line added to a customer's successful-purchase reply: their code,
-  /// at most once a week. Null when rewards are off or it was shared lately.
-  Future<String?> shareLineFor(int number) async {
-    final s = await settings();
-    if (!s.enabled || !s.shareInReplies || number <= 0) return null;
-    final code = await codeFor(number);
-    final db = await _db();
-    final claimed = await db.rawUpdate(
+  // A customer is told their code once, ever: in the first reply that has
+  // room for it. Later it is only sent when they ask (POINTS) and shown on
+  // the shop page, so a busy line never texts the same code again and again.
+
+  /// Claims telling [number] their code: the claim's time the first time
+  /// ever, null after. A reply that then fails gives it back with
+  /// [unclaimCodeShare], so the code goes in the next one.
+  Future<int?> claimCodeShare(int number) async {
+    if (number <= 0) return null;
+    await codeFor(number);
+    final at = _now;
+    final claimed = await (await _db()).rawUpdate(
       'UPDATE rewardCodes SET sharedAt = ? WHERE number = ? AND '
-      '(sharedAt IS NULL OR sharedAt < ?)',
-      [_now, number, _now - _shareEvery.inMilliseconds],
+      'sharedAt IS NULL',
+      [at, number],
     );
-    if (claimed != 1) return null;
-    return 'Share code $code: get ${s.pointsPerReferral} pts for every new '
-        'friend who buys. Text POINTS for your balance.';
+    return claimed == 1 ? at : null;
   }
 
+  /// Undoes [claimCodeShare] made at [at]: the code was not sent after all.
+  Future<void> unclaimCodeShare(int number, int at) async {
+    await (await _db()).rawUpdate(
+      'UPDATE rewardCodes SET sharedAt = NULL WHERE number = ? AND sharedAt = ?',
+      [number, at],
+    );
+  }
+
+  /// Whether [number] has been told their code.
+  Future<bool> codeWasShared(int number) async {
+    final rows = await (await _db()).query('rewardCodes',
+        columns: ['sharedAt'],
+        where: 'number = ? AND sharedAt IS NOT NULL',
+        whereArgs: [number],
+        limit: 1);
+    return rows.isNotEmpty;
+  }
+
+  /// The line added to a customer's successful-purchase reply: their code,
+  /// once ever, with the claim's time (for [unclaimCodeShare]). Null when
+  /// rewards are off or the customer was already told.
+  Future<({String line, int claimedAt})?> shareLineFor(int number) async {
+    final s = await settings();
+    if (!s.enabled || !s.shareInReplies || number <= 0) return null;
+    final at = await claimCodeShare(number);
+    if (at == null) return null;
+    final code = await codeFor(number);
+    return (
+      line: 'Share code $code: get ${s.pointsPerReferral} pts for every new '
+          'friend who buys. Text POINTS for your balance.',
+      claimedAt: at,
+    );
+  }
+
+  /// A placeholder like fnam? or amnt? does not end a sentence.
+  static final _refcSentence = RegExp(
+      r'[ \t]*(?:[^.!?\n]|(?<=[a-z]{4})\?)*refc\?(?:[^.!?\n]|(?<=[a-z]{4})\?)*[.!?]*');
+
+  /// [template] without the sentences that hold refc?.
+  static String withoutCodeSentences(String template) => [
+        for (final line in template.split('\n'))
+          if (!line.contains('refc?'))
+            line
+          else if (line.replaceAll(_refcSentence, '').trim().isNotEmpty)
+            line.replaceAll(_refcSentence, '').trimRight(),
+      ].join('\n').trim();
+
   /// [template] with the rewards placeholders filled: refc? (the customer's
-  /// code) and pnts? (their points).
-  Future<String> fillPlaceholders(String template, int number) async {
+  /// code) and pnts? (their points). The code is filled the first time
+  /// only ([claimedAt] is then set); after that, sentences with refc? are
+  /// left out.
+  Future<({String text, int? claimedAt})> fillPlaceholders(
+      String template, int number) async {
     if (!template.contains('refc?') && !template.contains('pnts?')) {
-      return template;
+      return (text: template, claimedAt: null);
     }
     if (number <= 0) {
-      return template.replaceAll('refc?', '').replaceAll('pnts?', '');
+      return (
+        text: withoutCodeSentences(template).replaceAll('pnts?', ''),
+        claimedAt: null,
+      );
     }
-    return template
-        .replaceAll('refc?', await codeFor(number))
-        .replaceAll('pnts?', (await balanceOf(number)).toString());
+    var text = template;
+    int? claimedAt;
+    if (text.contains('refc?')) {
+      claimedAt = await claimCodeShare(number);
+      text = claimedAt == null
+          ? withoutCodeSentences(text)
+          : text.replaceAll('refc?', await codeFor(number));
+    }
+    return (
+      text: text.replaceAll('pnts?', (await balanceOf(number)).toString()),
+      claimedAt: claimedAt,
+    );
   }
 
   // ----------------------------------------------------------------- screen
